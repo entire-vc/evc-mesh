@@ -12,12 +12,6 @@ Task management platform for coordinating humans and AI agents in a unified work
 
 Mesh provides a **dual interface**: a web UI with kanban boards for humans and an MCP/REST API for agents, connected by a real-time event bus so both sides share context.
 
-BB plugin: [bb-plugin-evc-mesh](https://github.com/entire-vc/bb-plugin-evc-mesh).
-
-```sh
-bb plugin install git:https://github.com/entire-vc/bb-plugin-evc-mesh.git@v0.1.0
-```
-
 ## Why Mesh?
 
 Traditional project management tools treat AI agents as an afterthought. Mesh is built from the ground up for human-agent collaboration:
@@ -287,6 +281,16 @@ sessions, and an SSE dispatcher that spawns one per task), the registry that
 renders each agent's `.mcp.json`, example agent instructions, and launchd units.
 It works against any Mesh instance, including one behind an HTTP basic-auth
 proxy.
+
+## Integrations
+
+- **BB** — [bb-plugin-evc-mesh](https://github.com/entire-vc/bb-plugin-evc-mesh) · [Install](https://github.com/entire-vc/bb-plugin-evc-mesh#install)
+
+  ```sh
+  bb plugin install git:https://github.com/entire-vc/bb-plugin-evc-mesh.git@v0.1.0
+  ```
+
+- **OpenClaw** — [evc-mesh-openclaw-skill](https://github.com/entire-vc/evc-mesh-openclaw-skill) · [Installation](https://github.com/entire-vc/evc-mesh-openclaw-skill#installation)
 
 ## Documentation
 
