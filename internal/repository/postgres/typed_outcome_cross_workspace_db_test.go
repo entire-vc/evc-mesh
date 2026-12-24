@@ -119,9 +119,17 @@ func TestTurnCommand_CrossWorkspaceTargetEventsResolveInTransaction_DB(t *testin
 			case "shipped":
 				_, err = tx.Exec(`UPDATE tasks SET is_shipped=true WHERE id=$1`, target.task)
 			case "deployed":
-				_, err = tx.Exec(`INSERT INTO vcs_links (task_id,provider,link_type,external_id,url,metadata)
-					VALUES ($1,'gitlab','pr','42','https://git.example/cross/42',
-					'{"deployed":{"sha":"0123456789abcdef0123456789abcdef01234567","at":"2026-11-11T12:00:00Z","environment":"staging"}}')`, target.task)
+				// The insert commits to the shared CI database: a unique
+				// external_id and a cleanup keep this row out of every other
+				// package's lookup by (provider, link_type, external_id).
+				externalID := "cross-deployed-" + uuid.New().String()[:8]
+				t.Cleanup(func() {
+					_, _ = f.db.Exec(`DELETE FROM vcs_links WHERE task_id=$1`, target.task)
+				})
+				_, err = tx.Exec(`INSERT INTO vcs_links (task_id,provider,link_type,external_id,url,title,metadata)
+					VALUES ($1,'gitlab','pr',$2,$3,'cross-workspace deployed',
+					'{"deployed":{"sha":"0123456789abcdef0123456789abcdef01234567","at":"2026-11-11T12:00:00Z","environment":"staging"}}')`,
+					target.task, externalID, "https://git.example/cross/"+externalID)
 				require.NoError(t, err)
 				var active bool
 				require.NoError(t, tx.Get(&active, `SELECT resolved_at IS NULL FROM task_waits WHERE id=$1`, res.Wait.ID))

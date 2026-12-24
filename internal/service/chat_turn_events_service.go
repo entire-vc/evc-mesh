@@ -2,14 +2,14 @@ package service
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
@@ -22,7 +22,7 @@ const chatExpiryBatch = 200
 // ChatTurnEventsService applies runner batches and tells the thread owner, and
 // only the owner, what happened.
 type ChatTurnEventsService struct {
-	repo *postgres.ChatTurnEventsRepo
+	repo repository.ChatTurnEventsRepository
 	pub  *ChatEventPublisher
 	now  func() time.Time
 	// limiter is the fleet-wide per-turn rate window; nil means in-process only.
@@ -46,7 +46,7 @@ type chatTurnState struct {
 	lastUsed    time.Time
 }
 
-func NewChatTurnEventsService(repo *postgres.ChatTurnEventsRepo, pub *ChatEventPublisher) *ChatTurnEventsService {
+func NewChatTurnEventsService(repo repository.ChatTurnEventsRepository, pub *ChatEventPublisher) *ChatTurnEventsService {
 	return &ChatTurnEventsService{repo: repo, pub: pub, now: time.Now, turns: map[uuid.UUID]*chatTurnState{}}
 }
 
@@ -64,7 +64,7 @@ func (s *ChatTurnEventsService) admit(ctx context.Context, ts *chatTurnState, tu
 		if err == nil {
 			return ok
 		}
-		log.Printf("chat rate limiter: %v (falling back to the local window)", err)
+		slog.Warn("chat rate limiter failed, falling back to local window", "error", err)
 	}
 	return ts.allow(s.now())
 }
@@ -112,10 +112,10 @@ func (e *ChatRateLimitedError) Error() string { return "chat_rate_limited" }
 
 // ApplyEvents commits the batch, then publishes in the strict order the owner's
 // view needs: deltas before the final flush, the completed message after it.
-func (s *ChatTurnEventsService) ApplyEvents(ctx context.Context, in postgres.ChatEventsInput) (*postgres.ChatEventsResult, error) {
-	if len(in.Events) > postgres.ChatMaxBatchEvents {
+func (s *ChatTurnEventsService) ApplyEvents(ctx context.Context, in repository.ChatEventsInput) (*repository.ChatEventsResult, error) {
+	if len(in.Events) > repository.ChatMaxBatchEvents {
 		return nil, apierror.ChatRunner(http.StatusRequestEntityTooLarge, "chat_batch_too_large", "too many events in one batch",
-			map[string]any{"max_events": postgres.ChatMaxBatchEvents})
+			map[string]any{"max_events": repository.ChatMaxBatchEvents})
 	}
 	ts := s.turn(in.TurnID)
 	ts.mu.Lock()
@@ -143,25 +143,25 @@ func (s *ChatTurnEventsService) ApplyEvents(ctx context.Context, in postgres.Cha
 	return res, nil
 }
 
-func chatMessagePayload(m *postgres.ChatMessageRow) ChatMessagePayload {
-	return ChatMessagePayload{ID: m.ID, ThreadID: m.ThreadID, Role: postgres.ChatWireRole(m.Role), Body: m.Body, Status: m.Status,
+func chatMessagePayload(m *repository.ChatMessageRow) ChatMessagePayload {
+	return ChatMessagePayload{ID: m.ID, ThreadID: m.ThreadID, Role: repository.ChatWireRole(m.Role), Body: m.Body, Status: m.Status,
 		Truncated: m.Truncated, TurnID: m.TurnID, ErrorCode: m.ErrorCode, Attachments: []any{}, CreatedAt: m.CreatedAt}
 }
 
-func chatThreadRef(fx *postgres.ChatEventEffects) ChatThreadRef {
+func chatThreadRef(fx *repository.ChatEventEffects) ChatThreadRef {
 	return ChatThreadRef{WorkspaceID: fx.WorkspaceID, ProjectID: fx.ProjectID, ThreadID: fx.ThreadID, OwnerID: fx.OwnerID}
 }
 
 // publish never fails the call: the batch is committed and the owner's view is
 // repaired by the final message, so a WS hiccup is logged, not returned.
-func (s *ChatTurnEventsService) publish(ctx context.Context, fx *postgres.ChatEventEffects) {
+func (s *ChatTurnEventsService) publish(ctx context.Context, fx *repository.ChatEventEffects) {
 	if s.pub == nil {
 		return
 	}
 	ref := chatThreadRef(fx)
 	if fx.Created != nil {
 		if err := s.pub.MessageCreated(ctx, ref, chatMessagePayload(fx.Created)); err != nil {
-			log.Printf("chat events: message created: %v", err)
+			slog.Warn("chat events: publish message created failed", "error", err)
 		}
 	}
 	if len(fx.Deltas) > 0 && fx.Message != nil {
@@ -170,12 +170,12 @@ func (s *ChatTurnEventsService) publish(ctx context.Context, fx *postgres.ChatEv
 			stream.Append(d)
 		}
 		if err := stream.Close(ctx); err != nil {
-			log.Printf("chat events: deltas: %v", err)
+			slog.Warn("chat events: publish deltas failed", "error", err)
 		}
 	}
 	for _, tl := range fx.Tools {
 		if err := s.pub.TurnTool(ctx, ref, fx.TurnID, tl.Kind, tl.Label); err != nil {
-			log.Printf("chat events: tool: %v", err)
+			slog.Warn("chat events: publish tool failed", "error", err)
 		}
 	}
 	if fx.Terminal == nil {
@@ -184,27 +184,27 @@ func (s *ChatTurnEventsService) publish(ctx context.Context, fx *postgres.ChatEv
 	// Strict order (final): the deltas above are already out; completed follows.
 	if fx.Message != nil {
 		if err := s.pub.MessageCompleted(ctx, ref, chatMessagePayload(fx.Message)); err != nil {
-			log.Printf("chat events: message completed: %v", err)
+			slog.Warn("chat events: publish message completed failed", "error", err)
 		}
 	}
 	if err := s.pub.TurnState(ctx, ref, ChatTurnRef{ID: fx.TurnID, State: fx.Terminal.State}, fx.Terminal.State, fx.Terminal.ErrorCode); err != nil {
-		log.Printf("chat events: turn state: %v", err)
+		slog.Warn("chat events: publish turn state failed", "error", err)
 	}
 }
 
 // publishOutcome announces a Mesh-side transition (expiry, Stop of a queued turn).
-func (s *ChatTurnEventsService) publishOutcome(ctx context.Context, o postgres.ChatTurnOutcome) {
+func (s *ChatTurnEventsService) publishOutcome(ctx context.Context, o repository.ChatTurnOutcome) {
 	if s.pub == nil || o.State == "" {
 		return
 	}
 	ref := chatThreadRef(&o.ChatEventEffects)
 	if o.UserMessage != nil {
 		if err := s.pub.MessageCompleted(ctx, ref, chatMessagePayload(o.UserMessage)); err != nil {
-			log.Printf("chat events: user message: %v", err)
+			slog.Warn("chat events: publish user message failed", "error", err)
 		}
 	}
 	if err := s.pub.TurnState(ctx, ref, ChatTurnRef{ID: o.TurnID, State: o.State}, o.State, o.ErrorCode); err != nil {
-		log.Printf("chat events: turn state: %v", err)
+		slog.Warn("chat events: publish turn state failed", "error", err)
 	}
 }
 
@@ -214,7 +214,7 @@ func (s *ChatTurnEventsService) RequestCancel(ctx context.Context, userID, proje
 	if err != nil {
 		return "", err
 	}
-	if o.State == postgres.ChatTurnCancelled {
+	if o.State == repository.ChatTurnCancelled {
 		s.publishOutcome(ctx, *o)
 	}
 	return o.State, nil
@@ -224,7 +224,7 @@ func (s *ChatTurnEventsService) RequestCancel(ctx context.Context, userID, proje
 func (s *ChatTurnEventsService) ExpireOnce(ctx context.Context) int {
 	out, err := s.repo.ExpireQueued(ctx, chatExpiryBatch)
 	if err != nil {
-		log.Printf("chat expiry: %v", err)
+		slog.Warn("chat expiry: expire queued turns failed", "error", err)
 	}
 	for _, o := range out {
 		s.publishOutcome(ctx, o)
@@ -245,7 +245,7 @@ func (s *ChatTurnEventsService) RunExpiry(ctx context.Context, interval time.Dur
 			return
 		case <-t.C:
 			if n := s.ExpireOnce(ctx); n > 0 {
-				log.Printf("chat expiry: %d offline turn(s) expired, not delivered", n)
+				slog.Info("chat expiry: offline turns expired without delivery", "count", n)
 			}
 		}
 	}

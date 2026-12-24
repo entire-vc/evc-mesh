@@ -26,13 +26,13 @@ func TestHumanGateDecisionRepo_AppendOnly_RejectsUpdate(t *testing.T) {
 	_, proj, status := createTestProject(t, db)
 	taskRepo := NewTaskRepo(db)
 	taskID := createTestTaskForComments(t, taskRepo, proj.ID, status.ID)
-	pavel := createTestUser(t, db, "pavel")
+	decider := createTestUser(t, db, "owner")
 
 	repo := NewHumanGateDecisionRepo(db)
 	d := &domain.HumanGateDecision{
 		TaskID:       taskID,
 		CanonicalKey: strPtr("canonical-decision-2026-08-21-append-only-test"),
-		DecidedBy:    pavel,
+		DecidedBy:    decider,
 		Provenance:   provPtr(domain.HumanGateProvenanceDirect),
 		Channel:      chanPtr(domain.HumanGateChannelMesh),
 	}
@@ -53,7 +53,7 @@ func TestHumanGateDecisionRepo_FindLiveByRef_SkipsRevoked(t *testing.T) {
 	_, proj, status := createTestProject(t, db)
 	taskRepo := NewTaskRepo(db)
 	taskID := createTestTaskForComments(t, taskRepo, proj.ID, status.ID)
-	pavel := createTestUser(t, db, "pavel")
+	decider := createTestUser(t, db, "owner")
 
 	repo := NewHumanGateDecisionRepo(db)
 	ctx := context.Background()
@@ -68,7 +68,7 @@ func TestHumanGateDecisionRepo_FindLiveByRef_SkipsRevoked(t *testing.T) {
 	d := &domain.HumanGateDecision{
 		TaskID:      taskID,
 		QuestionRef: &qRef,
-		DecidedBy:   pavel,
+		DecidedBy:   decider,
 		Provenance:  provPtr(domain.HumanGateProvenanceDirect),
 		Channel:     chanPtr(domain.HumanGateChannelMesh),
 	}
@@ -90,9 +90,9 @@ func TestHumanGateDecisionRepo_FindLiveByRef_SkipsRevoked(t *testing.T) {
 	// Revoke the decision — it must stop being live.
 	revocation := &domain.HumanGateDecision{
 		TaskID:        taskID,
-		DecidedBy:     pavel,
+		DecidedBy:     decider,
 		RevokesID:     &d.ID,
-		RevokedReason: strPtr("dispute — Pavel says he never confirmed this"),
+		RevokedReason: strPtr("dispute — owner says it was never confirmed"),
 	}
 	require.NoError(t, repo.Create(ctx, revocation))
 
@@ -106,7 +106,7 @@ func TestHumanGateDecisionRepo_FindLiveByRef_SkipsRevoked(t *testing.T) {
 	require.NotNil(t, fetched)
 	require.NotNil(t, fetched.RevokedAt)
 	require.NotNil(t, fetched.RevokedReason)
-	assert.Equal(t, "dispute — Pavel says he never confirmed this", *fetched.RevokedReason)
+	assert.Equal(t, "dispute — owner says it was never confirmed", *fetched.RevokedReason)
 }
 
 // TestHumanGateDecisionRepo_FindLiveByRef_CanonicalKeyMatch proves the
@@ -116,7 +116,7 @@ func TestHumanGateDecisionRepo_FindLiveByRef_CanonicalKeyMatch(t *testing.T) {
 	_, proj, status := createTestProject(t, db)
 	taskRepo := NewTaskRepo(db)
 	taskID := createTestTaskForComments(t, taskRepo, proj.ID, status.ID)
-	pavel := createTestUser(t, db, "pavel")
+	decider := createTestUser(t, db, "owner")
 
 	repo := NewHumanGateDecisionRepo(db)
 	ctx := context.Background()
@@ -125,7 +125,7 @@ func TestHumanGateDecisionRepo_FindLiveByRef_CanonicalKeyMatch(t *testing.T) {
 	d := &domain.HumanGateDecision{
 		TaskID:       taskID,
 		CanonicalKey: &key,
-		DecidedBy:    pavel,
+		DecidedBy:    decider,
 		Provenance:   provPtr(domain.HumanGateProvenanceBridged),
 		Channel:      chanPtr(domain.HumanGateChannelTelegram),
 		Quote:        strPtr("да! но для моего аккаунта отдельный тариф без лимита!"),
@@ -151,22 +151,22 @@ func TestHumanGateDecisionRepo_QuoteRequiredForBridgedAndAttested(t *testing.T) 
 	_, proj, status := createTestProject(t, db)
 	taskRepo := NewTaskRepo(db)
 	taskID := createTestTaskForComments(t, taskRepo, proj.ID, status.ID)
-	pavel := createTestUser(t, db, "pavel")
+	decider := createTestUser(t, db, "owner")
 	repo := NewHumanGateDecisionRepo(db)
 	ctx := context.Background()
 
 	// bridged, no quote — rejected.
 	ref1 := uuid.New()
 	err := repo.Create(ctx, &domain.HumanGateDecision{
-		TaskID: taskID, QuestionRef: &ref1, DecidedBy: pavel,
+		TaskID: taskID, QuestionRef: &ref1, DecidedBy: decider,
 		Provenance: provPtr(domain.HumanGateProvenanceBridged), Channel: chanPtr(domain.HumanGateChannelTelegram),
 	})
 	require.Error(t, err)
 
-	// direct, no quote — allowed (Pavel's own Mesh comment IS the record).
+	// direct, no quote — allowed (owner's own Mesh comment IS the record).
 	ref2 := uuid.New()
 	err = repo.Create(ctx, &domain.HumanGateDecision{
-		TaskID: taskID, QuestionRef: &ref2, DecidedBy: pavel,
+		TaskID: taskID, QuestionRef: &ref2, DecidedBy: decider,
 		Provenance: provPtr(domain.HumanGateProvenanceDirect), Channel: chanPtr(domain.HumanGateChannelMesh),
 	})
 	require.NoError(t, err)
@@ -179,19 +179,19 @@ func TestHumanGateDecisionRepo_RevocationRequiresReason(t *testing.T) {
 	_, proj, status := createTestProject(t, db)
 	taskRepo := NewTaskRepo(db)
 	taskID := createTestTaskForComments(t, taskRepo, proj.ID, status.ID)
-	pavel := createTestUser(t, db, "pavel")
+	decider := createTestUser(t, db, "owner")
 	repo := NewHumanGateDecisionRepo(db)
 	ctx := context.Background()
 
 	ref := uuid.New()
 	d := &domain.HumanGateDecision{
-		TaskID: taskID, QuestionRef: &ref, DecidedBy: pavel,
+		TaskID: taskID, QuestionRef: &ref, DecidedBy: decider,
 		Provenance: provPtr(domain.HumanGateProvenanceDirect), Channel: chanPtr(domain.HumanGateChannelMesh),
 	}
 	require.NoError(t, repo.Create(ctx, d))
 
 	err := repo.Create(ctx, &domain.HumanGateDecision{
-		TaskID: taskID, DecidedBy: pavel, RevokesID: &d.ID,
+		TaskID: taskID, DecidedBy: decider, RevokesID: &d.ID,
 	})
 	require.Error(t, err, "a revocation with no reason must be rejected")
 }
@@ -203,19 +203,19 @@ func TestHumanGateDecisionRepo_ListByTask_NewestFirst(t *testing.T) {
 	_, proj, status := createTestProject(t, db)
 	taskRepo := NewTaskRepo(db)
 	taskID := createTestTaskForComments(t, taskRepo, proj.ID, status.ID)
-	pavel := createTestUser(t, db, "pavel")
+	decider := createTestUser(t, db, "owner")
 	repo := NewHumanGateDecisionRepo(db)
 	ctx := context.Background()
 
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	ref1, ref2 := uuid.New(), uuid.New()
 	first := &domain.HumanGateDecision{
-		TaskID: taskID, QuestionRef: &ref1, DecidedBy: pavel, CreatedAt: now,
+		TaskID: taskID, QuestionRef: &ref1, DecidedBy: decider, CreatedAt: now,
 		Provenance: provPtr(domain.HumanGateProvenanceDirect), Channel: chanPtr(domain.HumanGateChannelMesh),
 	}
 	require.NoError(t, repo.Create(ctx, first))
 	second := &domain.HumanGateDecision{
-		TaskID: taskID, QuestionRef: &ref2, DecidedBy: pavel, CreatedAt: now.Add(time.Second),
+		TaskID: taskID, QuestionRef: &ref2, DecidedBy: decider, CreatedAt: now.Add(time.Second),
 		Provenance: provPtr(domain.HumanGateProvenanceDirect), Channel: chanPtr(domain.HumanGateChannelMesh),
 	}
 	require.NoError(t, repo.Create(ctx, second))

@@ -2,15 +2,13 @@ package postgres
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
 
-	"github.com/entire-vc/evc-mesh/internal/domain"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 )
 
 // Actor types of a feed event. The bus row itself rarely says who acted: the
@@ -19,9 +17,9 @@ import (
 // had agent_id). The feed derives the actor from both, the same way for the
 // filter, the returned field and the joined name.
 const (
-	EventActorAgent  = "agent"
-	EventActorUser   = "user"
-	EventActorSystem = "system"
+	EventActorAgent  = repository.EventActorAgent
+	EventActorUser   = repository.EventActorUser
+	EventActorSystem = repository.EventActorSystem
 )
 
 const uuidPattern = `'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'`
@@ -43,52 +41,29 @@ const feedEventColumns = `e.id, e.workspace_id, e.project_id, e.task_id, e.agent
 	e.created_at, e.expires_at, e.memory_hint`
 
 // WorkspaceEventCursor is the keyset position of the last row of a page.
-type WorkspaceEventCursor struct {
-	CreatedAt time.Time
-	ID        uuid.UUID
-}
+type WorkspaceEventCursor = repository.WorkspaceEventCursor
 
 // WorkspaceEventFeedFilter selects events of one workspace. The project scope
 // is mandatory: either AllProjects (a workspace owner or admin) or the
 // project_members rows of MemberUserID / MemberAgentID. No scope = refused.
-type WorkspaceEventFeedFilter struct {
-	WorkspaceID   uuid.UUID
-	AllProjects   bool
-	MemberUserID  *uuid.UUID
-	MemberAgentID *uuid.UUID
-
-	EventTypes []domain.EventType
-	ProjectID  *uuid.UUID
-	ActorType  string // agent | user | system; empty = any
-	AgentID    *uuid.UUID
-	TaskID     *uuid.UUID
-	Tags       []string // any of
-	From       *time.Time
-	To         *time.Time
-
-	Cursor *WorkspaceEventCursor
-	Limit  int
-}
+type WorkspaceEventFeedFilter = repository.WorkspaceEventFeedFilter
 
 // WorkspaceFeedEvent is one feed row: the enriched bus message plus the derived actor.
-type WorkspaceFeedEvent struct {
-	domain.EnrichedEventBusMessage
-	ActorType   string     `json:"actor_type"`
-	ActorID     *uuid.UUID `json:"actor_id,omitempty"`
-	ProjectSlug *string    `json:"project_slug,omitempty"`
-}
+type WorkspaceFeedEvent = repository.WorkspaceFeedEvent
 
 // WorkspaceEventFeedRepo reads the workspace-wide event feed (GET /workspaces/:ws/events).
 type WorkspaceEventFeedRepo struct {
 	db *sqlx.DB
 }
 
+var _ repository.WorkspaceEventFeedRepository = (*WorkspaceEventFeedRepo)(nil)
+
 func NewWorkspaceEventFeedRepo(db *sqlx.DB) *WorkspaceEventFeedRepo {
 	return &WorkspaceEventFeedRepo{db: db}
 }
 
 // ErrEventFeedNoScope is returned when the filter names no project scope.
-var ErrEventFeedNoScope = errors.New("event feed: no project scope")
+var ErrEventFeedNoScope = repository.ErrEventFeedNoScope
 
 type workspaceFeedRow struct {
 	enrichedEventRow
@@ -99,7 +74,7 @@ type workspaceFeedRow struct {
 }
 
 // List returns up to filter.Limit events, newest first, and whether more exist.
-func (r *WorkspaceEventFeedRepo) List(ctx context.Context, f WorkspaceEventFeedFilter) ([]WorkspaceFeedEvent, bool, error) {
+func (r *WorkspaceEventFeedRepo) List(ctx context.Context, f WorkspaceEventFeedFilter) (outEvents []WorkspaceFeedEvent, outHasMore bool, retErr error) {
 	if f.WorkspaceID == uuid.Nil {
 		return nil, false, ErrEventFeedNoScope
 	}

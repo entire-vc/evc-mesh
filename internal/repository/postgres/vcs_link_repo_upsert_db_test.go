@@ -200,7 +200,7 @@ func TestVCSLinkRepo_Upsert_ProviderCorrectionUpdatesInPlace(t *testing.T) {
 	repo := NewVCSLinkRepo(db)
 	taskID := vcsLinkTestTask(t, db)
 
-	mrURL := "https://gitlab.example.invalid/entire-vc/team-relay-ops/-/merge_requests/14"
+	mrURL := "https://git.example.invalid/entire-vc/team-relay-ops/-/merge_requests/14"
 	wrong := &domain.VCSLink{
 		ID: uuid.New(), TaskID: taskID, Provider: domain.VCSProviderGitHub,
 		LinkType: domain.VCSLinkTypePR, ExternalID: "14",
@@ -256,7 +256,7 @@ func TestVCSLinkRepo_Upsert_HealsPreexistingDuplicateSameURL(t *testing.T) {
 	repo := NewVCSLinkRepo(db)
 	taskID := vcsLinkTestTask(t, db)
 
-	mrURL := "https://gitlab.example.invalid/entire-vc/team-relay-ops/-/merge_requests/14"
+	mrURL := "https://git.example.invalid/entire-vc/team-relay-ops/-/merge_requests/14"
 	staleID := uuid.New()
 	freshID := uuid.New()
 	seedVCSLink(t, db, staleID, taskID, domain.VCSProviderGitHub, domain.VCSLinkTypePR, "14", mrURL, domain.VCSLinkStatusOpen, time.Now().Add(-2*time.Hour))
@@ -309,7 +309,7 @@ func TestVCSLinkRepo_Upsert_DifferentProvidersSameExternalIDStayDistinct(t *test
 	gitlabLink := &domain.VCSLink{
 		ID: uuid.New(), TaskID: taskID, Provider: domain.VCSProviderGitLab,
 		LinkType: domain.VCSLinkTypePR, ExternalID: "14",
-		URL:    "https://gitlab.example.invalid/entire-vc/team-relay-ops/-/merge_requests/14",
+		URL:    "https://git.example.invalid/entire-vc/team-relay-ops/-/merge_requests/14",
 		Status: domain.VCSLinkStatusMerged, CreatedAt: time.Now(),
 	}
 	created, err = repo.Upsert(ctx, gitlabLink)
@@ -338,7 +338,7 @@ func TestVCSLinkRepo_Create_RefusesDuplicateAcrossProviderCorrection(t *testing.
 	repo := NewVCSLinkRepo(db)
 	taskID := vcsLinkTestTask(t, db)
 
-	mrURL := "https://gitlab.example.invalid/entire-vc/team-relay-ops/-/merge_requests/14"
+	mrURL := "https://git.example.invalid/entire-vc/team-relay-ops/-/merge_requests/14"
 	wrong := &domain.VCSLink{
 		ID: uuid.New(), TaskID: taskID, Provider: domain.VCSProviderGitHub,
 		LinkType: domain.VCSLinkTypePR, ExternalID: "14",
@@ -424,8 +424,8 @@ func TestVCSLinkRepo_Upsert_SameIIDDifferentProjectCoexist(t *testing.T) {
 			Status: status, CreatedAt: time.Now(),
 		}
 	}
-	const urlA = "https://gitlab.example.invalid/group/a/-/merge_requests/88"
-	const urlB = "https://gitlab.example.invalid/group/b/-/merge_requests/88"
+	const urlA = "https://git.example.invalid/group/a/-/merge_requests/88"
+	const urlB = "https://git.example.invalid/group/b/-/merge_requests/88"
 
 	_, err := repo.Upsert(ctx, mk(urlA, domain.VCSLinkStatusOpen))
 	require.NoError(t, err)

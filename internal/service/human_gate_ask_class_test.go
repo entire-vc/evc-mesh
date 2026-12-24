@@ -60,28 +60,28 @@ func TestMarkerGateClass(t *testing.T) {
 		want domain.HumanGateClass
 		rule string
 	}{
-		{"soft question with the asker's default", "❓ Blocking @alex: Which of the two layouts?\n\nDefault: the left one",
+		{"soft question with the asker's default", "❓ Blocking @owner: Which of the two layouts?\n\nDefault: the left one",
 			domain.HumanGateClassSoft, "no hard rule matched"},
-		{"bold marker, russian default line", "❓ **Blocking @alex**: Утверждаешь план?\nПо умолчанию: да, как в черновике",
+		{"bold marker, russian default line", "❓ **Blocking @owner**: Утверждаешь план?\nПо умолчанию: да, как в черновике",
 			domain.HumanGateClassSoft, "no hard rule matched"},
-		{"no default stated", "❓ Blocking @alex: Which of the two layouts?",
+		{"no default stated", "❓ Blocking @owner: Which of the two layouts?",
 			domain.HumanGateClassHard, "no default stated by the asker"},
-		{"only the system fallback default", "❓ Blocking @alex: Which layout?\nDefault: " + domain.DefaultMarkerRecommendedDefault,
+		{"only the system fallback default", "❓ Blocking @owner: Which layout?\nDefault: " + domain.DefaultMarkerRecommendedDefault,
 			domain.HumanGateClassHard, "no default stated by the asker"},
-		{"hard rule beats [soft]", "❓ Blocking @alex: Pay the invoice now? [soft]\nDefault: pay on Monday",
+		{"hard rule beats [soft]", "❓ Blocking @owner: Pay the invoice now? [soft]\nDefault: pay on Monday",
 			domain.HumanGateClassHard, "keyword:pay"},
-		{"hard keyword in a following line", "❓ Blocking @alex: Go ahead?\nThis sends the newsletter.\nDefault: yes",
+		{"hard keyword in a following line", "❓ Blocking @owner: Go ahead?\nThis sends the newsletter.\nDefault: yes",
 			domain.HumanGateClassHard, "keyword:newsletter"},
-		{"[hard] beats everything", "❓ Blocking @alex: Which layout? [hard]\nDefault: the left one",
+		{"[hard] beats everything", "❓ Blocking @owner: Which layout? [hard]\nDefault: the left one",
 			domain.HumanGateClassHard, "tag:hard"},
-		{"[soft] without a default stays soft", "❓ Blocking @alex: Which layout? [soft]",
+		{"[soft] without a default stays soft", "❓ Blocking @owner: Which layout? [soft]",
 			domain.HumanGateClassSoft, "tag:soft"},
-		{"a quoted hard word does not count", "❓ Blocking @alex: Which layout?\n> the old card said `pay now`\nDefault: the left one",
+		{"a quoted hard word does not count", "❓ Blocking @owner: Which layout?\n> the old card said `pay now`\nDefault: the left one",
 			domain.HumanGateClassSoft, "no hard rule matched"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, rule := markerGateClass(tc.body, "alex", nil)
+			got, rule := markerGateClass(tc.body, "owner", nil)
 			assert.Equal(t, tc.want, got, rule)
 			assert.Equal(t, tc.rule, rule)
 		})
@@ -118,7 +118,7 @@ func newGateFlowEnv(t *testing.T) gateFlowEnv {
 	projectRepo.items[projID] = &domain.Project{ID: projID, WorkspaceID: wsID}
 	statusRepo.items[inProgress] = &domain.TaskStatus{ID: inProgress, ProjectID: projID,
 		Category: domain.StatusCategoryInProgress, Name: "In Progress"}
-	userRepo.AddUser(wsID, &domain.User{ID: uuid.New(), Username: "alex", Name: "Alex"})
+	userRepo.AddUser(wsID, &domain.User{ID: uuid.New(), Username: "owner", Name: "Owner"})
 
 	taskSvc := newTestTaskService(taskRepo, statusRepo, NewMockTaskDependencyRepository(), activityRepo,
 		WithCommentRepoTask(commentRepo))
@@ -160,7 +160,7 @@ func (e gateFlowEnv) sweepAt(t *testing.T, at time.Time) int {
 // window passes: a default_applied decision, the gate lifted, the asker notified.
 func TestSoftMarker_DefaultAppliedAfterWindow(t *testing.T) {
 	e := newGateFlowEnv(t)
-	task := e.ask(t, "❓ Blocking @alex: Which of the two layouts goes first?\n\nDefault: the left one")
+	task := e.ask(t, "❓ Blocking @owner: Which of the two layouts goes first?\n\nDefault: the left one")
 	assert.Equal(t, domain.HumanGateClassSoft, task.HumanGateClass)
 	require.NotNil(t, task.GateDeadline)
 
@@ -187,9 +187,9 @@ func TestSoftMarker_DefaultAppliedAfterWindow(t *testing.T) {
 // deadline and however late the sweep runs, with or without a [soft] tag.
 func TestHardMarker_NeverReleasedByClock(t *testing.T) {
 	for _, body := range []string{
-		"❓ Blocking @alex: Оплатить счёт подрядчику сегодня?\nDefault: оплатить\nDeadline: 2025-06-16T00:00:00Z",
-		"❓ Blocking @alex: Rotate the deploy token now? [soft]\nDefault: rotate on Monday",
-		"❓ Blocking @alex: Publish the release notes on the blog?\nDefault: publish as drafted",
+		"❓ Blocking @owner: Оплатить счёт подрядчику сегодня?\nDefault: оплатить\nDeadline: 2025-06-16T00:00:00Z",
+		"❓ Blocking @owner: Rotate the deploy token now? [soft]\nDefault: rotate on Monday",
+		"❓ Blocking @owner: Publish the release notes on the blog?\nDefault: publish as drafted",
 	} {
 		e := newGateFlowEnv(t)
 		task := e.ask(t, body)
@@ -223,7 +223,7 @@ func (e gateFlowEnv) class(t *testing.T) domain.HumanGateClass {
 // tick and is then decided by its stated default, with no hand on the gate.
 func TestReconcileMarkerGateClasses_LegacyGateGetsItsDefault(t *testing.T) {
 	e := newGateFlowEnv(t)
-	task := e.ask(t, "❓ Blocking @alex: Утверждаешь план пяти витрин?\n\nПо умолчанию: да, как в черновике")
+	task := e.ask(t, "❓ Blocking @owner: Утверждаешь план пяти витрин?\n\nПо умолчанию: да, как в черновике")
 	e.legacyHard(t)
 	assert.Zero(t, e.sweepAt(t, task.GateDeadline.Add(time.Hour)), "a hard gate is not swept")
 
@@ -255,7 +255,7 @@ func TestReconcileMarkerGateClasses_LegacyGateGetsItsDefault(t *testing.T) {
 func TestReconcileMarkerGateClasses_CorrectsTheStoredDefault(t *testing.T) {
 	e := newGateFlowEnv(t)
 	body := "План витрин.\n- **Default:** текущий H1 «Sync your docs»\n- **B:** «Sync selected folders»\n\n---\n\n" +
-		"❓ **Blocking @alex**: Утверждаешь план пяти витрин (Stage 1)? Default: да, с текущим H1"
+		"❓ **Blocking @owner**: Утверждаешь план пяти витрин (Stage 1)? Default: да, с текущим H1"
 	task := e.ask(t, body)
 	e.taskRepo.mu.Lock()
 	old := extractRecommendedDefault(body)
@@ -276,7 +276,7 @@ func TestReconcileMarkerGateClasses_CorrectsTheStoredDefault(t *testing.T) {
 // gate's author and reason; the guarded UPDATE then leaves that gate hard.
 func TestReconcileMarkerGateClasses_LosesToAConcurrentReArm(t *testing.T) {
 	e := newGateFlowEnv(t)
-	e.ask(t, "❓ Blocking @alex: Which layout goes first?\nDefault: the left one")
+	e.ask(t, "❓ Blocking @owner: Which layout goes first?\nDefault: the left one")
 	e.legacyHard(t)
 	e.taskRepo.mu.Lock()
 	task := e.taskRepo.items[e.taskID]
@@ -310,7 +310,7 @@ func TestReconcileMarkerGateClasses_LosesToAConcurrentReArm(t *testing.T) {
 // stored arm source, not author and reason, tells it apart, and it keeps its class.
 func TestReconcileMarkerGateClasses_APIArmWithTheMarkersAuthorAndReasonStaysHard(t *testing.T) {
 	e := newGateFlowEnv(t)
-	marked := e.ask(t, "❓ Blocking @alex: Which layout goes first?\nDefault: the left one")
+	marked := e.ask(t, "❓ Blocking @owner: Which layout goes first?\nDefault: the left one")
 	require.NoError(t, e.tasks.ArmHumanGate(context.Background(), domain.ArmHumanGateInput{
 		TaskID: e.taskID, Author: *marked.GateAuthor, AuthorType: *marked.GateAuthorType,
 		Reason: *marked.GateReason, RecommendedDefault: "the left one",
@@ -337,7 +337,7 @@ func TestReconcileMarkerGateClasses_APIArmWithTheMarkersAuthorAndReasonStaysHard
 // UPDATE is guarded on the id of the marker it checked.
 func TestReconcileMarkerGateClasses_SameAuthorReAskIsNotJudgedByTheOlderMarker(t *testing.T) {
 	e := newGateFlowEnv(t)
-	e.ask(t, "❓ Blocking @alex: Which layout goes first?\nDefault: the left one")
+	e.ask(t, "❓ Blocking @owner: Which layout goes first?\nDefault: the left one")
 	e.legacyHard(t)
 	e.taskRepo.mu.Lock()
 	task := e.taskRepo.items[e.taskID]
@@ -345,7 +345,7 @@ func TestReconcileMarkerGateClasses_SameAuthorReAskIsNotJudgedByTheOlderMarker(t
 	older := e.taskRepo.gateSourceComment[e.taskID]
 	e.taskRepo.mu.Unlock()
 
-	e.ask(t, "❓ Blocking @alex: Which layout goes first?\nThe winner ships with the invoice page.\nDefault: the left one")
+	e.ask(t, "❓ Blocking @owner: Which layout goes first?\nThe winner ships with the invoice page.\nDefault: the left one")
 	e.taskRepo.mu.Lock()
 	newer := e.taskRepo.gateSourceComment[e.taskID]
 	require.Equal(t, reason, *task.GateReason, "same question line, same reason")
@@ -371,7 +371,7 @@ func TestReconcileMarkerGateClasses_UnrecordedSource(t *testing.T) {
 	for _, apiHint := range []bool{false, true} {
 		t.Run(fmt.Sprintf("api hint %v", apiHint), func(t *testing.T) {
 			e := newGateFlowEnv(t)
-			e.ask(t, "❓ Blocking @alex: Which layout goes first?\nDefault: the left one")
+			e.ask(t, "❓ Blocking @owner: Which layout goes first?\nDefault: the left one")
 			e.legacyHard(t)
 			e.taskRepo.setGateSource(e.taskID, "")
 			if apiHint {
@@ -394,13 +394,13 @@ func TestReconcileMarkerGateClasses_KeepsHard(t *testing.T) {
 		body   string
 		mutate func(task *domain.Task)
 	}{
-		{"hard question", "❓ Blocking @alex: Оплатить счёт подрядчику?\nПо умолчанию: оплатить в понедельник", nil},
-		{"no stated default", "❓ Blocking @alex: Which layout goes first?", nil},
-		{"gate re-armed through the API after the marker", "❓ Blocking @alex: Which layout goes first?\nDefault: the left one",
+		{"hard question", "❓ Blocking @owner: Оплатить счёт подрядчику?\nПо умолчанию: оплатить в понедельник", nil},
+		{"no stated default", "❓ Blocking @owner: Which layout goes first?", nil},
+		{"gate re-armed through the API after the marker", "❓ Blocking @owner: Which layout goes first?\nDefault: the left one",
 			func(task *domain.Task) { r := "an API ask"; task.GateReason = &r }},
-		{"gate author is not the marker's author", "❓ Blocking @alex: Which layout goes first?\nDefault: the left one",
+		{"gate author is not the marker's author", "❓ Blocking @owner: Which layout goes first?\nDefault: the left one",
 			func(task *domain.Task) { a := uuid.New(); task.GateAuthor = &a }},
-		{"hard label added later", "❓ Blocking @alex: Which layout goes first?\nDefault: the left one",
+		{"hard label added later", "❓ Blocking @owner: Which layout goes first?\nDefault: the left one",
 			func(task *domain.Task) { task.Labels = []string{"publish"} }},
 	}
 	for _, tc := range cases {
@@ -426,7 +426,7 @@ func TestReconcileMarkerGateClasses_KeepsHard(t *testing.T) {
 // one behind them: the reconciliation walks every page of the listing.
 func TestReconcileMarkerGateClasses_WalksEveryPage(t *testing.T) {
 	e := newGateFlowEnv(t)
-	e.ask(t, "❓ Blocking @alex: Which layout goes first?\nDefault: the left one")
+	e.ask(t, "❓ Blocking @owner: Which layout goes first?\nDefault: the left one")
 	e.legacyHard(t)
 	for i := 1; i <= 3; i++ {
 		id := uuid.MustParse(fmt.Sprintf("00000000-0000-0000-0000-%012d", i))
@@ -459,7 +459,7 @@ func TestReconcileMarkerGateClasses_LegacyStoredFallbackOrNothing(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newGateFlowEnv(t)
-			e.ask(t, "❓ Blocking @alex: Which layout goes first? Default: the left one")
+			e.ask(t, "❓ Blocking @owner: Which layout goes first? Default: the left one")
 			e.taskRepo.mu.Lock()
 			task := e.taskRepo.items[e.taskID]
 			task.HumanGateClass = domain.HumanGateClassHard

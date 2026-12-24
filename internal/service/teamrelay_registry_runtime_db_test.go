@@ -15,6 +15,7 @@ import (
 	"github.com/entire-vc/evc-mesh/internal/extensions"
 	relayext "github.com/entire-vc/evc-mesh/internal/extensions/team-relay"
 	"github.com/entire-vc/evc-mesh/internal/integration/teamrelay"
+	"github.com/entire-vc/evc-mesh/internal/netutil"
 	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
 )
 
@@ -22,6 +23,7 @@ import (
 func TestTeamRelayRegistryRuntime_DB(t *testing.T) {
 	t.Setenv("MESH_TEAMRELAY_RELAY_URL", "")
 	t.Setenv("MESH_TEAMRELAY_TRANSPORT_ENABLED", "")
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	f := newRecurringActorTypeFixture(t)
 	ctx := context.Background()
 	projects := postgres.NewProjectRepo(f.db)

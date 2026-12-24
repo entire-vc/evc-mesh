@@ -228,6 +228,16 @@ func (s *taskService) FinishTask(ctx context.Context, taskID uuid.UUID, in Finis
 	if task == nil {
 		return nil, apierror.NotFound("Task")
 	}
+	var prechange *domain.PrechangeReviewContract
+	if category == domain.StatusCategoryReview {
+		prechange, err = domain.ParsePrechangeReview(evidence)
+		if err != nil {
+			return nil, err
+		}
+		if prechange != nil && (prechange.SourceTaskID != taskID || prechange.ProjectID != task.ProjectID) {
+			return nil, domain.InvalidPrechangeProof("PRE-CHANGE v2 belongs to a different task or project")
+		}
+	}
 	status, err := s.firstStatusOfCategory(ctx, task.ProjectID, category)
 	if err != nil {
 		return nil, err
@@ -242,7 +252,7 @@ func (s *taskService) FinishTask(ctx context.Context, taskID uuid.UUID, in Finis
 	}
 	meta := fmt.Sprintf(`{"command":"finish_task","result_kind":%q,"to":%q}`, kind, in.To)
 	finish := &domain.TaskFinish{
-		ResultKind: kind, Caller: caller,
+		ResultKind: kind, Caller: caller, Prechange: prechange,
 		Comment: &domain.Comment{AuthorID: caller, AuthorType: domain.ActorTypeAgent, Body: body, Metadata: []byte(meta)},
 		Outcome: &domain.TurnOutcome{AgentID: caller, SessionID: in.SessionID, TurnID: in.TurnID,
 			Kind: outcomeKind, ResultKind: &kind, Note: evidence},

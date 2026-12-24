@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"log"
+	"log/slog"
 	"net/mail"
 	"net/smtp"
 	"strings"
@@ -30,18 +30,21 @@ import (
 // link instead of claiming delivery) rather than treat it as a failure.
 var ErrEmailNotConfigured = errors.New("email delivery is not configured")
 
+// ErrEmailSyntheticDomain is returned when the recipient is in a reserved synthetic domain.
+var ErrEmailSyntheticDomain = errors.New("email delivery suppressed for reserved/synthetic domain")
+
 // EmailService sends transactional emails.
 type EmailService interface {
 	// Enabled reports whether outbound email is configured at all. When false,
 	// send operations return ErrEmailNotConfigured without attempting a send.
 	Enabled() bool
 	// SendInvite delivers an invitation email. It returns ErrEmailNotConfigured
-	// when email is disabled, and a wrapped transport error when a configured
-	// server refuses or is unreachable.
+	// when email is disabled, ErrEmailSyntheticDomain for a reserved recipient
+	// domain, and a wrapped transport error when the server refuses or is unreachable.
 	SendInvite(ctx context.Context, toEmail, workspaceName, inviteURL, locale string) error
 	// SendNotification delivers a plain transactional email — used for the
 	// email notification channel (task.assigned, comment.created, etc). Same
-	// ErrEmailNotConfigured / transport-error contract as SendInvite.
+	// error contract as SendInvite.
 	SendNotification(ctx context.Context, toEmail, subject, htmlBody string) error
 }
 
@@ -103,7 +106,7 @@ func (s *smtpEmailService) SendInvite(ctx context.Context, toEmail, workspaceNam
 		// can join the workspace. Logs are routinely shipped to collectors and
 		// read by more people than the workspace itself, so the token stays out
 		// of them — the link is returned to the caller instead.
-		log.Printf("[email] SMTP not configured — no invitation email sent to %s; the invite link is returned to the inviter in the API response instead", toEmail)
+		slog.Warn("email: SMTP not configured, no invitation email sent; invite link returned in API response", "to", toEmail)
 		return ErrEmailNotConfigured
 	}
 
@@ -121,7 +124,7 @@ func (s *smtpEmailService) SendInvite(ctx context.Context, toEmail, workspaceNam
 
 func (s *smtpEmailService) SendNotification(_ context.Context, toEmail, subject, htmlBody string) error {
 	if !s.Enabled() {
-		log.Printf("[email] SMTP not configured — no notification email sent to %s", toEmail)
+		slog.Warn("email: SMTP not configured, no notification email sent", "to", toEmail)
 		return ErrEmailNotConfigured
 	}
 	if err := s.send(toEmail, subject, htmlBody); err != nil {
@@ -141,17 +144,15 @@ func (s *smtpEmailService) send(toEmail, subject, htmlBody string) error {
 	// unescaped control characters, and the explicit check below re-asserts
 	// that on the exact string reaching the message and the wire, rather than
 	// relying on a library call a reader can't see from here.
-	recipient, err := mail.ParseAddress(toEmail)
-	if err != nil {
-		return fmt.Errorf("invalid recipient address %q: %w", toEmail, err)
+	recipient, parseErr := mail.ParseAddress(toEmail)
+	if parseErr != nil {
+		recipient = parseRecipientWithRootDot(toEmail)
+		if recipient == nil {
+			return fmt.Errorf("invalid recipient address %q: %w", toEmail, parseErr)
+		}
 	}
 	if strings.ContainsAny(recipient.Address, "\r\n") {
 		return fmt.Errorf("invalid recipient address %q: contains control characters", toEmail)
-	}
-
-	envelopeFrom, headerFrom, err := s.parseFrom()
-	if err != nil {
-		return err
 	}
 
 	// Every field below is untrusted by the time it reaches this sink: toEmail
@@ -176,6 +177,21 @@ func (s *smtpEmailService) send(toEmail, subject, htmlBody string) error {
 	// discarding keeps multi-line comments and task titles readable in the
 	// rendered email.
 	cleanAddress := strings.ReplaceAll(strings.ReplaceAll(recipient.Address, "\r", ""), "\n", "")
+	domain := strings.ToLower(strings.TrimSuffix(cleanAddress[strings.LastIndexByte(cleanAddress, '@')+1:], "."))
+	switch domain[strings.LastIndexByte(domain, '.')+1:] {
+	case "invalid", "example", "test", "localhost":
+		slog.Warn("email: suppressed send to synthetic/reserved domain", "to", cleanAddress, "domain", domain)
+		return fmt.Errorf("%w: %s", ErrEmailSyntheticDomain, domain)
+	}
+	if parseErr != nil {
+		return fmt.Errorf("invalid recipient address %q: %w", toEmail, parseErr)
+	}
+
+	envelopeFrom, headerFrom, err := s.parseFrom()
+	if err != nil {
+		return err
+	}
+
 	cleanSubject := strings.ReplaceAll(strings.ReplaceAll(subject, "\r", ""), "\n", "")
 	cleanBody := strings.ReplaceAll(htmlBody, "\r\n", "<br>")
 	cleanBody = strings.ReplaceAll(cleanBody, "\n", "<br>")
@@ -209,6 +225,24 @@ func (s *smtpEmailService) send(toEmail, subject, htmlBody string) error {
 	return sendMailFunc(addr, auth, envelopeFrom, []string{cleanAddress}, []byte(msg))
 }
 
+// parseRecipientWithRootDot lets send identify reserved domains with a DNS
+// root dot, which mail.ParseAddress rejects. Such addresses never go to SMTP.
+func parseRecipientWithRootDot(address string) *mail.Address {
+	domainStart := strings.LastIndexByte(address, '@') + 1
+	if domainStart == 0 {
+		return nil
+	}
+	domainEnd := len(address)
+	if i := strings.IndexAny(address[domainStart:], " \t>("); i >= 0 {
+		domainEnd = domainStart + i
+	}
+	if domainEnd == domainStart || address[domainEnd-1] != '.' {
+		return nil
+	}
+	recipient, _ := mail.ParseAddress(address[:domainEnd-1] + address[domainEnd:])
+	return recipient
+}
+
 // parseFrom splits cfg.From into the bare envelope-sender address required by
 // the SMTP MAIL FROM command and the "Name <addr>" form used for the From:
 // header. Operators commonly set SMTP_FROM by copying the From: header
@@ -219,12 +253,12 @@ func (s *smtpEmailService) send(toEmail, subject, htmlBody string) error {
 // configuration error rather than sent through to the wire.
 func (s *smtpEmailService) parseFrom() (envelope, header string, err error) {
 	if s.cfg.From == "" {
-		log.Printf("[email] SMTP_FROM is empty but SMTP_HOST is configured — set SMTP_FROM to a bare sender address (e.g. noreply@yourdomain.com); refusing to send with no sender")
+		slog.Warn("email: SMTP_FROM is empty while SMTP_HOST is configured, refusing to send")
 		return "", "", errors.New("SMTP_FROM is not configured")
 	}
 	addr, err := mail.ParseAddress(s.cfg.From)
 	if err != nil {
-		log.Printf("[email] SMTP_FROM %q is not a valid email address (%v) — set it to a bare address like noreply@yourdomain.com, optionally as \"Name <addr>\"", s.cfg.From, err)
+		slog.Warn("email: SMTP_FROM is not a valid email address", "from", s.cfg.From, "error", err)
 		return "", "", fmt.Errorf("SMTP_FROM %q is not a valid email address: %w", s.cfg.From, err)
 	}
 	if addr.Name == "" {

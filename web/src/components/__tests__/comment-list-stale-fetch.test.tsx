@@ -119,7 +119,7 @@ describe("CommentList — stale response after a task switch", () => {
   // thread — it can also clobber whether the "Load more" button renders at
   // all. This is the mechanism behind the second, previously-unconnected
   // report on an internal ticket (a 112-comment task, has_more legitimately true,
-  // Pavel saw no "Load more" control): task A has few comments (has_more
+  // requester saw no "Load more" control): task A has few comments (has_more
   // false), task B has many (has_more true) — A's late response must not
   // erase B's true has_more.
   it("does not let a late response for a previous task hide the current task's Load more control", async () => {

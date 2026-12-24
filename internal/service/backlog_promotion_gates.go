@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 
@@ -11,19 +12,25 @@ import (
 	"github.com/entire-vc/evc-mesh/internal/domain"
 )
 
-// Parity guards for BacklogPromotionAdvisoryService (prerequisite of the
-// enforcing cutover an internal ticket). Each function below is ported one-to-one from
-// <ops-repo>/scripts/mesh-intake-sweep.py and <ops-repo>/scripts/human_gate.py; the Python name is
-// in each doc comment. Where the server CANNOT reproduce a sweep behaviour (it has no
-// comment repository here), it errs toward HOLD: a server that holds where the sweep
-// promotes shows up as `sweep_only` in the divergence journal and costs a delay,
-// while the opposite direction would move a card that is waiting on a person.
+// Parity guards for BacklogPromotionAdvisoryService. Where the server cannot
+// reproduce a client sweep's comment-aware check (it has no comment repository
+// here), it errs toward HOLD: a server that holds logs an advisory divergence,
+// whereas promoting early would move a card that is waiting on a person.
 
-// backlogInScopeWorkspaceID mirrors WORKSPACE_ID in <ops-repo>/scripts/mesh-intake-sweep.py —
-// the single workspace the sweep polls. A task whose project belongs to any other
-// workspace is invisible to the sweep and must be held, not promoted (see the
-// workspace-scope guard in backlog_promotion_advisory.go's evaluate()).
-var backlogInScopeWorkspaceID = uuid.MustParse("df814cd2-ca4b-47d6-9522-820e4eb47dc3")
+// backlogScopeWorkspaceIDFromEnv returns the single workspace ID configured for
+// backlog promotion (MESH_BACKLOG_PROMOTION_WORKSPACE_ID). Returns uuid.Nil
+// (fail closed) when unset or invalid.
+func backlogScopeWorkspaceIDFromEnv() uuid.UUID {
+	raw := strings.TrimSpace(os.Getenv("MESH_BACKLOG_PROMOTION_WORKSPACE_ID"))
+	if raw == "" {
+		return uuid.Nil
+	}
+	id, err := uuid.Parse(raw)
+	if err != nil {
+		return uuid.Nil
+	}
+	return id
+}
 
 // backlogAbsoluteNoPromoteLabels mirrors ABSOLUTE_NO_PROMOTE_LABELS: an explicit
 // human freeze or an Agent-Eval fixture. A passed due_date never overrides these;
@@ -38,7 +45,17 @@ var backlogEvalFixtureLabels = map[string]struct{}{"golden": {}, "eval-harness":
 
 func hasAnyLabel(labels []string, set map[string]struct{}) bool {
 	for _, l := range labels {
-		if _, ok := set[l]; ok {
+		if _, ok := set[strings.ToLower(strings.TrimSpace(l))]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *backlogPromotionAdvisoryService) hasAbsoluteNoPromoteLabel(labels []string) bool {
+	noPromote := s.effectiveNoPromoteLabels()
+	for _, l := range labels {
+		if normalizedLabelMatch(l, backlogAbsoluteNoPromoteLabels, noPromote) {
 			return true
 		}
 	}
@@ -48,55 +65,106 @@ func hasAnyLabel(labels []string, set map[string]struct{}) bool {
 // --- human gate (human_gate.py: is_human_gated, cheap path) ----------------------
 
 var (
-	labelSepRE    = regexp.MustCompile(`[\s:_/-]+`)
-	labelFillerRE = regexp.MustCompile(`on(?:pavel|human|macbook)`)
-	pavelAskRE    = regexp.MustCompile(`(?m)^[\s#*_❓]*blocking\s*@?\s*pavel`)
-	codeFenceRE   = regexp.MustCompile("(?s)```.*?```")
-	inlineCodeRE  = regexp.MustCompile("`[^`\n]*`")
+	labelSepRE   = regexp.MustCompile(`[\s:_/-]+`)
+	codeFenceRE  = regexp.MustCompile("(?s)```.*?```")
+	inlineCodeRE = regexp.MustCompile("`[^`\n]*`")
 )
 
-// normLabel mirrors human_gate.norm_label: case, separators and the `on` filler
-// dropped, so `blocked:pavel` and `blocked-on-pavel` collide.
+// normLabel normalizes label case, separators, and standalone `on` filler
+// tokens so `blocked:owner` and `blocked-on-owner` collide.
 func normLabel(l string) string {
-	s := labelSepRE.ReplaceAllString(strings.ToLower(strings.TrimSpace(l)), "")
-	return labelFillerRE.ReplaceAllStringFunc(s, func(m string) string { return m[2:] })
+	parts := labelSepRE.Split(strings.ToLower(strings.TrimSpace(l)), -1)
+	var b strings.Builder
+	for _, p := range parts {
+		if p == "" || p == "on" {
+			continue
+		}
+		b.WriteString(p)
+	}
+	return b.String()
 }
 
-// humanGateLabelsN = HUMAN_GATE_LABELS ∪ HUMAN_GATE_LABELS_RELEASABLE, normalised.
-// The releasable tier is treated as structural here: releasing it needs Pavel's
-// comment, and this service reads no comments — hold is the safe direction.
-var humanGateLabelsN = func() map[string]struct{} {
+// defaultHumanGateLabelsN holds neutral normalized labels that always gate a card
+// without needing deployment-specific overrides.
+var defaultHumanGateLabelsN = func() map[string]struct{} {
 	m := map[string]struct{}{}
 	for _, l := range []string{
-		"decision", "blocked:pavel", "blocking:pavel", "needs:pavel",
+		"decision", "blocked:owner", "blocking:owner", "needs:owner",
 		"kind:decision", "kind:human-verify", "human-verify",
-		"needs:human", "needs:macbook", "host:macbook",
-		"blocked-on-pavel", "blocking-on-pavel", "blocked-on-human",
+		"needs:human", "blocked-on-owner", "blocking-on-owner", "blocked-on-human",
 	} {
 		m[normLabel(l)] = struct{}{}
 	}
 	return m
 }()
 
-// maskCode blanks fenced and inline code, like human_gate._mask_code: a marker QUOTED
-// as code documents the mechanism and must not arm it.
+func isHumanGateLabelWithExtra(l string, extra []string) bool {
+	norm := normLabel(l)
+	if norm == "" {
+		return false
+	}
+	if _, ok := defaultHumanGateLabelsN[norm]; ok {
+		return true
+	}
+	for _, part := range extra {
+		if normLabel(part) == norm {
+			return true
+		}
+	}
+	return false
+}
+
+// maskCode blanks fenced and inline code, so a marker quoted as code
+// documentation does not arm a gate.
 func maskCode(s string) string {
 	blank := func(m string) string { return strings.Repeat(" ", len(m)) }
 	return inlineCodeRE.ReplaceAllStringFunc(codeFenceRE.ReplaceAllStringFunc(s, blank), blank)
 }
 
-// hasPavelAsk mirrors human_gate.has_pavel_ask.
-func hasPavelAsk(body string) bool {
-	return pavelAskRE.MatchString(maskCode(strings.ToLower(body)))
+func humanGateAddresseePatternWithExtra(extra []string) *regexp.Regexp {
+	names := []string{"owner", "human"}
+	seen := map[string]struct{}{"owner": {}, "human": {}}
+	for _, part := range extra {
+		n := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(part), "@"))
+		if n == "" {
+			continue
+		}
+		if _, ok := seen[n]; !ok {
+			seen[n] = struct{}{}
+			names = append(names, n)
+		}
+	}
+	escaped := make([]string, 0, len(names))
+	for _, n := range names {
+		escaped = append(escaped, regexp.QuoteMeta(n))
+	}
+	return regexp.MustCompile(`(?m)^[\s#*_❓]*blocking\s*@?\s*(?:` + strings.Join(escaped, "|") + `)\b`)
+}
+
+// hasHumanBlockingAskWithExtra detects an active Blocking marker line addressed
+// to the workspace owner or configured human gate addressee outside code spans.
+func hasHumanBlockingAskWithExtra(body string, extra []string) bool {
+	return humanGateAddresseePatternWithExtra(extra).MatchString(maskCode(strings.ToLower(body)))
 }
 
 // humanGateReason returns why the task is waiting on a human, or "" if it is not.
-// Ports the cheap (no-comments) path of is_human_gated: assignee=user, supervised,
+// Covers the cheap (no-comments) gate signals: assignee=user, supervised,
 // the server flag, a gate label, and a marker written in the description.
-// Deliberately NOT ported: the release tiers that read comments/decisions
-// (human_answered, has_live_decision) and the description negator scan — the server
-// holds where the sweep's comment-aware second pass would release.
+// Deliberately omits release tiers that read comments/decisions: the server
+// errs on the side of holding where comment context is absent.
 func humanGateReason(t *domain.Task) string {
+	return humanGateReasonWithPolicy(
+		t,
+		envCommaList("MESH_BACKLOG_HUMAN_GATE_LABELS"),
+		envCommaList("MESH_BACKLOG_HUMAN_GATE_ADDRESSEES"),
+	)
+}
+
+func (s *backlogPromotionAdvisoryService) humanGateReason(t *domain.Task) string {
+	return humanGateReasonWithPolicy(t, s.effectiveHumanGateLabels(), s.effectiveHumanGateAddressees())
+}
+
+func humanGateReasonWithPolicy(t *domain.Task, extraLabels, extraAddressees []string) string {
 	if t.AssigneeType == domain.AssigneeTypeUser {
 		return "human-gated: assignee=user"
 	}
@@ -107,12 +175,12 @@ func humanGateReason(t *domain.Task) string {
 		return "human-gated: human_gate armed"
 	}
 	for _, l := range t.Labels {
-		if _, ok := humanGateLabelsN[normLabel(l)]; ok {
+		if isHumanGateLabelWithExtra(l, extraLabels) {
 			return fmt.Sprintf("human-gated: label %q", l)
 		}
 	}
-	if hasPavelAsk(t.Description) {
-		return "human-gated: `Blocking @pavel` in description"
+	if hasHumanBlockingAskWithExtra(t.Description, extraAddressees) {
+		return "human-gated: blocking marker in description"
 	}
 	return ""
 }
@@ -154,12 +222,12 @@ type parentVerdict struct {
 }
 
 // parentGatesChildren mirrors parent_gates_children: supervised, human_gate, or an
-// ABSOLUTE_NO_PROMOTE label on the master freezes the whole subtree.
-func parentGatesChildren(p *domain.Task) bool {
+// ABSOLUTE_NO_PROMOTE label (built-in or configured) on the master freezes the whole subtree.
+func (s *backlogPromotionAdvisoryService) parentGatesChildren(p *domain.Task) bool {
 	if p.DelegationLevel == domain.DelegationLevelSupervised || p.HumanGate {
 		return true
 	}
-	return hasAnyLabel(p.Labels, backlogAbsoluteNoPromoteLabels)
+	return s.hasAbsoluteNoPromoteLabel(p.Labels)
 }
 
 // parentOf fetches a parent once per tick. A parent that cannot be read (error or
@@ -178,7 +246,7 @@ func (s *backlogPromotionAdvisoryService) parentOf(
 	if p == nil {
 		return parentVerdict{}, fmt.Errorf("parent %s not found", id)
 	}
-	v := parentVerdict{gatesChildren: parentGatesChildren(p), evalFixture: hasAnyLabel(p.Labels, backlogEvalFixtureLabels)}
+	v := parentVerdict{gatesChildren: s.parentGatesChildren(p), evalFixture: hasAnyLabel(p.Labels, backlogEvalFixtureLabels)}
 	cache[id] = v
 	return v, nil
 }
@@ -230,11 +298,11 @@ func (s *backlogPromotionAdvisoryService) evaluateWake(t *domain.Task) (hold, wo
 		return true, false, fmt.Sprintf("wake:%s never promotes", wt)
 	}
 
-	passive, isPassive := hasBacklogParkLabel(t.Labels)
+	passive, isPassive := s.hasBacklogParkLabel(t.Labels)
 	if !isPassive {
 		return false, false, ""
 	}
-	absolute := hasAnyLabel(t.Labels, backlogAbsoluteNoPromoteLabels)
+	absolute := s.hasAbsoluteNoPromoteLabel(t.Labels)
 
 	if !absolute && arrived {
 		return false, true, "" // park expired by its own due_date

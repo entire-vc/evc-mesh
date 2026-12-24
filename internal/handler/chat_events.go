@@ -2,11 +2,11 @@ package handler
 
 import (
 	"context"
-	"log"
+	"log/slog"
 
 	"github.com/google/uuid"
 
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/internal/service"
 )
 
@@ -22,7 +22,7 @@ type ChatEvents interface {
 // request the state change already committed.
 func chatEmit(what string, err error) {
 	if err != nil {
-		log.Printf("[chat-events] %s: %v", what, err)
+		slog.Warn("chat event publish failed", "event", what, "error", err)
 	}
 }
 
@@ -30,11 +30,11 @@ func chatThreadRef(workspace, project, thread, owner uuid.UUID) service.ChatThre
 	return service.ChatThreadRef{WorkspaceID: workspace, ProjectID: project, ThreadID: thread, OwnerID: owner}
 }
 
-func chatTurnRef(t postgres.ChatTurnRef) service.ChatTurnRef {
+func chatTurnRef(t repository.ChatTurnRef) service.ChatTurnRef {
 	return service.ChatTurnRef{ID: t.ID, State: t.State, QueuePosition: t.QueuePosition, AgentOffline: t.AgentOffline}
 }
 
-func chatMessagePayload(m postgres.ChatMessage) service.ChatMessagePayload {
+func chatMessagePayload(m repository.ChatMessage) service.ChatMessagePayload {
 	atts := make([]any, 0, len(m.Attachments))
 	for _, a := range m.Attachments {
 		atts = append(atts, a)

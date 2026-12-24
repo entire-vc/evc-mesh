@@ -38,6 +38,8 @@ type gateIntakeSvcFixture struct {
 
 func newGateIntakeSvcFixture(t *testing.T) *gateIntakeSvcFixture {
 	t.Helper()
+	t.Setenv("MESH_GATE_INTAKE_PROJECT_ID", "12")
+	t.Setenv("MESH_GATE_INTAKE_ARTICLE_PREFIX", "https://blog.example.com/blog/")
 	db := agentKeyWsReuseTestDB(t)
 	ctx := context.Background()
 	suffix := uuid.NewString()[:8]
@@ -101,8 +103,8 @@ func gateIntakeSvcRequest(t *testing.T, approval uuid.UUID, draftVersion int) *d
 		`"payload_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",` +
 		`"manifest_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","spark_project_id":12,"mr_iid":128,` +
 		`"head_sha":"0123456789abcdef0123456789abcdef01234567",` +
-		`"mr_url":"https://gitlab.example.com/entire-vc/spark/-/merge_requests/128",` +
-		`"article_url":"https://spark.entire.vc/blog/some-article"}`
+		`"mr_url":"https://git.example.com/acme/app/-/merge_requests/128",` +
+		`"article_url":"https://blog.example.com/blog/some-article"}`
 	req, perr := domain.ParseGateIntakeRequest([]byte(body))
 	require.Nil(t, perr)
 	return req

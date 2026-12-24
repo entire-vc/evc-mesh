@@ -98,6 +98,9 @@ func (c *Client) PipelineRequiredJobsSucceeded(ctx context.Context, projectPath 
 }
 
 func (c *Client) pipelineJobsPage(ctx context.Context, projectPath string, id, page int) ([]pipelineJob, int, error) {
+	if err := c.ready(); err != nil {
+		return nil, 0, err
+	}
 	endpoint := fmt.Sprintf("%s/api/v4/projects/%s/pipelines/%d/jobs?include_retried=true&per_page=%d&page=%d", c.baseURL, url.PathEscape(projectPath), id, pipelineJobsPerPage, page)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
 	if err != nil {

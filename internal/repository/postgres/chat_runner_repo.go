@@ -12,6 +12,7 @@ import (
 	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
 
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
@@ -20,17 +21,17 @@ import (
 // a runner never sees or touches a command or thread of an agent it does not serve.
 const (
 	// ChatCommandMaxAttempts is how many failed acks a command survives before it is dead.
-	ChatCommandMaxAttempts = 10
+	ChatCommandMaxAttempts = repository.ChatCommandMaxAttempts
 	// ChatHistoryDefaultLimit / ChatHistoryMaxLimit bound the recovery history page.
-	ChatHistoryDefaultLimit = 20
-	ChatHistoryMaxLimit     = 100
+	ChatHistoryDefaultLimit = repository.ChatHistoryDefaultLimit
+	ChatHistoryMaxLimit     = repository.ChatHistoryMaxLimit
 )
 
 // ChatCommandAck results a runner may report.
 const (
-	ChatAckDone     = "done"
-	ChatAckNotFound = "not_found"
-	ChatAckFailed   = "failed"
+	ChatAckDone     = repository.ChatAckDone
+	ChatAckNotFound = repository.ChatAckNotFound
+	ChatAckFailed   = repository.ChatAckFailed
 )
 
 // ChatRunnerRepo serves the orders and the session-recovery history to a runner.
@@ -39,21 +40,14 @@ type ChatRunnerRepo struct {
 	now func() time.Time
 }
 
+var _ repository.ChatRunnerRepository = (*ChatRunnerRepo)(nil)
+
 func NewChatRunnerRepo(db *sqlx.DB) *ChatRunnerRepo {
 	return &ChatRunnerRepo{db: db, now: time.Now}
 }
 
 // ChatCommand is one durable order for a runner.
-type ChatCommand struct {
-	ID        uuid.UUID  `db:"id" json:"command_id"`
-	Kind      string     `db:"kind" json:"kind"`
-	AgentID   uuid.UUID  `db:"agent_id" json:"agent_id"`
-	RunnerID  *uuid.UUID `db:"runner_id" json:"runner_id"`
-	ThreadID  uuid.UUID  `db:"thread_id" json:"thread_id"`
-	SessionID *string    `db:"session_id" json:"session_id"`
-	Harness   *string    `db:"harness" json:"harness"`
-	CreatedAt time.Time  `db:"created_at" json:"created_at"`
-}
+type ChatCommand = repository.ChatCommand
 
 // truncateUTF8 cuts s to at most limit bytes without splitting a multibyte character.
 func truncateUTF8(s string, limit int) string {
@@ -171,29 +165,13 @@ func (r *ChatRunnerRepo) AckCommand(ctx context.Context, caller, command uuid.UU
 }
 
 // ChatHistoryAttachment is attachment metadata only: history carries no download URL.
-type ChatHistoryAttachment struct {
-	FileName string `json:"file_name"`
-	Mime     string `json:"mime"`
-	Size     int64  `json:"size"`
-}
+type ChatHistoryAttachment = repository.ChatHistoryAttachment
 
 // ChatHistoryMessage is one past message handed to a recovering session.
-type ChatHistoryMessage struct {
-	MessageID   uuid.UUID               `json:"message_id"`
-	Role        string                  `json:"role"`
-	Body        string                  `json:"body"`
-	CreatedAt   time.Time               `json:"created_at"`
-	Status      string                  `json:"status"`
-	Truncated   bool                    `json:"truncated"`
-	Attachments []ChatHistoryAttachment `json:"attachments"`
-}
+type ChatHistoryMessage = repository.ChatHistoryMessage
 
 // ChatHistory is a page of the last messages of a thread, oldest first.
-type ChatHistory struct {
-	ThreadID uuid.UUID            `json:"thread_id"`
-	Messages []ChatHistoryMessage `json:"messages"`
-	HasMore  bool                 `json:"has_more"`
-}
+type ChatHistory = repository.ChatHistory
 
 // History returns the last limit messages of a thread, oldest to newest, before
 // the optional cursor message. Only the runner of the thread's agent that

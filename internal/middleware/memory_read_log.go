@@ -7,7 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -226,13 +226,13 @@ func (l *MemoryReadLog) flush(ctx context.Context) {
 	l.pending = nil
 	l.mu.Unlock()
 	if n := l.dropped.Swap(0); n > 0 {
-		log.Printf("[memory-read-log] queue full: %d reads not journaled", n)
+		slog.Warn("memory-read-log queue full", "dropped", n)
 	}
 	if len(batch) == 0 {
 		return
 	}
 	if err := l.sink.InsertMemoryReadEvents(ctx, batch); err != nil {
-		log.Printf("[memory-read-log] flush of %d reads failed: %v", len(batch), err)
+		slog.Error("memory-read-log flush failed", "count", len(batch), "error", err)
 	}
 }
 
@@ -242,11 +242,11 @@ func (l *MemoryReadLog) purge(ctx context.Context) {
 	now := l.now()
 	deleted, cleared, err := l.sink.PurgeMemoryReadEvents(ctx, now.Add(-MemoryReadRawRetention), now.Add(-MemoryReadQueryTextRetention))
 	if err != nil {
-		log.Printf("[memory-read-log] retention purge failed: %v", err)
+		slog.Error("memory-read-log retention purge failed", "error", err)
 		return
 	}
 	if deleted > 0 || cleared > 0 {
-		log.Printf("[memory-read-log] retention: %d rows deleted, %d query texts cleared", deleted, cleared)
+		slog.Info("memory-read-log retention complete", "deleted", deleted, "query_texts_cleared", cleared)
 	}
 }
 

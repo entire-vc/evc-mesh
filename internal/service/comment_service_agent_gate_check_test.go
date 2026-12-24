@@ -23,12 +23,13 @@ func refusalCode(t *testing.T, err error) string {
 // Set_human_gate with an agent key gets the same two checks as the marker.
 func TestCheckAgentGateArm(t *testing.T) {
 	ctx := context.Background()
-	// Other tests freeze timeNow; the answer must be strictly newer than the ask.
+	env, hgdRepo := setupHGDTriageEnv(t)
+	// setupTriageEnvWithOptions freezes timeNow to frozenTime; override after
+	// wiring the env so the answer is strictly newer than the ask.
 	prev := timeNow
 	tick := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 	timeNow = func() time.Time { tick = tick.Add(time.Minute); return tick }
 	t.Cleanup(func() { timeNow = prev })
-	env, hgdRepo := setupHGDTriageEnv(t)
 	taskID := env.seedTask(env.inProgressID)
 
 	// No addressee, and an agent / unknown name as addressee — refused with a code.
@@ -37,17 +38,17 @@ func TestCheckAgentGateArm(t *testing.T) {
 	assert.Equal(t, GateRefusalAddresseeNotUser, refusalCode(t, env.svc.CheckAgentGateArm(ctx, taskID, "nobody-here", "", "")))
 
 	// POSITIVE CONTROL: a human addressee on a thread with no earlier ask passes.
-	require.NoError(t, env.svc.CheckAgentGateArm(ctx, taskID, "@Pavel", "", ""))
+	require.NoError(t, env.svc.CheckAgentGateArm(ctx, taskID, "@Owner", "", ""))
 
 	// Earlier ask, answered by a human: a new ask is a repeat.
 	marker := &domain.Comment{TaskID: taskID, AuthorID: uuid.New(), AuthorType: domain.ActorTypeAgent,
-		Body: "❓ **Blocking @pavel**: merge now?"}
+		Body: "❓ **Blocking @owner**: merge now?"}
 	require.NoError(t, env.svc.Create(ctx, marker))
 	answer := &domain.Comment{TaskID: taskID, AuthorID: uuid.New(), AuthorType: domain.ActorTypeUser,
 		ParentCommentID: &marker.ID, Body: "merge it"}
 	require.NoError(t, env.svc.Create(ctx, answer))
 
-	err := env.svc.CheckAgentGateArm(ctx, taskID, "pavel", "", "")
+	err := env.svc.CheckAgentGateArm(ctx, taskID, "owner", "", "")
 	assert.Equal(t, GateRefusalRepeatAsk, refusalCode(t, err))
 	assert.Contains(t, err.Error(), "merge it", "the refusal quotes the answer")
 	var notice bool
@@ -59,7 +60,7 @@ func TestCheckAgentGateArm(t *testing.T) {
 	assert.True(t, notice, "the thread records why nothing was armed")
 
 	// Explicit supersedes is the opt-out, as on the marker path.
-	require.NoError(t, env.svc.CheckAgentGateArm(ctx, taskID, "pavel", "the answer does not cover rollback", ""))
+	require.NoError(t, env.svc.CheckAgentGateArm(ctx, taskID, "owner", "the answer does not cover rollback", ""))
 
 	// A live recorded decision under the same canonical_key refuses the ask, as on the marker path.
 	key := "merge-gateway"
@@ -67,7 +68,7 @@ func TestCheckAgentGateArm(t *testing.T) {
 		TaskID: taskID, CanonicalKey: &key, DecidedBy: uuid.New(),
 		Provenance: ptr(domain.HumanGateProvenanceDirect), Channel: ptr(domain.HumanGateChannelMesh),
 	}))
-	assert.Equal(t, GateRefusalRepeatAsk, refusalCode(t, env.svc.CheckAgentGateArm(ctx, taskID, "pavel", "new subject", key)))
+	assert.Equal(t, GateRefusalRepeatAsk, refusalCode(t, env.svc.CheckAgentGateArm(ctx, taskID, "owner", "new subject", key)))
 	// POSITIVE CONTROL: a different key is not blocked by that decision.
-	require.NoError(t, env.svc.CheckAgentGateArm(ctx, taskID, "pavel", "new subject", "other-key"))
+	require.NoError(t, env.svc.CheckAgentGateArm(ctx, taskID, "owner", "new subject", "other-key"))
 }

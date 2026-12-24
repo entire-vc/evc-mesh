@@ -56,6 +56,9 @@ func (in *Installer) Rollback(ctx context.Context, actor *uuid.UUID, id string) 
 // can_rollback from the same answer, so the flag cannot promise a rollback the
 // endpoint then refuses.
 func (in *Installer) rollbackPlan(ctx context.Context, row *domain.InstalledExtension) (*domain.CatalogSnapshot, error) {
+	if row.HasPrivateAdmissionPin() {
+		return nil, apiErr(http.StatusConflict, CodeRollbackUnavailable, "extension is pinned by a private admission; use the private admission rollback endpoint")
+	}
 	id := row.ExtensionID
 	snap, err := in.Store.GetCatalogSnapshot(ctx, id)
 	if err != nil {
@@ -90,7 +93,7 @@ func (in *Installer) rollbackPlan(ctx context.Context, row *domain.InstalledExte
 	if old.ID != id || old.Version != snap.Version {
 		return nil, apiErr(http.StatusConflict, CodeSnapshotCorrupt, fmt.Sprintf("snapshot manifest says %s@%s, not %s@%s", old.ID, old.Version, id, snap.Version))
 	}
-	if !repoinstall.MeshAPICompatible(old.MeshAPI, extensions.ExtensionsAPIVersion) {
+	if !repoinstall.MeshAPICompatibleHere(old.MeshAPI) {
 		return nil, apiErr(http.StatusUnprocessableEntity, repoinstall.CodeIncompatible, fmt.Sprintf("needs Mesh API %s", old.MeshAPI))
 	}
 
@@ -124,8 +127,9 @@ func (in *Installer) rollbackPlan(ctx context.Context, row *domain.InstalledExte
 // releaseUsable reports whether the snapshot's release may be installed again.
 // The signed catalog only carries the latest release, so an older one is judged
 // twice: where the catalog does list it, commit and digest must match and it
-// must not be yanked; and Spark's release list (the one an install reads) must
-// still show it installable and not yanked. Spark unreachable fails closed.
+// must not be yanked; and Spark's exact receipt for that release (the check an
+// install makes) must still exist and bind the same commit and digest. Spark
+// unreachable fails closed.
 func (in *Installer) releaseUsable(ctx context.Context, cat *Catalog, id string, snap *domain.CatalogSnapshot) error {
 	revoked := apiErr(http.StatusConflict, CodeReleaseRevoked, "the catalog no longer offers that release")
 	if e, ok := cat.Entry(id); ok {
@@ -138,17 +142,8 @@ func (in *Installer) releaseUsable(ctx context.Context, cat *Catalog, id string,
 			}
 		}
 	}
-	d, err := in.Detail(ctx, id)
-	if err != nil {
-		return err
+	if !targetVersionPattern.MatchString(snap.Version) {
+		return revoked
 	}
-	for _, r := range d.Releases {
-		if r.Version == snap.Version {
-			if !r.Installable || r.Yanked {
-				return revoked
-			}
-			return nil
-		}
-	}
-	return revoked
+	return in.exactReleaseUsable(ctx, id, snap)
 }

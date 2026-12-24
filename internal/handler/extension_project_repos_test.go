@@ -60,8 +60,8 @@ func serveProjectRepos(h *ExtensionProjectHandler, path string) (int, []projectR
 func TestExtensionProjectHandler_ReposSources(t *testing.T) {
 	at := time.Date(2026, 10, 26, 10, 0, 0, 0, time.UTC)
 	links := []repository.VCSRepoActivity{
-		{Repo: "entire-vc/evc-mesh", Host: "gitlab.example.invalid", Links: 12, LastEventAt: at},
-		{Repo: "entire-vc/evc-mesh-mcp", Host: "gitlab.example.invalid", Links: 3, LastEventAt: at},
+		{Repo: "entire-vc/evc-mesh", Host: "git.example.invalid", Links: 12, LastEventAt: at},
+		{Repo: "entire-vc/evc-mesh-mcp", Host: "git.example.invalid", Links: 3, LastEventAt: at},
 	}
 	bindingTo := func(repoPath string, enabled bool) func(context.Context, uuid.UUID, string) (*domain.ProjectIntegration, error) {
 		return func(_ context.Context, _ uuid.UUID, ext string) (*domain.ProjectIntegration, error) {
@@ -87,13 +87,13 @@ func TestExtensionProjectHandler_ReposSources(t *testing.T) {
 	both, src := run("Entire-VC/evc-mesh/", true)
 	assert.Equal(t, "entire-vc/evc-mesh", src.prefer, "the bound repository is asked to rank first")
 	require.Len(t, both, 2)
-	assert.Equal(t, projectRepoResponse{Repo: "entire-vc/evc-mesh", Host: "gitlab.example.invalid", Links: 12, LastEventAt: &at, Bound: true, Source: "both"}, both[0])
+	assert.Equal(t, projectRepoResponse{Repo: "entire-vc/evc-mesh", Host: "git.example.invalid", Links: 12, LastEventAt: &at, Bound: true, Source: "both"}, both[0])
 	assert.Equal(t, "webhook", both[1].Source)
 	assert.False(t, both[1].Bound)
 
 	bindingOnly, _ := run("entire-vc/evc-site", true)
 	require.Len(t, bindingOnly, 3)
-	assert.Equal(t, projectRepoResponse{Repo: "entire-vc/evc-site", Host: "gitlab.example.invalid", Bound: true, Source: "binding"}, bindingOnly[2],
+	assert.Equal(t, projectRepoResponse{Repo: "entire-vc/evc-site", Host: "git.example.invalid", Bound: true, Source: "binding"}, bindingOnly[2],
 		"no connection to ask: the host of the project's own links")
 	for _, r := range bindingOnly[:2] {
 		assert.Equal(t, "webhook", r.Source, r.Repo)

@@ -1,4 +1,5 @@
 import type { FieldError, FieldSchema, Values } from "./types";
+import { groupValues, hasGroupValue, isEmptyValue } from "./state";
 import { isVisible } from "./visibility";
 
 export type Errors = Record<string, FieldError>;
@@ -6,10 +7,6 @@ export type Errors = Record<string, FieldError>;
 export interface ValidateContext {
   /** Dot paths of secrets already stored on the server. */
   secretsSet: ReadonlySet<string>;
-}
-
-function empty(v: unknown): boolean {
-  return v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
 }
 
 /**
@@ -115,7 +112,8 @@ export function validate(
     const v = values[name];
 
     if (field.type === "object" && field.properties) {
-      const nested = (v && typeof v === "object" ? v : {}) as Values;
+      const nested = groupValues(v) ?? {};
+      if (!required.has(name) && !hasGroupValue(field, nested, ctx.secretsSet, path)) continue;
       Object.assign(errors, validate(field, nested, ctx, path));
       continue;
     }
@@ -128,7 +126,7 @@ export function validate(
       errors[path] = { code: "type" };
       continue;
     }
-    if (empty(v)) {
+    if (isEmptyValue(v)) {
       const storedSecret = field["x-secret"] && ctx.secretsSet.has(path);
       if (required.has(name) && !storedSecret && !emptyAllowed(field)) errors[path] = { code: "required" };
       continue;

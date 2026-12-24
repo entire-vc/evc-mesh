@@ -72,7 +72,7 @@ describe("RegisterAgentDialog", () => {
       target: { value: "12" },
     });
     fireEvent.change(screen.getByLabelText("Escalation contact"), {
-      target: { value: "Pavel" },
+      target: { value: "Owner" },
     });
     fireEvent.change(screen.getByLabelText("Capabilities"), {
       target: { value: "code-review, docs" },
@@ -88,7 +88,7 @@ describe("RegisterAgentDialog", () => {
     expect(body.responsibility_zone).toBe("Mesh — QA");
     expect(body.accepts_from).toEqual(["Gary", "Liam"]);
     expect(body.max_concurrent_tasks).toBe(12);
-    expect(body.escalation_to).toBe("Pavel");
+    expect(body.escalation_to).toBe("Owner");
     expect(body.capabilities).toEqual({ "code-review": true, docs: true });
   });
 

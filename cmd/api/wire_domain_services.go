@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"os"
 	"time"
 
@@ -74,6 +74,13 @@ func wireDomainServices(deps *apiDeps) {
 	emailSvc := deps.emailSvc
 	notificationService := deps.notificationService
 	vcsIntegrationResolver := deps.vcsIntegrationResolver
+	deps.runtimeRepo.WithRuntimeReviewGitLab(func(ctx context.Context, workspace uuid.UUID) (postgres.RuntimeReviewGitLab, bool) {
+		cfg, _, ok := vcsIntegrationResolver.ResolveGitLab(ctx, workspace)
+		if !ok || cfg.BaseURL == "" || cfg.Token == "" {
+			return nil, false
+		}
+		return gitlabapi.NewClient(cfg.BaseURL, cfg.Token), true
+	})
 	teamRelayExt := deps.teamRelayExt
 	runnerProv := deps.runnerProv
 	taskService := deps.taskService
@@ -124,7 +131,8 @@ func wireDomainServices(deps *apiDeps) {
 	}); ok {
 		r.SetAccountEditDeps(workspaceRepo, refreshTokenRepo)
 	} else {
-		log.Fatal("workspace member service does not accept account-edit deps")
+		slog.Error("workspace member service does not accept account-edit deps")
+		os.Exit(1)
 	}
 	projectMemberService := service.NewProjectMemberService(projectMemberRepo, workspaceMemberRepo, projectRepo,
 		service.WithAgentRepo(agentRepo),
@@ -140,10 +148,10 @@ func wireDomainServices(deps *apiDeps) {
 	// finds out only when the person they invited says the link is dead — so say
 	// it here, once, at boot.
 	if cfg.Email.BaseURLIsDefault() {
-		log.Printf("[config] WARNING: MESH_BASE_URL is not set — workspace invite links will point at %s", cfg.Email.BaseURL)
-		log.Printf("[config] WARNING: set MESH_BASE_URL to the public URL of your web UI (e.g. https://mesh.example.com) or invitees get an unusable link.")
+		slog.Warn("[config] MESH_BASE_URL is not set — workspace invite links will point at default URL", "base_url", cfg.Email.BaseURL)
+		slog.Warn("[config] set MESH_BASE_URL to the public URL of your web UI (e.g. https://mesh.example.com) or invitees get an unusable link")
 	} else {
-		log.Printf("[config] Invite links will be built from MESH_BASE_URL=%s", cfg.Email.BaseURL)
+		slog.Info("[config] Invite links will be built from MESH_BASE_URL", "base_url", cfg.Email.BaseURL)
 	}
 	// SMTP_HOST set but SMTP_FROM not: previously this silently sent as
 	// noreply@mesh.example.com — our domain, on someone else's mail server.
@@ -151,7 +159,7 @@ func wireDomainServices(deps *apiDeps) {
 	// at send time. Either way the operator needs to know before their first
 	// invite fails; say so once, at boot, the same as the base-URL check above.
 	if cfg.Email.Host != "" && cfg.Email.From == "" {
-		log.Printf("[config] WARNING: SMTP_HOST is set but SMTP_FROM is not — outbound email will use an empty From address and likely be rejected by your mail server. Set SMTP_FROM to an address your SMTP host is allowed to send as.")
+		slog.Warn("[config] SMTP_HOST is set but SMTP_FROM is not — outbound email will use an empty From address and likely be rejected by your mail server. Set SMTP_FROM to an address your SMTP host is allowed to send as.")
 	}
 	inviteRepo := postgres.NewInviteRepo(db)
 	// emailSvc was created earlier, ahead of notificationService — reused here
@@ -211,7 +219,7 @@ func wireDomainServices(deps *apiDeps) {
 	}
 	integrationService := service.NewIntegrationService(integrationRepo,
 		service.WithProviderGuard(runnerGuard, domain.IntegrationProviderRunner, domain.IntegrationProviderAgentRuntime))
-	analyticsService := service.NewAnalyticsService(db)
+	analyticsService := service.NewAnalyticsService(db, service.WithAnalyticsQuota(deps.runtimeRepo))
 	projectUpdateService := service.NewProjectUpdateService(projectUpdateRepo, projectRepo, taskRepo, taskStatusRepo)
 	initiativeService := service.NewInitiativeService(initiativeRepo, projectRepo)
 	triageService := service.NewTriageService(taskRepo)
@@ -241,7 +249,7 @@ func wireDomainServices(deps *apiDeps) {
 		cfg.S3.UseSSL,
 	)
 	if s3Err != nil {
-		log.Printf("WARNING: S3 storage unavailable, artifact uploads will fail: %v", s3Err)
+		slog.Warn("S3 storage unavailable, artifact uploads will fail", "error", s3Err)
 		// Use a nil-storage artifact service that will return errors on upload.
 		// This is intentional: we no longer use a stub that silently discards uploads.
 		deps.artifactService = service.NewArtifactService(artifactRepo, nil, activityLogRepo,
@@ -249,7 +257,7 @@ func wireDomainServices(deps *apiDeps) {
 	} else {
 		if cfg.S3.PublicURL != "" {
 			s3Client.SetPublicURL(cfg.S3.PublicURL)
-			log.Printf("S3 presigned URLs will use public URL: %s", cfg.S3.PublicURL)
+			slog.Info("S3 presigned URLs will use public URL", "public_url", cfg.S3.PublicURL)
 		}
 
 		// Create the bucket if it is not there yet. Nothing else ever did — not
@@ -269,14 +277,15 @@ func wireDomainServices(deps *apiDeps) {
 		bucketErr := s3Client.EnsureBucket(ensureCtx)
 		cancelEnsure()
 		if bucketErr != nil {
-			log.Printf("WARNING: object storage bucket %q on %s is not usable — artifact and workspace-icon uploads will fail until this is fixed: %v",
-				s3Client.Bucket(), s3Client.Endpoint(), bucketErr)
+			slog.Warn("Object storage bucket is not usable — artifact and workspace-icon uploads will fail until this is fixed",
+				"bucket", s3Client.Bucket(), "endpoint", s3Client.Endpoint(), "error", bucketErr)
 		} else {
-			log.Printf("Object storage ready: bucket %q on %s", s3Client.Bucket(), s3Client.Endpoint())
+			slog.Info("Object storage ready", "bucket", s3Client.Bucket(), "endpoint", s3Client.Endpoint())
 		}
 
 		deps.artifactService = service.NewArtifactService(artifactRepo, s3Client, activityLogRepo,
 			service.WithArtifactLimits(cfg.ArtifactMaxBytes, cfg.ArtifactTaskMaxBytes))
+		taskRepo.SetPrechangeArtifactStorage(s3Client)
 		documentStore = s3Client
 		attachmentStore = s3Client
 		deps.chatAttachmentStore = s3Client

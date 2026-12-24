@@ -29,6 +29,21 @@ func NewInstanceExtensionSettingRepo(db *sqlx.DB) *InstanceExtensionSettingRepo 
 const instanceSettingCols = `extension_id, settings, enabled, source, updated_by, updated_at`
 
 func (r *InstanceExtensionSettingRepo) Get(ctx context.Context, extensionID string) (*domain.InstanceExtensionSetting, error) {
+	s, err := r.GetStored(ctx, extensionID)
+	if err != nil || s == nil {
+		return s, err
+	}
+	plain, err := decryptSettings(s.Settings)
+	if err != nil {
+		return nil, fmt.Errorf("instance setting %q: %w", extensionID, err)
+	}
+	s.Settings = plain
+	return s, nil
+}
+
+// GetStored reads settings with secrets still sealed, so runtime callers can
+// open only the secret they need.
+func (r *InstanceExtensionSettingRepo) GetStored(ctx context.Context, extensionID string) (*domain.InstanceExtensionSetting, error) {
 	var s domain.InstanceExtensionSetting
 	err := r.db.GetContext(ctx, &s, `SELECT `+instanceSettingCols+` FROM instance_extension_settings WHERE extension_id = $1`, extensionID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -37,11 +52,6 @@ func (r *InstanceExtensionSettingRepo) Get(ctx context.Context, extensionID stri
 	if err != nil {
 		return nil, err
 	}
-	plain, err := decryptSettings(s.Settings)
-	if err != nil {
-		return nil, fmt.Errorf("instance setting %q: %w", extensionID, err)
-	}
-	s.Settings = plain
 	return &s, nil
 }
 

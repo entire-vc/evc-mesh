@@ -11,7 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -228,7 +228,7 @@ func (s *webhookService) ListDeliveries(ctx context.Context, webhookID uuid.UUID
 func (s *webhookService) Dispatch(ctx context.Context, workspaceID uuid.UUID, eventType string, payload any) {
 	webhooks, err := s.repo.ListActiveByEvent(ctx, workspaceID, eventType)
 	if err != nil {
-		log.Printf("[webhook] failed to list active webhooks for event %s: %v", eventType, err)
+		slog.Warn("webhook: failed to list active webhooks", "event_type", eventType, "error", err)
 	}
 
 	if len(webhooks) == 0 && s.ext == nil {
@@ -236,7 +236,7 @@ func (s *webhookService) Dispatch(ctx context.Context, workspaceID uuid.UUID, ev
 	}
 	payloadBytes, err := json.Marshal(payload)
 	if err != nil {
-		log.Printf("[webhook] failed to marshal payload for event %s: %v", eventType, err)
+		slog.Warn("webhook: failed to marshal payload", "event_type", eventType, "error", err)
 		return
 	}
 	// One id per event, minted here and nowhere else: every subscriber, every
@@ -281,7 +281,7 @@ func withEventID(payloadBytes []byte, id uuid.UUID) []byte {
 func (s *webhookService) TestDelivery(ctx context.Context, webhookID uuid.UUID) {
 	wh, err := s.repo.GetByID(ctx, webhookID)
 	if err != nil || wh == nil {
-		log.Printf("[webhook] TestDelivery: webhook %s not found: %v", webhookID, err)
+		slog.Warn("webhook: TestDelivery webhook not found", "webhook_id", webhookID, "error", err)
 		return
 	}
 
@@ -292,7 +292,7 @@ func (s *webhookService) TestDelivery(ctx context.Context, webhookID uuid.UUID) 
 	}
 	payloadBytes, err := json.Marshal(payload)
 	if err != nil {
-		log.Printf("[webhook] TestDelivery: marshal payload: %v", err)
+		slog.Warn("webhook: TestDelivery marshal payload failed", "error", err)
 		return
 	}
 	eventID := newEventID()
@@ -341,11 +341,11 @@ func (s *webhookService) deliver(owner uuid.UUID, targetURL, secret, eventType s
 			}
 			if status >= 300 && status < 400 {
 				// Not followed, and a retry will not change the answer.
-				log.Printf("[webhook] webhook %s event %s: receiver answered %d, redirects are not followed", owner, eventType, status)
+				slog.Warn("webhook: receiver returned redirect, redirects are not followed", "owner_id", owner, "event_type", eventType, "status_code", status)
 				break
 			}
 		} else {
-			log.Printf("[webhook] attempt %d/%d for webhook %s event %s: %v", attempt, maxAttempts, owner, eventType, err)
+			slog.Warn("webhook: delivery attempt failed", "attempt", attempt, "max_attempts", maxAttempts, "owner_id", owner, "event_type", eventType, "error", err)
 			if isPermanentWebhookError(err) {
 				break
 			}
@@ -377,26 +377,26 @@ func (s *webhookService) dispatchOne(wh domain.WebhookConfig, eventType string, 
 	// Use a background context so that recording isn't cancelled when the original request ends.
 	bgCtx := context.Background()
 	if err := s.repo.CreateDelivery(bgCtx, delivery); err != nil {
-		log.Printf("[webhook] failed to record delivery for webhook %s: %v", wh.ID, err)
+		slog.Warn("webhook: failed to record delivery", "webhook_id", wh.ID, "error", err)
 	}
 
 	pkgmetrics.RecordWebhookDispatch(eventType, success)
 
 	if success {
 		if err := s.repo.ResetFailure(bgCtx, wh.ID); err != nil {
-			log.Printf("[webhook] failed to reset failure count for webhook %s: %v", wh.ID, err)
+			slog.Warn("webhook: failed to reset failure count", "webhook_id", wh.ID, "error", err)
 		}
 	} else {
 		if err := s.repo.IncrementFailure(bgCtx, wh.ID); err != nil {
-			log.Printf("[webhook] failed to increment failure count for webhook %s: %v", wh.ID, err)
+			slog.Warn("webhook: failed to increment failure count", "webhook_id", wh.ID, "error", err)
 		}
 		// Auto-deactivate after too many consecutive failures.
 		updated, err := s.repo.GetByID(bgCtx, wh.ID)
 		if err == nil && updated != nil && updated.FailureCount >= webhookMaxFailures {
 			if err := s.repo.Deactivate(bgCtx, wh.ID); err != nil {
-				log.Printf("[webhook] failed to deactivate webhook %s: %v", wh.ID, err)
+				slog.Warn("webhook: failed to deactivate", "webhook_id", wh.ID, "error", err)
 			} else {
-				log.Printf("[webhook] auto-deactivated webhook %s after %d consecutive failures", wh.ID, updated.FailureCount)
+				slog.Warn("webhook: auto-deactivated after consecutive failures", "webhook_id", wh.ID, "failure_count", updated.FailureCount)
 			}
 		}
 	}

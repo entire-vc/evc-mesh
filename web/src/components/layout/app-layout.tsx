@@ -230,6 +230,7 @@ export function AppLayout() {
 
   const isProjectDeepLinkRoute = location.pathname.startsWith("/p/");
   const isDeepLinkRoute =
+    location.pathname === "/me" ||
     location.pathname.startsWith("/t/") ||
     location.pathname.startsWith("/tasks/") ||
     location.pathname.startsWith("/d/") ||
@@ -248,9 +249,9 @@ export function AppLayout() {
   }
 
   if (!isAuthenticated) {
-    // Preserve the requested path so login can bounce back after sign-in
-    // (e.g. deep links like /t/:taskId, /tasks/:taskId, or any /w/... path).
-    const path = location.pathname + location.search;
+    // Preserve the requested path (including query and hash, e.g. /me#api-tokens)
+    // so login can bounce back after sign-in.
+    const path = location.pathname + location.search + location.hash;
     const to =
       path && path !== "/" && !path.startsWith("/login")
         ? `/login?redirect=${encodeURIComponent(path)}`

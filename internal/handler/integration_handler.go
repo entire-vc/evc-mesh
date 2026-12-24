@@ -563,7 +563,7 @@ func prepareGitHubConfig(existing *domain.IntegrationConfig, config interface{})
 
 // prepareGitLabConfig mirrors prepareGitHubConfig, plus a plaintext
 // base_url field (not a secret — the self-hosted instance's URL, e.g.
-// "https://git.example.com" — so it is never encrypted or masked-out).
+// "https://git.example.invalid" — so it is never encrypted or masked-out).
 func prepareGitLabConfig(existing *domain.IntegrationConfig, config interface{}) (json.RawMessage, *apierror.Error) {
 	var merged service.GitLabIntegrationConfig
 	if existing != nil && len(existing.Config) > 0 {

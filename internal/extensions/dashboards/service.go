@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
@@ -165,7 +165,7 @@ func (s *Service) theme(ctx context.Context, ws uuid.UUID) Theme {
 	}
 	t, err := s.themes.DashboardTheme(ctx, ws)
 	if err != nil {
-		log.Printf("[dashboards] theme of workspace %s: %v (using the standard composition)", ws, err)
+		slog.Warn("dashboard theme unavailable, using standard composition", "workspace_id", ws, "error", err)
 		return Theme{}
 	}
 	return t
@@ -1324,7 +1324,7 @@ func (s *Service) PrepareMemberRemoval(ctx context.Context, workspaceID, userID 
 	if err := s.db.SelectContext(ctx, &authored, `SELECT id, version FROM ext_dashboards_dashboards
 		WHERE workspace_id = $1 AND author_user_id = $2 AND scope = 'workspace'
 		ORDER BY created_at, id`, workspaceID, userID); err != nil {
-		log.Printf("[dashboards] member removal %s: shared dashboards: %v", userID, err)
+		slog.Warn("dashboard member removal shared dashboards lookup failed", "user_id", userID, "error", err)
 		return nil
 	}
 	if len(authored) == 0 {
@@ -1350,7 +1350,7 @@ func (s *Service) publishID(ctx context.Context, ws uuid.UUID, id string, versio
 	}
 	var slug string
 	if err := s.db.GetContext(ctx, &slug, `SELECT slug FROM workspaces WHERE id = $1`, ws); err != nil {
-		log.Printf("[dashboards] event for %s: workspace slug: %v", id, err)
+		slog.Warn("dashboard event publish workspace slug lookup failed", "dashboard_id", id, "error", err)
 		return
 	}
 	ev := map[string]any{"event_type": EventUpdated, "workspace_id": ws.String(), "id": id, "version": version}
@@ -1358,7 +1358,7 @@ func (s *Service) publishID(ctx context.Context, ws uuid.UUID, id string, versio
 		ev["deleted"] = true
 	}
 	if err := s.pub.Publish(ctx, "ws:"+slug, ev); err != nil {
-		log.Printf("[dashboards] event for %s: %v", id, err)
+		slog.Warn("dashboard event publish failed", "dashboard_id", id, "error", err)
 	}
 }
 

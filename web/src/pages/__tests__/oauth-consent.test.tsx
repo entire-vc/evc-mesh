@@ -422,13 +422,13 @@ describe("OAuthConsentPage", () => {
 
 describe("OAuthConsentPage, identity-only sign-in (OpenID Connect)", () => {
   const OIDC_QUERY =
-    "client_id=keep&redirect_uri=https%3A%2F%2Fkeep.example.com%2Fauth%2Fcallback" +
+    "client_id=keep&redirect_uri=https%3A%2F%2Fkeep.example.invalid%2Fauth%2Fcallback" +
     "&response_type=code&code_challenge=abc&code_challenge_method=S256&scope=openid&state=st1&nonce=n0nce";
 
   const IDENTITY_INFO: OAuthConsentInfo = {
     client_name: "Keep",
-    redirect_uri: "https://keep.example.com/auth/callback",
-    redirect_host: "keep.example.com",
+    redirect_uri: "https://keep.example.invalid/auth/callback",
+    redirect_host: "keep.example.invalid",
     loopback_warning: false,
     scope: "openid",
     workspaces: [],
@@ -452,7 +452,7 @@ describe("OAuthConsentPage, identity-only sign-in (OpenID Connect)", () => {
     expect(
       await screen.findByRole("heading", { name: "Keep wants to confirm it's you (your Mesh ID)" }),
     ).toBeInTheDocument();
-    expect(screen.getByTestId("redirect-host")).toHaveTextContent("keep.example.com");
+    expect(screen.getByTestId("redirect-host")).toHaveTextContent("keep.example.invalid");
     expect(screen.queryByLabelText("Workspace")).not.toBeInTheDocument();
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
     expect(screen.queryByText(/not a member of any workspace/)).not.toBeInTheDocument();
@@ -468,20 +468,20 @@ describe("OAuthConsentPage, identity-only sign-in (OpenID Connect)", () => {
 
   it("Sign in posts allow=true with the nonce and without workspace_id, then follows the redirect", async () => {
     mockApi.mockResolvedValueOnce(IDENTITY_INFO);
-    mockApi.mockResolvedValueOnce({ redirect_uri: "https://keep.example.com/auth/callback?code=C&state=st1" });
+    mockApi.mockResolvedValueOnce({ redirect_uri: "https://keep.example.invalid/auth/callback?code=C&state=st1" });
     renderIdentity();
 
     fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
 
     await waitFor(() =>
-      expect(assign).toHaveBeenCalledWith("https://keep.example.com/auth/callback?code=C&state=st1"),
+      expect(assign).toHaveBeenCalledWith("https://keep.example.invalid/auth/callback?code=C&state=st1"),
     );
     const [path, opts] = mockApi.mock.calls[1]!;
     expect(path).toBe("/api/v1/oauth/consent");
     expect(opts.method).toBe("POST");
     expect(opts.body).toEqual({
       client_id: "keep",
-      redirect_uri: "https://keep.example.com/auth/callback",
+      redirect_uri: "https://keep.example.invalid/auth/callback",
       response_type: "code",
       code_challenge: "abc",
       code_challenge_method: "S256",
@@ -496,7 +496,7 @@ describe("OAuthConsentPage, identity-only sign-in (OpenID Connect)", () => {
   it("Cancel posts allow=false and follows the access_denied redirect", async () => {
     mockApi.mockResolvedValueOnce(IDENTITY_INFO);
     mockApi.mockResolvedValueOnce({
-      redirect_uri: "https://keep.example.com/auth/callback?error=access_denied&state=st1",
+      redirect_uri: "https://keep.example.invalid/auth/callback?error=access_denied&state=st1",
     });
     renderIdentity();
 
@@ -504,7 +504,7 @@ describe("OAuthConsentPage, identity-only sign-in (OpenID Connect)", () => {
 
     await waitFor(() =>
       expect(assign).toHaveBeenCalledWith(
-        "https://keep.example.com/auth/callback?error=access_denied&state=st1",
+        "https://keep.example.invalid/auth/callback?error=access_denied&state=st1",
       ),
     );
     const body = mockApi.mock.calls[1]![1].body;

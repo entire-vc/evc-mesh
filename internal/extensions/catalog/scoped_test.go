@@ -327,6 +327,9 @@ func listInDefault(t *testing.T, f *installFixture, s *scopedSpark, version stri
 	s.mu.Lock()
 	s.defaults = append(s.defaults, version)
 	s.mu.Unlock()
+	// Spark answers the exact receipt of every public release, default ones
+	// included; installs and updates read it instead of the detail page.
+	s.serveValid(f, rel)
 	return rel
 }
 
@@ -655,17 +658,21 @@ func TestMoveToCatalog_ScopedTarget(t *testing.T) {
 	require.Error(t, err)
 }
 
-// Acceptance 4: the default install makes no receipt request.
-func TestInstall_DefaultFlowMakesNoReceiptRequest(t *testing.T) {
+// A default install asks Spark about its one release by the exact receipt and
+// never reads the extension page, whose size grows with the release history
+// (it outgrew the read limit on 2026-11-25). This replaces the scoped card's
+// "no receipt request per default install": the receipt now carries the
+// installable check the page used to.
+func TestInstall_DefaultFlowReadsOneReceiptNotThePage(t *testing.T) {
 	f, s := newScopedFixture(t)
 	listInDefault(t, f, s, "0.9.0")
 	row, err := f.inst.Install(context.Background(), uuid.New(), scopedID)
 	require.NoError(t, err)
 	assert.Equal(t, ScopeDefault, row.CatalogScope)
 	assert.Equal(t, "0.9.0", row.Version)
-	assert.Equal(t, 1, s.hit("detail"))
+	assert.Equal(t, 0, s.hit("detail"), "the extension page is not on the install path")
 	assert.Equal(t, 1, s.hit("artifact"))
-	assert.Equal(t, 0, s.hit("receipt"), "no receipt request per default install")
+	assert.Equal(t, 1, s.hit("receipt"), "one receipt request per default install")
 }
 
 // A signed exact receipt replayed where the default catalogue was asked for

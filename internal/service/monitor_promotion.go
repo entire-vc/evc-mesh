@@ -3,11 +3,12 @@ package service
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 
 	"github.com/google/uuid"
 
+	"github.com/entire-vc/evc-mesh/internal/config"
 	"github.com/entire-vc/evc-mesh/internal/domain"
 	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/actorctx"
@@ -21,22 +22,23 @@ import (
 // that encoded it is gone rather than left unused, so nothing here reads as if the
 // label still selects anything.
 
-// absoluteNoPromoteLabels mirrors ABSOLUTE_NO_PROMOTE_LABELS in
-// <ops-repo>/scripts/mesh-intake-sweep.py — the labels whose park a passed due_date may NOT
-// override. Two groups, for two different reasons:
+// defaultAbsoluteNoPromoteLabels mirrors neutral freeze-class labels whose park a passed
+// due_date may NOT override. Additional deployment-specific labels (for example passive-wait,
+// human-gate, or freeze overrides) can be added via BacklogPromotionConfig.
+//
+// Two built-in groups, for two different reasons:
 //
 //   - freeze / no-intake-promote / no-promote — an explicit human "stay in backlog"
-//     (Alex's «из беклога не доставать»). A date must never outrank a
+//     (task 383dd12a, owner's explicit freeze). A date must never outrank a
 //     person: the park has no expiry unless the person who set it states one.
-//   - park:wait-alex — the park is bound to a human answer (or to the pause of the
-//     assignee's lane, which the server cannot see: it lives in fiddler's
-//     lane-availability.json), never to a date. A passed due_date left on such a card
-//     bounced it back to todo while the lane was still paused (Harper
-//     / an internal ticket). park:wait-date and park:wait-external keep
-//     waking on the date: the date IS their condition.
 //   - golden / eval-harness — Agent-Eval fixtures. Promoting one makes an agent
 //     decompose and execute a synthetic fixture and pollutes the eval counts; it has
 //     recurred three times at real cost.
+//
+// Deployment-specific passive-wait and human-gate labels (such as operator wait labels
+// bound to a human answer rather than a date) are passed via BacklogPromotionConfig
+// instead of being hardcoded in OSS defaults. park:wait-date and park:wait-external keep
+// waking on the date: the date IS their condition.
 //
 // This set matters far more now than it did before that fix. While the sweeper only
 // looked at kind:monitor cards it could not have reached a frozen card by accident;
@@ -55,19 +57,24 @@ import (
 // wake-labelled frozen card is promoted by it exactly as before. Closing this belongs
 // with the sweep's retirement, which is where the comment
 // parsing has to land anyway.
-var absoluteNoPromoteLabels = map[string]struct{}{
-	"freeze": {}, "no-intake-promote": {}, "no-promote": {}, "park:wait-alex": {},
+var defaultAbsoluteNoPromoteLabels = map[string]struct{}{
+	"freeze": {}, "no-intake-promote": {}, "no-promote": {},
 	"golden": {}, "eval-harness": {},
 }
 
-// hasAbsoluteNoPromoteLabel returns the first freeze-class label found, if any.
-func hasAbsoluteNoPromoteLabel(labels []string) (string, bool) {
-	for _, l := range labels {
-		if _, ok := absoluteNoPromoteLabels[l]; ok {
-			return l, true
+func normalizeBacklogLabels(cfg config.BacklogPromotionConfig) map[string]struct{} {
+	out := map[string]struct{}{}
+	for _, group := range [][]string{cfg.PassiveWaitLabels, cfg.HumanGateLabels, cfg.NoPromoteLabels} {
+		for _, raw := range group {
+			if norm := strings.ToLower(strings.TrimSpace(raw)); norm != "" {
+				out[norm] = struct{}{}
+			}
 		}
 	}
-	return "", false
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // MonitorPromotionService finds backlog tasks whose due_date has passed and promotes
@@ -80,12 +87,38 @@ type MonitorPromotionService interface {
 }
 
 type monitorPromotionService struct {
-	taskRepo     repository.TaskRepository
-	statusRepo   repository.TaskStatusRepository
-	commentRepo  repository.CommentRepository
-	depRepo      repository.TaskDependencyRepository
-	activityRepo repository.ActivityLogRepository
-	taskMover    leaseTaskMover
+	taskRepo             repository.TaskRepository
+	statusRepo           repository.TaskStatusRepository
+	commentRepo          repository.CommentRepository
+	depRepo              repository.TaskDependencyRepository
+	activityRepo         repository.ActivityLogRepository
+	taskMover            leaseTaskMover
+	extraNoPromoteLabels map[string]struct{}
+}
+
+// MonitorPromotionOption configures optional MonitorPromotionService settings.
+type MonitorPromotionOption func(*monitorPromotionService)
+
+// WithMonitorBacklogPromotionConfig adds configured PassiveWaitLabels,
+// HumanGateLabels, and NoPromoteLabels to the monitor promotion freeze guard.
+func WithMonitorBacklogPromotionConfig(cfg config.BacklogPromotionConfig) MonitorPromotionOption {
+	return func(s *monitorPromotionService) {
+		s.extraNoPromoteLabels = normalizeBacklogLabels(cfg)
+	}
+}
+
+// hasAbsoluteNoPromoteLabel returns the first freeze-class label found, if any.
+func (s *monitorPromotionService) hasAbsoluteNoPromoteLabel(labels []string) (string, bool) {
+	for _, l := range labels {
+		norm := strings.ToLower(strings.TrimSpace(l))
+		if _, ok := defaultAbsoluteNoPromoteLabels[norm]; ok {
+			return l, true
+		}
+		if _, ok := s.extraNoPromoteLabels[norm]; ok {
+			return l, true
+		}
+	}
+	return "", false
 }
 
 // NewMonitorPromotionService constructs a MonitorPromotionService.
@@ -100,8 +133,9 @@ func NewMonitorPromotionService(
 	depRepo repository.TaskDependencyRepository,
 	activityRepo repository.ActivityLogRepository,
 	taskSvc TaskService,
+	opts ...MonitorPromotionOption,
 ) MonitorPromotionService {
-	return &monitorPromotionService{
+	svc := &monitorPromotionService{
 		taskRepo:     taskRepo,
 		statusRepo:   statusRepo,
 		commentRepo:  commentRepo,
@@ -109,6 +143,12 @@ func NewMonitorPromotionService(
 		activityRepo: activityRepo,
 		taskMover:    taskSvc,
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(svc)
+		}
+	}
+	return svc
 }
 
 // SweepDueBacklogTasks finds backlog tasks whose due_date has passed and moves each
@@ -137,7 +177,7 @@ func (s *monitorPromotionService) SweepDueBacklogTasks(ctx context.Context) (int
 		task := &tasks[i]
 
 		if reason := s.skipReason(sysCtx, task, nameCatCache); reason != "" {
-			log.Printf("[monitor-promotion] task=%s NOT promoted: %s", task.ID, reason)
+			slog.Info("monitor promotion: task not promoted", "task_id", task.ID, "reason", reason)
 			continue
 		}
 
@@ -147,12 +187,12 @@ func (s *monitorPromotionService) SweepDueBacklogTasks(ctx context.Context) (int
 			todoStatusCache[task.ProjectID] = todoID
 		}
 		if todoID == nil {
-			log.Printf("[monitor-promotion] no todo status for project %s, skipping task %s", task.ProjectID, task.ID)
+			slog.Warn("monitor promotion: no todo status for project, skipping task", "project_id", task.ProjectID, "task_id", task.ID)
 			continue
 		}
 
 		if err := s.taskMover.MoveTask(sysCtx, task.ID, MoveTaskInput{StatusID: todoID, Source: "monitor_due_sweep"}); err != nil {
-			log.Printf("[monitor-promotion] failed to move task %s to todo: %v", task.ID, err)
+			slog.Warn("monitor promotion: failed to move task to todo", "task_id", task.ID, "error", err)
 			continue
 		}
 
@@ -181,7 +221,7 @@ func (s *monitorPromotionService) skipReason(
 	nameCatCache map[uuid.UUID]map[string]domain.StatusCategory,
 ) string {
 	// 1. Explicit human freeze / eval fixture — a date does not outrank a person.
-	if label, frozen := hasAbsoluteNoPromoteLabel(task.Labels); frozen {
+	if label, frozen := s.hasAbsoluteNoPromoteLabel(task.Labels); frozen {
 		return fmt.Sprintf("freeze-class label %q (a passed due_date does not override it)", label)
 	}
 
@@ -299,7 +339,7 @@ func (s *monitorPromotionService) blockerStatus(ctx context.Context, taskID uuid
 func (s *monitorPromotionService) findTodoStatusID(ctx context.Context, projectID uuid.UUID) *uuid.UUID {
 	statuses, err := s.statusRepo.ListByProject(ctx, projectID)
 	if err != nil {
-		log.Printf("[monitor-promotion] cannot list statuses for project %s: %v", projectID, err)
+		slog.Warn("monitor promotion: cannot list statuses for project", "project_id", projectID, "error", err)
 		return nil
 	}
 	for i := range statuses {
@@ -336,6 +376,6 @@ func (s *monitorPromotionService) postSystemComment(ctx context.Context, task *d
 		CreatedAt:    timeNow(),
 	}
 	if err := s.commentRepo.Create(ctx, comment); err != nil {
-		log.Printf("[monitor-promotion] warning: failed to post comment on task %s: %v", task.ID, err)
+		slog.Warn("monitor promotion: failed to post comment on task", "task_id", task.ID, "error", err)
 	}
 }

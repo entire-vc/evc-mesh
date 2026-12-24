@@ -58,7 +58,7 @@ func (f *fakeScope) SetProjectScope(_ context.Context, _ uuid.UUID, ext, scope s
 }
 
 func TestUIContext_ProjectScope(t *testing.T) {
-	f := newUIFixture(t, true, "hello.example.com")
+	f := newUIFixture(t, true, "mesh-ext-hello.example.invalid")
 	body := `{"workspace_id":"` + f.ws.String() + `","slot":"sidebar.item","task_id":"` + f.ownTask.String() + `"}`
 	scope := &fakeScope{allowed: map[uuid.UUID]bool{}}
 	f.h.WithProjectScope(scope)

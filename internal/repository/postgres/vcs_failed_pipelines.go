@@ -6,21 +6,15 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
+
+	"github.com/entire-vc/evc-mesh/internal/repository"
 )
 
 // FailedPipeline is an open GitLab merge request link whose latest pipeline
 // failed, with the task it is linked to.
-type FailedPipeline struct {
-	LinkID            uuid.UUID `json:"link_id" db:"link_id"`
-	URL               string    `json:"url" db:"url"`
-	Title             string    `json:"title" db:"title"`
-	ExternalID        string    `json:"external_id" db:"external_id"`
-	PipelineUpdatedAt time.Time `json:"pipeline_updated_at" db:"pipeline_updated_at"`
-	TaskID            uuid.UUID `json:"task_id" db:"task_id"`
-	TaskTitle         string    `json:"task_title" db:"task_title"`
-	ProjectID         uuid.UUID `json:"project_id" db:"project_id"`
-	ProjectName       string    `json:"project_name" db:"project_name"`
-}
+type FailedPipeline = repository.FailedPipeline
+
+var _ repository.FailedPipelineReader = (*VCSLinkRepo)(nil)
 
 // FailedMergeRequestPipelines lists the open GitLab MR links of tasks assigned
 // to userID in projectIDs (of workspaceID) whose latest pipeline failed at or

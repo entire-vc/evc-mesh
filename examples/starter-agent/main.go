@@ -12,7 +12,7 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 
 	"github.com/entire-vc/evc-mesh/pkg/sdk"
@@ -23,13 +23,15 @@ func main() {
 	agentKey := os.Getenv("MESH_AGENT_KEY")
 
 	if apiURL == "" || agentKey == "" {
-		log.Fatal("MESH_API_URL and MESH_AGENT_KEY must be set")
+		slog.Error("MESH_API_URL and MESH_AGENT_KEY must be set")
+		os.Exit(1)
 	}
 
 	// Authenticate and discover workspace + agent IDs from the API key.
 	client, err := sdk.New(apiURL, agentKey)
 	if err != nil {
-		log.Fatalf("connect: %v", err)
+		slog.Error("connect failed", "error", err)
+		os.Exit(1)
 	}
 
 	ctx := context.Background()
@@ -37,20 +39,22 @@ func main() {
 	// Identify this agent.
 	me, err := client.Me(ctx)
 	if err != nil {
-		log.Fatalf("me: %v", err)
+		slog.Error("me failed", "error", err)
+		os.Exit(1)
 	}
 	fmt.Printf("Agent: %s (%s)  status=%s\n", me.Name, me.AgentType, me.Status)
 	fmt.Printf("Workspace: %s\n", me.WorkspaceID)
 
 	// Signal liveness to the server (updates last_heartbeat, sets status=online).
 	if hbErr := client.Heartbeat(ctx); hbErr != nil {
-		log.Printf("heartbeat warning: %v", hbErr)
+		slog.Warn("heartbeat failed", "error", hbErr)
 	}
 
 	// Fetch tasks assigned to this agent.
 	tasks, err := client.GetMyTasks(ctx)
 	if err != nil {
-		log.Fatalf("get tasks: %v", err)
+		slog.Error("get tasks failed", "error", err)
+		os.Exit(1)
 	}
 	fmt.Printf("Assigned tasks: %d\n", len(tasks))
 
@@ -66,7 +70,7 @@ func main() {
 	// Log start of work as a public comment (visible to humans in the UI).
 	_, err = client.AddComment(ctx, task.ID, "Starting work on this task.", false)
 	if err != nil {
-		log.Printf("add comment: %v", err)
+		slog.Warn("add comment failed", "error", err)
 	}
 
 	// ... perform actual work here ...
@@ -76,7 +80,7 @@ func main() {
 	internalNote := fmt.Sprintf("Work complete. Result: %s", result)
 	_, err = client.AddComment(ctx, task.ID, internalNote, true)
 	if err != nil {
-		log.Printf("add internal comment: %v", err)
+		slog.Warn("add internal comment failed", "error", err)
 	}
 
 	// Publish a summary event to the project event bus so other agents can
@@ -93,7 +97,7 @@ func main() {
 		Tags:   []string{"completion", "summary"},
 	})
 	if err != nil {
-		log.Printf("publish event: %v", err)
+		slog.Warn("publish event failed", "error", err)
 	}
 
 	fmt.Println("Done.")

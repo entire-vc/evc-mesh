@@ -1,21 +1,19 @@
 import { useTranslation } from "react-i18next";
-import { AgentShortTag } from "@/components/agent-short-tag";
+import { BoardAssigneeFilter } from "@/components/board-assignee-filter";
 /**
  * BoardToolbar — ClickUp-style controls for the Board page.
  *
  * Layout:
- *   [Group: Status ▾]  [Subtasks]  [Sort ▾]  [Filter ▾]  [Closed]  [Assignee ▾]  [Search…]    [+ New Task]
+ *   [Group: Status ▾]  [Subtasks]  [Sort ▾]  [Filter ▾]  [Closed]  [Assignees ▾]    [Recurring] [+ New Task]
  *
  * The toolbar only owns its own UI — filtering/grouping state lives in the
  * parent (BoardPage) so the board columns can react to it.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Search, ChevronDown, ChevronUp, ArrowUpDown, Plus, RefreshCw, Filter, Lock, Play, Users, X } from "lucide-react";
+import { useState } from "react";
+import { ChevronDown, ChevronUp, ArrowUpDown, Plus, CalendarClock, Filter, Lock, Play, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
-import { Badge } from "@/components/ui/badge";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -30,7 +28,6 @@ import {
   CustomFieldFilterDialog,
   type CFFilters,
 } from "@/components/view-filters";
-import { AssigneeAvatar } from "@/components/assignee-avatar";
 import type { CustomFieldDefinition } from "@/types";
 
 // ---------------------------------------------------------------------------
@@ -159,127 +156,6 @@ function ToggleButton({
 }
 
 // ---------------------------------------------------------------------------
-// Specific-assignee filter dropdown — checkbox multiselect + "Unassigned",
-// same interaction shape as TagFilterDropdown in view-filters.tsx.
-// ---------------------------------------------------------------------------
-
-const UNASSIGNED_ID = "unassigned";
-
-interface AssigneeFilterDropdownProps {
-  candidates: AssigneeCandidate[];
-  selectedIds: string[];
-  onChange: (ids: string[]) => void;
-  className?: string;
-}
-
-function AssigneeFilterDropdown({
-  candidates,
-  selectedIds,
-  onChange,
-  className,
-}: AssigneeFilterDropdownProps) {
-  const { t } = useTranslation("board");
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    function handleClickOutside(e: MouseEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    }
-    if (open) {
-      document.addEventListener("mousedown", handleClickOutside);
-    }
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, [open]);
-
-  const toggleId = useCallback(
-    (id: string) => {
-      if (selectedIds.includes(id)) {
-        onChange(selectedIds.filter((v) => v !== id));
-      } else {
-        onChange([...selectedIds, id]);
-      }
-    },
-    [selectedIds, onChange],
-  );
-
-  const clearAll = useCallback(() => onChange([]), [onChange]);
-
-  const activeCount = selectedIds.length;
-
-  return (
-    <div ref={ref} className={cn("relative inline-block", className)}>
-      <Button
-        variant="outline"
-        size="sm"
-        className={cn(
-          "h-8 gap-1.5 px-2.5 text-xs",
-          activeCount > 0 && "border-primary/50 bg-primary/10 text-primary",
-        )}
-        onClick={() => setOpen((v) => !v)}
-      >
-        <Users className="h-3.5 w-3.5" />
-        {t("toolbar.assigneeFilter.button")}
-        {activeCount > 0 && (
-          <Badge variant="secondary" className="ml-0.5 h-4 px-1 text-[10px]">
-            {activeCount}
-          </Badge>
-        )}
-        <ChevronDown className="h-3 w-3 opacity-60" />
-      </Button>
-
-      {open && (
-        <div className="absolute left-0 z-50 mt-2 w-60 rounded-lg border border-border bg-popover p-2 shadow-lg">
-          <div className="mb-1.5 flex items-center justify-between px-1">
-            <span className="text-xs font-semibold text-foreground">{t("toolbar.assigneeFilter.title")}</span>
-            {activeCount > 0 && (
-              <button
-                type="button"
-                onClick={clearAll}
-                className="flex items-center gap-0.5 text-[10px] text-muted-foreground hover:text-destructive"
-              >
-                <X className="h-3 w-3" />
-                {t("toolbar.assigneeFilter.clear")}
-              </button>
-            )}
-          </div>
-          <div className="-mx-1 my-1 h-px bg-border" />
-          <div className="max-h-64 overflow-y-auto">
-            <label className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent">
-              <input
-                type="checkbox"
-                checked={selectedIds.includes(UNASSIGNED_ID)}
-                onChange={() => toggleId(UNASSIGNED_ID)}
-                className="h-3.5 w-3.5 rounded border-input"
-              />
-              <AssigneeAvatar type="unassigned" size="sm" />
-              <span className="truncate">{t("toolbar.assignee.unassigned")}</span>
-            </label>
-            {candidates.map((c) => (
-              <label
-                key={c.id}
-                className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent"
-              >
-                <input
-                  type="checkbox"
-                  checked={selectedIds.includes(c.id)}
-                  onChange={() => toggleId(c.id)}
-                  className="h-3.5 w-3.5 rounded border-input"
-                />
-                <AssigneeAvatar id={c.id} name={c.name} type={c.type} size="sm" />
-                <span className="truncate">{c.name}<AgentShortTag id={c.id} type={c.type} /></span>
-              </label>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
 
@@ -320,7 +196,7 @@ export function BoardToolbar({
   const [filtersOpen, setFiltersOpen] = useState(false);
 
   return (
-    <div className="space-y-2">
+    <div className="w-full min-w-0 space-y-2">
       {/* Primary row — always visible */}
       <div className="flex flex-wrap items-center gap-2">
         {/* Group By dropdown */}
@@ -405,14 +281,9 @@ export function BoardToolbar({
             </ToggleButton>
           )}
 
-          <Select value={assigneeFilter} onChange={(e) => onAssigneeFilterChange(e.target.value)} className="h-8 w-auto min-w-36 max-w-52 text-xs">
-            <option value="all">{t("toolbar.assignee.all")}</option>
-            <option value="user">{t("toolbar.assignee.user")}</option>
-            <option value="agent">{t("toolbar.assignee.agent")}</option>
-            <option value="unassigned">{t("toolbar.assignee.unassigned")}</option>
-          </Select>
-
-          <AssigneeFilterDropdown
+          <BoardAssigneeFilter
+            typeFilter={assigneeFilter}
+            onTypeChange={onAssigneeFilterChange}
             candidates={assigneeCandidates}
             selectedIds={assigneeIdsFilter}
             onChange={onAssigneeIdsFilterChange}
@@ -431,32 +302,35 @@ export function BoardToolbar({
           {filtersOpen ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
         </Button>
 
-        {/* Search */}
-        <div className="relative min-w-0 w-full sm:min-w-[140px] sm:w-auto sm:flex-1 sm:max-w-xs">
-          <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            placeholder={t("toolbar.searchPlaceholder")}
-            value={searchQuery}
-            onChange={(e) => onSearchQueryChange(e.target.value)}
-            className="h-8 pl-8 text-xs"
-          />
-        </div>
-
         {/* Spacer — only on desktop */}
         <div className="hidden sm:flex sm:flex-1" />
 
-        {/* New Recurring */}
-        {onNewRecurring && (
-          <Button size="sm" variant="outline" className="h-8 w-8 p-0" onClick={onNewRecurring} title={t("toolbar.newRecurring")}>
-            <RefreshCw className="h-4 w-4" />
+        <div className="flex shrink-0 items-center gap-2">
+          {onNewRecurring && (
+            <Button size="sm" variant="outline" className="h-8 w-8 p-0" onClick={onNewRecurring} title={t("toolbar.newRecurring")} aria-label={t("toolbar.newRecurring")}>
+              <CalendarClock className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          )}
+          <Button size="sm" className="h-8 w-8 p-0" onClick={onNewTask} title={t("toolbar.newTask")} aria-label={t("toolbar.newTask")}>
+            <Plus className="h-4 w-4" aria-hidden="true" />
           </Button>
-        )}
-
-        {/* New Task */}
-        <Button size="sm" className="h-8 w-8 p-0" onClick={onNewTask} title={t("toolbar.newTask")}>
-          <Plus className="h-4 w-4" />
-        </Button>
+        </div>
       </div>
+
+      {searchQuery && (
+        <div className="flex min-w-0 items-center gap-2" aria-label={t("toolbar.activeFilters")}>
+          <button
+            type="button"
+            onClick={() => onSearchQueryChange("")}
+            title={t("toolbar.clearSearch", { query: searchQuery })}
+            aria-label={t("toolbar.clearSearch", { query: searchQuery })}
+            className="flex min-w-0 max-w-full items-center gap-1.5 rounded-md border border-primary/50 bg-primary/10 px-2 py-1 text-xs text-primary"
+          >
+            <span className="truncate">{t("toolbar.activeSearch", { query: searchQuery })}</span>
+            <X className="h-3 w-3 shrink-0" aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {/* Mobile expanded filters */}
       {filtersOpen && (
@@ -512,14 +386,9 @@ export function BoardToolbar({
             </ToggleButton>
           )}
 
-          <Select value={assigneeFilter} onChange={(e) => onAssigneeFilterChange(e.target.value)} className="h-8 w-auto min-w-32 max-w-52 text-xs">
-            <option value="all">{t("toolbar.assignee.all")}</option>
-            <option value="user">{t("toolbar.assignee.user")}</option>
-            <option value="agent">{t("toolbar.assignee.agent")}</option>
-            <option value="unassigned">{t("toolbar.assignee.unassigned")}</option>
-          </Select>
-
-          <AssigneeFilterDropdown
+          <BoardAssigneeFilter
+            typeFilter={assigneeFilter}
+            onTypeChange={onAssigneeFilterChange}
             candidates={assigneeCandidates}
             selectedIds={assigneeIdsFilter}
             onChange={onAssigneeIdsFilterChange}

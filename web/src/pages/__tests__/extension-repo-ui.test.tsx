@@ -39,7 +39,7 @@ describe("RepoInstallDialog", () => {
     const onInstalled = vi.fn();
     const { baseElement } = render(<RepoInstallDialog onClose={() => undefined} onInstalled={onInstalled} />);
 
-    fireEvent.change(screen.getByLabelText("Repository URL"), { target: { value: "https://gitlab.example.invalid/entire-vc/mesh-ext-hello" } });
+    fireEvent.change(screen.getByLabelText("Repository URL"), { target: { value: "https://git.example.invalid/entire-vc/mesh-ext-hello" } });
     expect(screen.queryByLabelText("Access token")).toBeNull();
     fireEvent.click(screen.getByLabelText("Private repository"));
     fireEvent.change(screen.getByLabelText("Access token"), { target: { value: SECRET } });
@@ -48,7 +48,7 @@ describe("RepoInstallDialog", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Load tags and branches" }));
     await screen.findByLabelText("Tag");
-    expect(repo.listRepoRefs).toHaveBeenCalledWith({ repo_url: "https://gitlab.example.invalid/entire-vc/mesh-ext-hello", ref: "", auth_token: SECRET });
+    expect(repo.listRepoRefs).toHaveBeenCalledWith({ repo_url: "https://git.example.invalid/entire-vc/mesh-ext-hello", ref: "", auth_token: SECRET });
 
     fireEvent.click(screen.getByRole("button", { name: "Read manifest" }));
     const section = await screen.findByTestId("repo-preview");
@@ -63,7 +63,7 @@ describe("RepoInstallDialog", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Install" }));
     await waitFor(() => expect(onInstalled).toHaveBeenCalled());
-    expect(repo.installRepoExtension).toHaveBeenCalledWith({ repo_url: "https://gitlab.example.invalid/entire-vc/mesh-ext-hello", ref: "v0.1.0", auth_token: SECRET });
+    expect(repo.installRepoExtension).toHaveBeenCalledWith({ repo_url: "https://git.example.invalid/entire-vc/mesh-ext-hello", ref: "v0.1.0", auth_token: SECRET });
   });
 
   it("switching to a branch offers the beta channel", async () => {

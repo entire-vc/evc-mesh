@@ -44,7 +44,7 @@ const BODIES: [string, string][] = [
     "| Критерий | Значение |\n| :- | -: |\n| Выкачено | да |",
   ],
   ["a tilde", "Замер ~02:45 и ~1055 установок"],
-  ["a bare address", "писать на team-relay@entire.vc, там ждут"],
+  ["a bare address", "писать на team-relay@example.invalid, там ждут"],
   ["an empty inline code span", "- agent: ``"],
   ["a checklist and nested list", "- [x] done\n- outer\n  - inner"],
   ["a fenced block", "```bash\ngh pr view 631 --json state\n```"],

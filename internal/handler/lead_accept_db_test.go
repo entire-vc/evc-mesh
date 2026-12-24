@@ -142,6 +142,7 @@ type leadAcceptEnv struct {
 
 func newLeadAcceptEnv(t *testing.T) *leadAcceptEnv {
 	t.Helper()
+	t.Setenv("MESH_LEAD_ACCEPT_PROJECT", "acme/app")
 	db := oauthE2ETestDB(t)
 	ctx := context.Background()
 	suffix := uuid.NewString()[:8]
@@ -295,7 +296,7 @@ func (env *leadAcceptEnv) newReq(t *testing.T) *laReq {
 	cid := env.comment(t, env.taskA, body)
 	aid, key := env.artifact(t, env.taskA, content, int64(len(content)))
 	q := url.Values{
-		"project": {domain.LeadAcceptProject}, "mr_iid": {"1235"}, "head_sha": {head}, "lead_gitlab_id": {"6"},
+		"project": {domain.LeadAcceptProjectFromEnv()}, "mr_iid": {"1235"}, "head_sha": {head}, "lead_gitlab_id": {"6"},
 		"review_note_id": {"50651"}, "lead_accept_note_id": {"50661"}, "approval_id": {approval}, "approval_version": {"5"},
 		"payload_sha256": {payload},
 		"evidence":       {"comment:" + env.taskA.String() + "/" + cid.String(), "artifact:" + env.taskA.String() + "/" + aid.String()},
@@ -410,7 +411,7 @@ func laAttestation(observedAt string, leads ...int) map[string]any {
 		"gate_code_sha256":               "144dd786e602aa449a29ac09b92e7fe75b0764efbc6b6e1c370a7a917e77cadc",
 		"worktree_clean":                 true,
 		"in_sync":                        true,
-		"projects": map[string]any{domain.LeadAcceptProject: map[string]any{
+		"projects": map[string]any{domain.LeadAcceptProjectFromEnv(): map[string]any{
 			"lead_accept_allowed": true, "policy_reason": "", "leads": ls}},
 	}
 }
@@ -888,7 +889,7 @@ func TestLeadAcceptDB_LA9_13_Registry(t *testing.T) {
 	requireRefusal(t, env.get(t, tok, laQuery(r.req)), http.StatusServiceUnavailable, domain.LeadAcceptCodeRegistryUnavailable)
 
 	closed := laAttestation(env.clock.At(0), 6)
-	closed["projects"] = map[string]any{domain.LeadAcceptProject: map[string]any{
+	closed["projects"] = map[string]any{domain.LeadAcceptProjectFromEnv(): map[string]any{
 		"lead_accept_allowed": false, "policy_reason": "mirror policy closes lead-accept", "leads": []any{}}}
 	env.accept(t, closed)
 	na := env.get(t, tok, laQuery(r.req))
@@ -998,7 +999,7 @@ func TestLeadAcceptDB_LA9_13_ApprovalBinding(t *testing.T) {
 		t.Helper()
 		res := gi.post(t, gi.token, gateBody(uuid.MustParse(r.req.ApprovalID), int(r.req.ApprovalVersion), map[string]any{
 			"mr_iid": r.req.MRIID, "head_sha": head, "payload_sha256": r.req.PayloadSHA256,
-			"mr_url": fmt.Sprintf("https://gitlab.example.com/entire-vc/evc-spark/-/merge_requests/%d", r.req.MRIID)}))
+			"mr_url": fmt.Sprintf("https://git.example.com/acme/app/-/merge_requests/%d", r.req.MRIID)}))
 		require.Contains(t, []int{http.StatusCreated, http.StatusOK}, res.status, string(res.raw))
 		return res.resp.TaskID
 	}

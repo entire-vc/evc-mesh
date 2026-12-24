@@ -13,7 +13,7 @@ import (
 type HumanGateProvenance string
 
 const (
-	// HumanGateProvenanceDirect means Pavel acted inside Mesh (his own
+	// HumanGateProvenanceDirect means the workspace owner acted inside Mesh (own
 	// comment). Unforgeable by an agent key: comment_handler.go derives
 	// author_type from the authenticated identity.
 	HumanGateProvenanceDirect HumanGateProvenance = "direct"

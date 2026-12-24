@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,6 +17,8 @@ import (
 	"github.com/entire-vc/evc-mesh/internal/config"
 	"github.com/entire-vc/evc-mesh/internal/extensions/secretstore"
 	"github.com/entire-vc/evc-mesh/internal/handler"
+	"github.com/entire-vc/evc-mesh/internal/logging"
+	"github.com/entire-vc/evc-mesh/internal/telemetry"
 )
 
 // Injected at build time via -ldflags. See docs/deploy.md.
@@ -70,7 +72,13 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "lead-accept" {
 		os.Exit(runLeadAcceptMain(os.Args[2:]))
 	}
-	deps := &apiDeps{}
+	cfg := config.Load()
+	logging.ConfigureDefault(cfg.Server.LogFormat, cfg.Server.LogLevel)
+	telemetryShutdown, telErr := telemetry.Init(context.Background(), cfg.OTel, BuildVersion)
+	if telErr != nil {
+		slog.Warn("Failed to initialize OpenTelemetry tracing, continuing with tracing disabled", "error", telErr)
+	}
+	deps := &apiDeps{cfg: cfg, telemetryShutdown: telemetryShutdown}
 	defer deps.runAtExit()
 	for _, register := range apiModules {
 		register(deps)
@@ -103,7 +111,7 @@ func serve(deps *apiDeps) {
 
 	// 11. Start server with graceful shutdown.
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
-	log.Printf("Starting evc-mesh API server on %s", addr)
+	slog.Info("Starting evc-mesh API server", "addr", addr)
 
 	// Only the header phase is bounded: cfg.Server.ReadTimeout/WriteTimeout
 	// would also cut SSE, /ws and the runner chat long-poll.
@@ -112,7 +120,8 @@ func serve(deps *apiDeps) {
 	// Start server in a goroutine.
 	go func() {
 		if err := e.Start(addr); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("Failed to start server: %v", err)
+			slog.Error("Failed to start server", "error", err)
+			os.Exit(1)
 		}
 	}()
 
@@ -120,7 +129,7 @@ func serve(deps *apiDeps) {
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
-	log.Println("Shutting down server...")
+	slog.Info("Shutting down server...")
 
 	// Stop the scheduler.
 	close(schedulerShutdownCh)
@@ -128,7 +137,7 @@ func serve(deps *apiDeps) {
 	select {
 	case <-outboxDone:
 	case <-time.After(10 * time.Second):
-		log.Println("[task-outbox] shutdown timed out")
+		slog.Warn("[task-outbox] shutdown timed out")
 	}
 
 	// End long-lived connections first: SSE/long-poll handlers return, WS
@@ -139,7 +148,7 @@ func serve(deps *apiDeps) {
 	select {
 	case <-hubDone:
 	case <-time.After(time.Second):
-		log.Println("[ws-hub] did not stop within 1s, continuing shutdown")
+		slog.Warn("[ws-hub] did not stop within 1s, continuing shutdown")
 	}
 
 	// Graceful shutdown with timeout (safety net, normally finishes in ms).
@@ -147,7 +156,7 @@ func serve(deps *apiDeps) {
 	defer shutdownCancel()
 
 	if err := e.Shutdown(shutdownCtx); err != nil {
-		log.Printf("Server forced to shutdown: %v", err)
+		slog.Error("Server forced to shutdown", "error", err)
 	}
 
 	// Stop checkout reaper.
@@ -168,26 +177,32 @@ func serve(deps *apiDeps) {
 
 	// Shared Redis (also used by the rate limiter) — the WS hub was stopped before e.Shutdown.
 	if err := sharedRedis.Close(); err != nil {
-		log.Printf("Error closing shared Redis: %v", err)
+		slog.Error("Error closing shared Redis", "error", err)
 	}
 	if err := agentNotifyRedis.Close(); err != nil {
-		log.Printf("Error closing agent-notify Redis: %v", err)
+		slog.Error("Error closing agent-notify Redis", "error", err)
 	}
 	if err := ctxCacheRedis.Close(); err != nil {
-		log.Printf("Error closing context-cache Redis: %v", err)
+		slog.Error("Error closing context-cache Redis", "error", err)
 	}
 	if err := wsBadgeRedis.Close(); err != nil {
-		log.Printf("Error closing ws-badge Redis: %v", err)
+		slog.Error("Error closing ws-badge Redis", "error", err)
 	}
 
 	// Close event bus.
 	if deps.eb != nil {
 		if err := deps.eb.Close(); err != nil {
-			log.Printf("Error closing event bus: %v", err)
+			slog.Error("Error closing event bus", "error", err)
 		}
 	}
 
-	log.Println("Server stopped")
+	if deps.telemetryShutdown != nil {
+		if err := deps.telemetryShutdown(shutdownCtx); err != nil {
+			slog.Error("Error shutting down telemetry", "error", err)
+		}
+	}
+
+	slog.Info("Server stopped")
 }
 
 // redactInviteToken strips the invite token out of a request URI before the
@@ -276,11 +291,11 @@ func documentWatchQuietWindow() time.Duration {
 	}
 	d, err := time.ParseDuration(raw)
 	if err != nil {
-		log.Printf("[doc-watch] DOCUMENT_WATCH_QUIET_WINDOW=%q is not a duration (e.g. \"5m\") — using the default", raw)
+		slog.Warn("[doc-watch] DOCUMENT_WATCH_QUIET_WINDOW is not a duration (e.g. \"5m\") — using the default", "value", raw)
 		return 0
 	}
 	if d < minWindow || d > maxWindow {
-		log.Printf("[doc-watch] DOCUMENT_WATCH_QUIET_WINDOW=%s is outside [%s, %s] — using the default", d, minWindow, maxWindow)
+		slog.Warn("[doc-watch] DOCUMENT_WATCH_QUIET_WINDOW is outside allowed range — using the default", "value", d, "min", minWindow, "max", maxWindow)
 		return 0
 	}
 	return d
@@ -308,11 +323,11 @@ func humanGateSoftTimeoutWindow() time.Duration {
 	}
 	d, err := time.ParseDuration(raw)
 	if err != nil {
-		log.Printf("[human-gate-soft-timeout] HUMAN_GATE_SOFT_TIMEOUT=%q is not a duration (e.g. \"2h\") — using the default", raw)
+		slog.Warn("[human-gate-soft-timeout] HUMAN_GATE_SOFT_TIMEOUT is not a duration (e.g. \"2h\") — using the default", "value", raw)
 		return 0
 	}
 	if d < minWindow || d > maxWindow {
-		log.Printf("[human-gate-soft-timeout] HUMAN_GATE_SOFT_TIMEOUT=%s is outside [%s, %s] — using the default", d, minWindow, maxWindow)
+		slog.Warn("[human-gate-soft-timeout] HUMAN_GATE_SOFT_TIMEOUT is outside allowed range — using the default", "value", d, "min", minWindow, "max", maxWindow)
 		return 0
 	}
 	return d

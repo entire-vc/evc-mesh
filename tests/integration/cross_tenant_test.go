@@ -73,6 +73,18 @@ var wsScopedRoutes = []wsRoute{
 	{http.MethodPost, "/agents", map[string]string{"name": "intruder-agent"}},
 	{http.MethodGet, "/agents/status", nil},
 
+	// Private admission routes must refuse a foreign workspace before checking
+	// agent-only authorization, the disabled policy, or any nested receipt.
+	{http.MethodPost, "/runner-private-admissions", map[string]any{}},
+	{http.MethodGet, "/runner-private-admissions/" + dummyUUID, nil},
+	{http.MethodPost, "/runner-private-admissions/" + dummyUUID + "/revoke", map[string]any{}},
+	{http.MethodPost, "/runner-private-admissions/" + dummyUUID + "/preflight", map[string]any{}},
+	{http.MethodPost, "/runner-private-admissions/" + dummyUUID + "/operations", map[string]any{}},
+	{http.MethodGet, "/runner-private-admissions/" + dummyUUID + "/operations/" + dummyUUID, nil},
+	{http.MethodPost, "/runner-private-admissions/" + dummyUUID + "/operations/" + dummyUUID + "/reconcile", map[string]any{}},
+	{http.MethodPost, "/runner-private-admissions/" + dummyUUID + "/operations/" + dummyUUID + "/rollback", map[string]any{}},
+	{http.MethodGet, "/runner-private-admissions/" + dummyUUID + "/receipts/" + dummyUUID, nil},
+
 	// Chat audit: the repository answers a non-owner/admin 403 before it looks at
 	// the thread or agent id, so a foreign id never reaches a lookup.
 	{http.MethodGet, "/chat/audit/threads/" + dummyUUID, nil},
@@ -117,17 +129,34 @@ var wsScopedRoutes = []wsRoute{
 	{http.MethodGet, "/agent-executions", nil},
 	{http.MethodGet, "/runtime/bindings/worker-b?resource_owner_workspace_id=" + dummyUUID, nil},
 	{http.MethodPut, "/runtime/bindings/worker-b/admission?resource_owner_workspace_id=" + dummyUUID, map[string]any{"if_revision": 0, "enabled": false, "permitted_profiles": []string{}}},
+	{http.MethodGet, "/runtime/bindings/worker-b/task-admission?resource_owner_workspace_id=" + dummyUUID + "&task_id=" + dummyUUID + "&profile_id=provider/model/api", nil},
+	{http.MethodPut, "/runtime/bindings/worker-b/task-admission?resource_owner_workspace_id=" + dummyUUID, map[string]any{
+		"if_revision": 0, "if_catalog_revision": 1, "agent_id": dummyUUID, "task_id": dummyUUID,
+		"profile_id": "provider/model/api", "model": "model", "enabled": true,
+	}},
 	{http.MethodPut, "/runtime/bindings/worker-b/policy?resource_owner_workspace_id=" + dummyUUID, map[string]any{"if_revision": 0, "policy": map[string]any{}}},
+	{http.MethodPut, "/runtime/bindings/worker-b/reservation-limit?resource_owner_workspace_id=" + dummyUUID, map[string]any{"if_revision": 0, "profile_ref": "p", "max_concurrency": 1}},
 	{http.MethodPost, "/runtime/bindings/worker-b/preview?resource_owner_workspace_id=" + dummyUUID, map[string]any{"purpose": "new_launch", "required_capabilities": []string{}}},
+	{http.MethodPost, "/runtime/bindings/worker-b/google-stage-receipt?resource_owner_workspace_id=" + dummyUUID, map[string]any{}},
+	{http.MethodPut, "/runtime/google-stage/native-attestation", map[string]any{}},
+	{http.MethodPut, "/runtime/google-stage/spend-attestation", map[string]any{}},
 	{http.MethodPost, "/runtime/artifacts/" + dummyUUID + "/provenance", map[string]any{}},
 	// Capacity projection and slot reservations: a non-member must not read
 	// another tenant's execution state or acquire/consume/release its slots.
 	{http.MethodGet, "/runtime/capacity", nil},
+	{http.MethodGet, "/runtime/bindings/worker-b/reservations?resource_owner_workspace_id=" + dummyUUID, nil},
+	{http.MethodPost, "/runtime/bindings/worker-b/ops-prechange-assignments?resource_owner_workspace_id=" + dummyUUID, map[string]any{
+		"task_id": dummyUUID, "reviewer_id": dummyUUID, "profile_id": "p", "request_id": dummyUUID,
+	}},
 	{http.MethodPost, "/runtime/bindings/worker-b/reservations?resource_owner_workspace_id=" + dummyUUID, map[string]any{"idempotency_key": "intruder", "profile_id": "p", "worker_ref": "w"}},
+	{http.MethodPost, "/runtime/bindings/worker-b/reservations/check-capacity?resource_owner_workspace_id=" + dummyUUID, map[string]any{}},
 	{http.MethodGet, "/runtime/bindings/worker-b/reservations/" + dummyUUID + "?resource_owner_workspace_id=" + dummyUUID, nil},
 	{http.MethodPost, "/runtime/bindings/worker-b/reservations/" + dummyUUID + "/consume?resource_owner_workspace_id=" + dummyUUID, map[string]any{"fence": 1}},
 	{http.MethodPost, "/runtime/bindings/worker-b/reservations/" + dummyUUID + "/renew?resource_owner_workspace_id=" + dummyUUID, map[string]any{"fence": 1}},
 	{http.MethodPost, "/runtime/bindings/worker-b/reservations/" + dummyUUID + "/release?resource_owner_workspace_id=" + dummyUUID, map[string]any{"fence": 1}},
+	{http.MethodPost, "/runtime/bindings/worker-b/reservations/" + dummyUUID + "/ops-prechange-ship?resource_owner_workspace_id=" + dummyUUID, map[string]any{}},
+	{http.MethodPut, "/runtime/bindings/worker-b/reservations/" + dummyUUID + "/ops-prechange-completion?resource_owner_workspace_id=" + dummyUUID, map[string]any{}},
+	{http.MethodPost, "/runtime/bindings/worker-b/reservations/" + dummyUUID + "/ops-prechange-completion/verify?resource_owner_workspace_id=" + dummyUUID, map[string]any{}},
 
 	{http.MethodPost, "/webhooks", map[string]string{"url": "https://example.invalid/hook"}},
 	{http.MethodGet, "/webhooks", nil},
@@ -141,6 +170,7 @@ var wsScopedRoutes = []wsRoute{
 	{http.MethodGet, "/analytics", nil},
 	{http.MethodGet, "/analytics/export", nil},
 	{http.MethodGet, "/analytics/quota", nil},
+	{http.MethodGet, "/analytics/quota/current", nil},
 	{http.MethodGet, "/analytics/usage", nil},
 	{http.MethodGet, "/analytics/memory", nil},
 	{http.MethodGet, "/analytics/memory/empty-queries", nil},
@@ -353,7 +383,7 @@ func TestCrossTenant_WorkspaceStillWorksForItsOwner(t *testing.T) {
 	wsID := firstWorkspaceID(t, owner)
 
 	// Read-only routes only: this asserts access, not side effects.
-	readable := []string{"", "/members", "/members/me", "/projects", "/agents", "/team", "/analytics", "/analytics/quota", "/events", "/config/export", "/mentionables"}
+	readable := []string{"", "/members", "/members/me", "/projects", "/agents", "/team", "/analytics", "/analytics/quota", "/analytics/quota/current", "/events", "/config/export", "/mentionables"}
 	for _, suffix := range readable {
 		t.Run("GET /workspaces/:ws_id"+suffix, func(t *testing.T) {
 			resp := owner.Get(t, fmt.Sprintf("/api/v1/workspaces/%s%s", wsID, suffix))
@@ -394,6 +424,9 @@ func TestCrossTenant_RouteTableIsComplete(t *testing.T) {
 		suffix = strings.ReplaceAll(suffix, "/invites/"+dummyUUID, "/invites/:invite_id")
 		suffix = strings.ReplaceAll(suffix, "/agent-grants/"+dummyUUID, "/agent-grants/:grant_id")
 		suffix = strings.ReplaceAll(suffix, "/extensions/"+dummyUUID, "/extensions/:ext_id")
+		suffix = strings.ReplaceAll(suffix, "/runner-private-admissions/"+dummyUUID, "/runner-private-admissions/:admission_id")
+		suffix = strings.ReplaceAll(suffix, "/operations/"+dummyUUID, "/operations/:operation_id")
+		suffix = strings.ReplaceAll(suffix, "/receipts/"+dummyUUID, "/receipts/:receipt_id")
 		suffix = strings.ReplaceAll(suffix, "/chat/audit/threads/"+dummyUUID, "/chat/audit/threads/:thread_id")
 		suffix = strings.ReplaceAll(suffix, "/chat/audit/agents/"+dummyUUID, "/chat/audit/agents/:agent_id")
 		suffix = strings.ReplaceAll(suffix, "/runtime/controllers/runner-a/", "/runtime/controllers/:controller_ref/")

@@ -449,3 +449,157 @@ func TestRuntimeReservationRevokedGrantDisabledAndDirectMode(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "direct", snapshot.Mode)
 }
+
+func TestRuntimeReservationListScopedAndSufficientForRelease(t *testing.T) {
+	ctx := context.Background()
+	f := seedReservation(t, roomyPools)
+	f.setCap(t, 10)
+
+	// Empty list is a non-nil slice for both bound agent and receiving admin.
+	empty, err := f.repo.ListReservations(ctx, f.owner, f.receiver, "worker-b", nil, f.worker)
+	require.NoError(t, err)
+	require.NotNil(t, empty)
+	require.Empty(t, empty)
+
+	// Create 6 reservations covering every state:
+	// 1. active reserved, 2. active consumed, 3. consumed past lease (reconcile),
+	// 4. unconsumed past TTL (unswept expired), 5. stored expired, 6. released.
+	tReserved, rReserved := f.checkedOutTask(t)
+	resReserved, _, err := f.acquire(f.acquireInput(t, "preferred", tReserved, rReserved, "w1", "list-1"))
+	require.NoError(t, err)
+
+	tConsumed, rConsumed := f.checkedOutTask(t)
+	resConsumed, _, err := f.acquire(f.acquireInput(t, "preferred", tConsumed, rConsumed, "w2", "list-2"))
+	require.NoError(t, err)
+	_, err = f.repo.ConsumeReservation(ctx, f.owner, f.receiver, "worker-b", resConsumed.ReservationID, f.worker,
+		domain.RuntimeConsumeInput{Fence: resConsumed.Fence, CheckoutGeneration: 1, RunLeaseSeconds: 600})
+	require.NoError(t, err)
+
+	tReconcile, rReconcile := f.checkedOutTask(t)
+	resReconcile, _, err := f.acquire(f.acquireInput(t, "preferred", tReconcile, rReconcile, "w3", "list-3"))
+	require.NoError(t, err)
+	_, err = f.repo.ConsumeReservation(ctx, f.owner, f.receiver, "worker-b", resReconcile.ReservationID, f.worker,
+		domain.RuntimeConsumeInput{Fence: resReconcile.Fence, CheckoutGeneration: 1, RunLeaseSeconds: 600})
+	require.NoError(t, err)
+	_, err = f.db.Exec(`UPDATE runtime_reservations SET expires_at=now()-interval '5 minutes' WHERE id=$1`, resReconcile.ReservationID)
+	require.NoError(t, err)
+
+	tUnsweptExpired, rUnsweptExpired := f.checkedOutTask(t)
+	resUnsweptExpired, _, err := f.acquire(f.acquireInput(t, "preferred", tUnsweptExpired, rUnsweptExpired, "w4", "list-4"))
+	require.NoError(t, err)
+	_, err = f.db.Exec(`UPDATE runtime_reservations SET expires_at=now()-interval '5 minutes' WHERE id=$1`, resUnsweptExpired.ReservationID)
+	require.NoError(t, err)
+
+	tStoredExpired, rStoredExpired := f.checkedOutTask(t)
+	resStoredExpired, _, err := f.acquire(f.acquireInput(t, "preferred", tStoredExpired, rStoredExpired, "w5", "list-5"))
+	require.NoError(t, err)
+	_, err = f.db.Exec(`UPDATE runtime_reservations SET state='expired',expires_at=now()-interval '5 minutes' WHERE id=$1`, resStoredExpired.ReservationID)
+	require.NoError(t, err)
+
+	tReleased, rReleased := f.checkedOutTask(t)
+	resReleased, _, err := f.acquire(f.acquireInput(t, "preferred", tReleased, rReleased, "w6", "list-6"))
+	require.NoError(t, err)
+	_, err = f.repo.ReleaseReservation(ctx, f.owner, f.receiver, "worker-b", resReleased.ReservationID, f.worker,
+		domain.RuntimeReleaseInput{Fence: resReleased.Fence, CheckoutRequestID: &rReleased, CheckoutGeneration: 1, Stopped: true, Proof: domain.RuntimeReleaseProof{Kind: domain.RuntimeProofNotStarted}})
+	require.NoError(t, err)
+
+	// Stagger created_at so created_at ASC ordering is deterministic.
+	_, err = f.db.Exec(`UPDATE runtime_reservations SET created_at=now()-interval '3 minutes' WHERE id=$1`, resReserved.ReservationID)
+	require.NoError(t, err)
+	_, err = f.db.Exec(`UPDATE runtime_reservations SET created_at=now()-interval '2 minutes' WHERE id=$1`, resConsumed.ReservationID)
+	require.NoError(t, err)
+	_, err = f.db.Exec(`UPDATE runtime_reservations SET created_at=now()-interval '1 minute' WHERE id=$1`, resReconcile.ReservationID)
+	require.NoError(t, err)
+
+	// Bound agent sees only reserved, consumed, reconcile in created_at ASC order.
+	items, err := f.repo.ListReservations(ctx, f.owner, f.receiver, "worker-b", nil, f.worker)
+	require.NoError(t, err)
+	require.Len(t, items, 3)
+	require.Equal(t, resReserved.ReservationID, items[0].ReservationID)
+	require.Equal(t, domain.RuntimeReservationReserved, items[0].State)
+	require.Equal(t, resConsumed.ReservationID, items[1].ReservationID)
+	require.Equal(t, domain.RuntimeReservationConsumed, items[1].State)
+	require.Equal(t, resReconcile.ReservationID, items[2].ReservationID)
+	require.Equal(t, domain.RuntimeReservationReconcile, items[2].State)
+	require.Equal(t, f.owner, items[2].ResourceOwnerWorkspaceID)
+
+	// Filter by task_id returns only matching active/reconcile reservation.
+	filtered, err := f.repo.ListReservations(ctx, f.owner, f.receiver, "worker-b", &tReconcile, f.worker)
+	require.NoError(t, err)
+	require.Len(t, filtered, 1)
+	require.Equal(t, resReconcile.ReservationID, filtered[0].ReservationID)
+	require.Equal(t, domain.RuntimeReservationReconcile, filtered[0].State)
+
+	// Filter by released/expired/unknown task returns empty slice.
+	for _, tid := range []uuid.UUID{tReleased, tStoredExpired, tUnsweptExpired, uuid.New()} {
+		got, listErr := f.repo.ListReservations(ctx, f.owner, f.receiver, "worker-b", &tid, f.worker)
+		require.NoError(t, listErr)
+		require.NotNil(t, got)
+		require.Empty(t, got)
+	}
+	nilTask := uuid.Nil
+	_, err = f.repo.ListReservations(ctx, f.owner, f.receiver, "worker-b", &nilTask, f.worker)
+	requireReason(t, err, http.StatusBadRequest, "")
+
+	// Other binding returns empty slice (no cross-binding leakage).
+	otherBinding, err := f.repo.ListReservations(ctx, f.owner, f.receiver, "other-binding", nil, f.worker)
+	require.NoError(t, err)
+	require.Empty(t, otherBinding)
+
+	// Receiving workspace admin sees the binding's reservations.
+	adminItems, err := f.repo.ListReservations(ctx, f.owner, f.receiver, "worker-b", nil, f.receiverActor)
+	require.NoError(t, err)
+	require.Len(t, adminItems, 3)
+
+	// Connector is refused with 403.
+	connector := f.worker
+	connector.Connector = true
+	_, err = f.repo.ListReservations(ctx, f.owner, f.receiver, "worker-b", nil, connector)
+	requireReason(t, err, http.StatusForbidden, "")
+
+	// Foreign agent in the same workspace gets empty without leakage.
+	foreignSameWS, err := f.repo.ListReservations(ctx, f.owner, f.receiver, "worker-b", nil,
+		RuntimeActor{AgentID: f.reporter.AgentID, AuthWorkspaceID: f.receiver})
+	require.NoError(t, err)
+	require.NotNil(t, foreignSameWS)
+	require.Empty(t, foreignSameWS)
+
+	// Agent key from another workspace gets 404 without leakage.
+	_, err = f.repo.ListReservations(ctx, f.owner, f.receiver, "worker-b", nil,
+		RuntimeActor{AgentID: f.worker.AgentID, AuthWorkspaceID: f.owner})
+	requireReason(t, err, http.StatusNotFound, "")
+
+	// Non-admin / owner-workspace admin / anonymous gets 403.
+	_, err = f.repo.ListReservations(ctx, f.owner, f.receiver, "worker-b", nil, f.ownerActor)
+	requireReason(t, err, http.StatusForbidden, "")
+	_, err = f.repo.ListReservations(ctx, f.owner, f.receiver, "worker-b", nil, RuntimeActor{})
+	requireReason(t, err, http.StatusForbidden, "")
+
+	// Direct mode (owner without runtime connection) gets 404.
+	direct := seedGrantWorkspace(t, f.db)
+	_, err = f.repo.ListReservations(ctx, direct, f.receiver, "worker-b", nil, f.worker)
+	requireReason(t, err, http.StatusNotFound, "")
+
+	// Revoking the grant does not block listing own stuck reservations or releasing them.
+	_, err = f.db.Exec(`UPDATE agent_workspace_grants SET revoked_at=now() WHERE id=$1`, f.grant)
+	require.NoError(t, err)
+	recovered, err := f.repo.ListReservations(ctx, f.owner, f.receiver, "worker-b", &tReconcile, f.worker)
+	require.NoError(t, err)
+	require.Len(t, recovered, 1)
+
+	// Listed fields alone are sufficient to release a stuck reconcile reservation with proof_kind=no_child.
+	stuck := recovered[0]
+	released, err := f.repo.ReleaseReservation(ctx, f.owner, f.receiver, "worker-b", stuck.ReservationID, f.worker,
+		domain.RuntimeReleaseInput{
+			Fence:              stuck.Fence,
+			CheckoutRequestID:  stuck.CheckoutRequestID,
+			CheckoutGeneration: stuck.CheckoutGeneration,
+			Stopped:            true,
+			Proof:              domain.RuntimeReleaseProof{Kind: domain.RuntimeProofNoChild},
+		})
+	require.NoError(t, err)
+	require.Equal(t, domain.RuntimeReservationReleased, released.State)
+	after, err := f.repo.ListReservations(ctx, f.owner, f.receiver, "worker-b", &tReconcile, f.worker)
+	require.NoError(t, err)
+	require.Empty(t, after)
+}

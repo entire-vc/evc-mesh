@@ -6,6 +6,32 @@ export interface InitialState {
   secretsSet: Set<string>;
 }
 
+export function groupValues(value: unknown): Values | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Values) : undefined;
+}
+
+export function isEmptyValue(value: unknown): boolean {
+  return value == null || value === "" || (Array.isArray(value) && value.length === 0);
+}
+
+/** An optional group participates when it has a visible setting or a stored secret. */
+export function hasGroupValue(
+  schema: FieldSchema,
+  values: Values,
+  secretsSet: ReadonlySet<string>,
+  prefix: string,
+): boolean {
+  return Object.entries(schema.properties ?? {}).some(([name, field]) => {
+    if (field.readOnly || !isVisible(field, values)) return false;
+    const value = values[name];
+    const path = `${prefix}.${name}`;
+    if (field.type === "object" && field.properties) {
+      return hasGroupValue(field, groupValues(value) ?? {}, secretsSet, path);
+    }
+    return !isEmptyValue(value) || Boolean(field["x-secret"] && secretsSet.has(path));
+  });
+}
+
 /**
  * Split the server value into form state and the set of stored secrets. The
  * server never returns a secret, only a mask: the mask is dropped here so it
@@ -19,7 +45,11 @@ export function initialState(schema: FieldSchema, value: Values | undefined): In
       const path = prefix ? `${prefix}.${name}` : name;
       const raw = src?.[name];
       if (f.type === "object" && f.properties) {
-        out[name] = walk(f, raw && typeof raw === "object" ? (raw as Values) : undefined, path);
+        const nested = groupValues(raw);
+        const initialized = walk(f, nested, path);
+        if (nested || s.required?.includes(name) || Object.keys(initialized).length > 0) {
+          out[name] = initialized;
+        }
       } else if (f["x-secret"]) {
         if (typeof raw === "string" && SECRET_MASKS.includes(raw)) secretsSet.add(path);
         // a secret draft always starts empty
@@ -38,14 +68,23 @@ export function initialState(schema: FieldSchema, value: Values | undefined): In
  * Payload for the server: visible fields only; a secret is sent only when the
  * user typed a new one (stored secrets are omitted and stay as they are).
  */
-export function buildPayload(schema: FieldSchema, values: Values): Values {
+export function buildPayload(
+  schema: FieldSchema,
+  values: Values,
+  secretsSet: ReadonlySet<string> = new Set(),
+  prefix = "",
+): Values {
   const out: Values = {};
   for (const [name, f] of Object.entries(schema.properties ?? {})) {
     if (!isVisible(f, values)) continue;
     if (f.readOnly) continue; // derived by the server (e.g. bot_username): never written back
     const v = values[name];
     if (f.type === "object" && f.properties) {
-      out[name] = buildPayload(f, (v && typeof v === "object" ? v : {}) as Values);
+      const nested = groupValues(v) ?? {};
+      const path = prefix ? `${prefix}.${name}` : name;
+      if (schema.required?.includes(name) || hasGroupValue(f, nested, secretsSet, path)) {
+        out[name] = buildPayload(f, nested, secretsSet, path);
+      }
     } else if (f["x-secret"]) {
       if (typeof v === "string" && v !== "") out[name] = v;
     } else if (v !== undefined && v !== "") {

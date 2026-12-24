@@ -37,7 +37,7 @@ import (
 // and a following paragraph explains where the work went. Every rule we give
 // agents pushes toward exactly this shape — say what you decided, then say
 // what happens next — and it is the shape that silently fails.
-const firstParagraphWithdrawalBody = "Отзываю свой запрос к Pavel: ответ больше не нужен, блокер самоустранился.\n\n" +
+const firstParagraphWithdrawalBody = "Отзываю свой запрос к владельцу: ответ больше не нужен, блокер самоустранился.\n\n" +
 	"Остаток работы вынесен в отдельную карточку #5eed0012 — там же лежат пробы и разбор."
 
 // blockerStillOpenWithdrawalBody is the second mine: a thorough withdrawal
@@ -56,7 +56,7 @@ const firstParagraphWithdrawalBody = "Отзываю свой запрос к Pa
 const blockerStillOpenWithdrawalBody = "Отзываю запрос: ответ больше не нужен, но регресс-тест не закрыт."
 
 // ---------------------------------------------------------------------------
-// A live prod incident's `❓ Blocking @pavel` gate on an internal ticket
+// A live prod incident's `❓ Blocking @owner` gate on an internal ticket
 // was auto-released the instant the marker's owner wrote he was NOT
 // withdrawing it.
 //
@@ -81,7 +81,7 @@ const liveIncidentNotWithdrawingBody = "Gate-owner wake-up re-check (7th vantage
 	"out`, `curl --max-time 8` to :443 and to `https://teamrelay.ru/` → both `Connection timed out` " +
 	"(`http_code=000`). No change in ~8h since the 23:18Z outage start.\n\n" +
 	"Blocker is still live and unchanged from what's already on this thread — nothing for me to resolve without " +
-	"Selectel panel access, which the fleet doesn't hold. Gate `❓ Blocking @pavel` stays as-is; not withdrawing " +
+	"Selectel panel access, which the fleet doesn't hold. Gate `❓ Blocking @owner` stays as-is; not withdrawing " +
 	"it. Also did the mandatory own-backlog triage this session: my other 3 in_progress cards (`#5eed0013`, " +
 	"`#5eed0014`, `#5eed0015`) all have comments <24h old with named next steps/blockers already on their " +
 	"threads — no action needed there."
@@ -92,7 +92,7 @@ const liveIncidentNotWithdrawingBody = "Gate-owner wake-up re-check (7th vantage
 // the negator. explicitNonWithdrawalMarkers is checked over the whole body
 // specifically so this shape is also covered, not just the one that actually
 // fired.
-const twoParagraphNotWithdrawingBody = "Blocker is still live and unchanged. Gate `❓ Blocking @pavel` stays " +
+const twoParagraphNotWithdrawingBody = "Blocker is still live and unchanged. Gate `❓ Blocking @owner` stays " +
 	"as-is; not withdrawing it.\n\n" +
 	"Also did the mandatory own-backlog triage this session: my other 3 in_progress cards all have comments " +
 	"<24h old with named next steps already on their threads — no action needed there."
@@ -195,7 +195,7 @@ func TestDiagnoseNegatorMiss(t *testing.T) {
 		},
 		{
 			name: "declining to re-ping is not a missed withdrawal",
-			body: "Разбор.\n\nПовторный ask Pavel'ю здесь не нужен — он уже видел это состояние.",
+			body: "Разбор.\n\nПовторный ask владельцу здесь не нужен — он уже видел это состояние.",
 			want: "",
 		},
 		{
@@ -256,8 +256,8 @@ func TestDiagnoseNegatorMiss_NeverContradictsTheDecision(t *testing.T) {
 		liveProbeSummaryBody,
 		"Отзываю свой запрос: ответ больше не нужен.",
 		"Собрал ветку, CI зелёный.",
-		"❓ **Blocking @pavel**: нужен выбор A/Б",
-		"Старый ask снят.\n\n❓ **Blocking @pavel**: а вот новый.",
+		"❓ **Blocking @owner**: нужен выбор A/Б",
+		"Старый ask снят.\n\n❓ **Blocking @owner**: а вот новый.",
 	}
 	for _, body := range bodies {
 		if hasNegatorInScope(body) {
@@ -309,7 +309,7 @@ func TestReleaseHumanGateOnWithdrawal_NegatorMovedToLastParagraph_Releases(t *te
 	require.NoError(t, env.svc.Create(ctx, &domain.Comment{
 		TaskID: taskID, AuthorID: askerID, AuthorType: domain.ActorTypeAgent,
 		Body: "Остаток работы вынесен в отдельную карточку #5eed0012 — там же пробы и разбор.\n\n" +
-			"Отзываю свой запрос к Pavel: ответ больше не нужен, блокер самоустранился.",
+			"Отзываю свой запрос к владельцу: ответ больше не нужен, блокер самоустранился.",
 	}))
 
 	gateCalls := env.taskMover.humanGateCalls()
@@ -444,7 +444,7 @@ func TestReleaseHumanGateOnWithdrawal_GenuineWithdrawal_StillReleases(t *testing
 //
 // Live repro (throwaway task, same session, 2026-08-21): task already
 // human_gate=true from an earlier marker. One comment posts a fresh
-// "❓ Blocking @pavel" followed by "Предыдущий вопрос снят — …" —
+// "❓ Blocking @owner" followed by "Предыдущий вопрос снят — …" —
 // enforceBlockingTriage (runs first, same request) reaffirms the gate on the
 // new marker; releaseHumanGateOnWithdrawal, unaware a marker was just
 // reasserted in the SAME comment, read "снят" as negating it and cleared
@@ -458,7 +458,7 @@ func TestReleaseHumanGateOnWithdrawal_GenuineWithdrawal_StillReleases(t *testing
 // marker, then a negator word in the paragraph after it. negatorScope anchors
 // to THIS comment's own last marker, so "снят" reads as in-scope regardless of
 // which ask the author meant it for.
-const negatorThenFreshMarkerBody = "❓ **Blocking @pavel**: тестовый вопрос, версия B (переформулирован)?\n\n" +
+const negatorThenFreshMarkerBody = "❓ **Blocking @owner**: тестовый вопрос, версия B (переформулирован)?\n\n" +
 	"Предыдущий вопрос снят — был основан на устаревших данных."
 
 func TestReleaseHumanGateOnWithdrawal_FreshMarkerInSameComment_DoesNotRelease(t *testing.T) {
@@ -537,8 +537,8 @@ func TestReportWithdrawalMiss_BystanderGetsNoNotice(t *testing.T) {
 func TestReportWithdrawalMiss_OrdinaryCommentStaysSilent(t *testing.T) {
 	bodies := map[string]string{
 		"progress note":    "Собрал ветку, CI зелёный, жду приёмки.",
-		"a fresh marker":   "❓ **Blocking @pavel**: нужен выбор между A и Б.",
-		"declined re-ping": "Разбор.\n\nПовторный ask Pavel'ю здесь не нужен — он уже видел это состояние.",
+		"a fresh marker":   "❓ **Blocking @owner**: нужен выбор между A и Б.",
+		"declined re-ping": "Разбор.\n\nПовторный ask владельцу здесь не нужен — он уже видел это состояние.",
 	}
 	for name, body := range bodies {
 		t.Run(name, func(t *testing.T) {

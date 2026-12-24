@@ -12,11 +12,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// fixture1235 is the request of Spark!1235 from the contract (LA5) and from
-// ch-dev-2's request.
+const testLeadAcceptProject = "acme/app"
+
+// fixture1235 is a canonical test request fixture and its client-computed SHA256.
 func fixture1235Query() url.Values {
 	return url.Values{
-		"project":             {"entire-vc/evc-spark"},
+		"project":             {testLeadAcceptProject},
 		"mr_iid":              {"1235"},
 		"head_sha":            {"350b837f334daa6b2bbd3f3f5b520e142449a2bc"},
 		"lead_gitlab_id":      {"6"},
@@ -31,9 +32,9 @@ func fixture1235Query() url.Values {
 	}
 }
 
-const fixture1235SHA = "61a6ec8206a3beddf9f8fa2829beb7cbfc06109dabf0307110015481841c5205"
+const fixture1235SHA = "803de5c4a928653efd893c18747894c1be936b60845aa4bbea81913c33596594"
 
-const fixture1235Canonical = `{"approval_id":"9835e466-1560-46b7-9fbe-0f80631e0b81","approval_version":5,"evidence":["artifact:4a3ace64-dc01-4537-8416-b3b23068b800/76b67513-81f2-47c8-944f-931ad4002fde","comment:074fb350-74f6-4136-a9d1-9ec10506ecdc/bc203833-f3d0-484b-9f54-f232270bfa6b"],"head_sha":"350b837f334daa6b2bbd3f3f5b520e142449a2bc","lead_accept_note_id":50661,"lead_gitlab_id":6,"mr_iid":1235,"payload_sha256":"64788c002a6d68c2e50ee600b6c781f3a771ff678ff30d0104360841dc4b0813","project":"entire-vc/evc-spark","review_note_id":50651}`
+const fixture1235Canonical = `{"approval_id":"9835e466-1560-46b7-9fbe-0f80631e0b81","approval_version":5,"evidence":["artifact:4a3ace64-dc01-4537-8416-b3b23068b800/76b67513-81f2-47c8-944f-931ad4002fde","comment:074fb350-74f6-4136-a9d1-9ec10506ecdc/bc203833-f3d0-484b-9f54-f232270bfa6b"],"head_sha":"350b837f334daa6b2bbd3f3f5b520e142449a2bc","lead_accept_note_id":50661,"lead_gitlab_id":6,"mr_iid":1235,"payload_sha256":"64788c002a6d68c2e50ee600b6c781f3a771ff678ff30d0104360841dc4b0813","project":"acme/app","review_note_id":50651}`
 
 // The golden vector: the canonical JSON and request_sha256 of the fixture are
 // exactly what CH computed (json.dumps sort_keys, compact separators).
@@ -78,7 +79,7 @@ func TestParseLeadAcceptQueryRefusals(t *testing.T) {
 			v["evidence"] = append(v["evidence"], v["evidence"][0][:9]+uuid.NewString()+"/"+uuid.NewString(), "comment:"+uuid.NewString()+"/"+uuid.NewString(), "comment:"+uuid.NewString()+"/"+uuid.NewString())
 		}), "evidence"},
 		"no evidence":            {mod(func(v url.Values) { v.Del("evidence") }), "evidence"},
-		"project not a path":     {mod(func(v url.Values) { v.Set("project", "evc-spark") }), "project"},
+		"project not a path":     {mod(func(v url.Values) { v.Set("project", "app") }), "project"},
 		"short payload":          {mod(func(v url.Values) { v.Set("payload_sha256", "64788c00") }), "payload_sha256"},
 		"evidence kind":          {mod(func(v url.Values) { v["evidence"] = []string{"task:" + uuid.NewString() + "/" + uuid.NewString()} }), "evidence"},
 		"unparsable query":       {"mr_iid=%zz", "query"},
@@ -145,7 +146,7 @@ func okAttestation() map[string]any {
 		"gate_code_sha256":               "144dd786e602aa449a29ac09b92e7fe75b0764efbc6b6e1c370a7a917e77cadc",
 		"worktree_clean":                 true,
 		"in_sync":                        true,
-		"projects": map[string]any{"entire-vc/evc-spark": map[string]any{
+		"projects": map[string]any{testLeadAcceptProject: map[string]any{
 			"lead_accept_allowed": true, "policy_reason": "",
 			"leads": []any{map[string]any{"username": "howard", "gitlab_id": 6, "lane": "Howard"}}}},
 	}
@@ -153,10 +154,18 @@ func okAttestation() map[string]any {
 
 func TestParseLeadAcceptAttestation(t *testing.T) {
 	enc := func(m map[string]any) []byte { b, _ := json.Marshal(m); return b }
+	t.Run("unset MESH_LEAD_ACCEPT_PROJECT fails closed", func(t *testing.T) {
+		t.Setenv("MESH_LEAD_ACCEPT_PROJECT", "")
+		a, bad := ParseLeadAcceptAttestation(enc(okAttestation()))
+		assert.Nil(t, a)
+		assert.Contains(t, bad["projects"], "not configured")
+	})
+
+	t.Setenv("MESH_LEAD_ACCEPT_PROJECT", testLeadAcceptProject)
 	a, bad := ParseLeadAcceptAttestation(enc(okAttestation()))
 	require.Nil(t, bad)
 	assert.True(t, a.InSync())
-	assert.Equal(t, int64(6), a.Projects[LeadAcceptProject].Leads[0].GitlabID)
+	assert.Equal(t, int64(6), a.Projects[testLeadAcceptProject].Leads[0].GitlabID)
 
 	dirty := okAttestation()
 	dirty["worktree_clean"] = false
@@ -185,10 +194,14 @@ func TestParseLeadAcceptAttestation(t *testing.T) {
 	assert.False(t, a.InSync())
 
 	refuse := map[string]func(m map[string]any){
-		"other project": func(m map[string]any) {
-			m["projects"] = map[string]any{"entire-vc/other": m["projects"].(map[string]any)["entire-vc/evc-spark"]}
+		"missing projects": func(m map[string]any) { delete(m, "projects") },
+		"projects not object": func(m map[string]any) {
+			m["projects"] = []any{}
 		},
-		"two projects":          func(m map[string]any) { m["projects"].(map[string]any)["entire-vc/other"] = map[string]any{} },
+		"other project": func(m map[string]any) {
+			m["projects"] = map[string]any{"acme/other": m["projects"].(map[string]any)[testLeadAcceptProject]}
+		},
+		"two projects":          func(m map[string]any) { m["projects"].(map[string]any)["acme/other"] = map[string]any{} },
 		"missing blob":          func(m map[string]any) { delete(m, "origin_registry_blob_sha1") },
 		"unknown field":         func(m map[string]any) { m["registry_origin_blob_sha1"] = strings.Repeat("1", 40) },
 		"missing in_sync":       func(m map[string]any) { delete(m, "in_sync") },
@@ -200,12 +213,12 @@ func TestParseLeadAcceptAttestation(t *testing.T) {
 		"uppercase observation": func(m map[string]any) { m["observation_id"] = strings.ToUpper(uuid.NewString()) },
 		"short sha":             func(m map[string]any) { m["registry_sha256"] = "0924c523" },
 		"lead without id": func(m map[string]any) {
-			m["projects"] = map[string]any{"entire-vc/evc-spark": map[string]any{"lead_accept_allowed": true, "policy_reason": "",
+			m["projects"] = map[string]any{testLeadAcceptProject: map[string]any{"lead_accept_allowed": true, "policy_reason": "",
 				"leads": []any{map[string]any{"username": "howard", "lane": "Howard"}}}}
 		},
 		"repeated lead": func(m map[string]any) {
 			l := map[string]any{"username": "howard", "gitlab_id": 6, "lane": "Howard"}
-			m["projects"] = map[string]any{"entire-vc/evc-spark": map[string]any{"lead_accept_allowed": true, "policy_reason": "", "leads": []any{l, l}}}
+			m["projects"] = map[string]any{testLeadAcceptProject: map[string]any{"lead_accept_allowed": true, "policy_reason": "", "leads": []any{l, l}}}
 		},
 	}
 	for name, f := range refuse {
@@ -243,8 +256,8 @@ func TestParseLeadAcceptAttestation(t *testing.T) {
 func TestGateIntakeRequestFromDescription(t *testing.T) {
 	gi := &GateIntakeRequest{Schema: GateIntakeSchemaContentHub, ApprovalID: uuid.New(), TaskID: 4711, DraftVersion: 5,
 		PayloadSHA256: strings.Repeat("a", 64), ManifestSHA256: strings.Repeat("b", 64), SparkProjectID: 12, MRIID: 1235,
-		HeadSHA: strings.Repeat("c", 40), MRURL: "https://gitlab.example.com/entire-vc/evc-spark/-/merge_requests/1235",
-		ArticleURL: "https://spark.entire.vc/blog/x"}
+		HeadSHA: strings.Repeat("c", 40), MRURL: "https://git.example.com/acme/app/-/merge_requests/1235",
+		ArticleURL: "https://blog.example.com/blog/x"}
 	sha := gi.RequestSHA256()
 	desc := gi.Description(sha)
 	got, ok := GateIntakeRequestFromDescription(desc, sha)
@@ -288,7 +301,7 @@ func TestLeadAcceptContextSHA256Golden(t *testing.T) {
 	c := &LeadAcceptContext{
 		Request: r,
 		Lead:    LeadAcceptLeadOut{Username: "howard", GitlabID: 6, Lane: "Howard", Status: "active"},
-		Scope:   LeadAcceptScopeOut{Project: LeadAcceptProject, LeadAcceptAllowed: true},
+		Scope:   LeadAcceptScopeOut{Project: testLeadAcceptProject, LeadAcceptAllowed: true},
 		Registry: LeadAcceptRegistryOut{GitCommit: "7eea41f1ee64bd0146f4706b8ce90488c60bb318",
 			RegistrySHA256:     "0924c523f43aab5f11d1680df15644668becb7015b5c37bb813079bc31ea921f",
 			MirrorPolicySHA256: "1428816e70a798596f3baad25821d089a7b897441939d71bef51de88eae46626", InSync: true,
@@ -297,7 +310,7 @@ func TestLeadAcceptContextSHA256Golden(t *testing.T) {
 			{Ref: r.Evidence[0], Author: LeadAcceptAuthor{Type: "agent", ID: "e9f4bcb3-fc32-4362-b882-82cff1252277", Name: "Carl"},
 				CreatedAt: "2026-11-21T06:55:15.343994Z", SHA256: "9204f00ed38f601dd27bb2ebd2213a56a4739d22c920d3f8f4c652196e0c2802",
 				Mentions: LeadAcceptMentions{true, true, true}},
-			{Ref: r.Evidence[1], Author: LeadAcceptAuthor{Type: "user", ID: "11111111-1111-4111-8111-111111111111", Name: "Alex"},
+			{Ref: r.Evidence[1], Author: LeadAcceptAuthor{Type: "user", ID: "006901c7-9520-4ecc-98ba-95dd41b69440", Name: "Owner"},
 				CreatedAt: upd, UpdatedAt: &upd, SHA256: "0763b1afa07da04109b2c15071d6e44cdad0db5373a4f26ce8ed3b80214049d7"},
 		},
 		ApprovalBinding: LeadAcceptApprovalBinding{ApprovalID: r.ApprovalID, ApprovalVersion: 5, PayloadSHA256: r.PayloadSHA256, GateIntakeReceipt: "none"},
@@ -309,4 +322,4 @@ func TestLeadAcceptContextSHA256Golden(t *testing.T) {
 	assert.Equal(t, leadAcceptContextGolden, sum)
 }
 
-const leadAcceptContextGolden = "ed3a326cdbd4262c18d29d68882af30f64285821549c8c0a026ac122d97d2af6"
+const leadAcceptContextGolden = "ff0892b64a27ccffafe57a1e64b88ee194b2fb7a5ef154251d4c7088cf929cb5"

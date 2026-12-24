@@ -10,7 +10,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"github.com/entire-vc/evc-mesh/internal/extensions"
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
@@ -23,9 +23,7 @@ type widgetAvailability interface {
 	WidgetsAvailable(ctx context.Context, workspaceID uuid.UUID, extensionID string) (bool, error)
 }
 
-type failedPipelineReader interface {
-	FailedMergeRequestPipelines(ctx context.Context, workspaceID, userID uuid.UUID, projectIDs []uuid.UUID, since time.Time, limit int) ([]postgres.FailedPipeline, error)
-}
+type failedPipelineReader = repository.FailedPipelineReader
 
 // GitLabWidgetHandler serves the data of the GitLab extension's dashboard
 // widget "Failed pipelines of my MRs" from the VCS links tasks already carry.
@@ -42,8 +40,8 @@ func NewGitLabWidgetHandler(widgets widgetAvailability, projects extensions.Widg
 }
 
 type failedPipelinesResponse struct {
-	Since time.Time                 `json:"since"`
-	Items []postgres.FailedPipeline `json:"items"`
+	Since time.Time                   `json:"since"`
+	Items []repository.FailedPipeline `json:"items"`
 }
 
 // FailedPipelines handles GET /workspaces/:ws_id/widgets/gitlab/failed-pipelines[?project_id=].

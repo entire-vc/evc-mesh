@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"regexp"
 	"strings"
@@ -145,7 +145,7 @@ func mentionHasAskPattern(body, slug string) bool {
 // create_subtask onto the mentioned agent must have landed for a plain
 // @-mention to count as "accompanied by a hand-off" rather than a bare,
 // undelivered ping. Chosen to match the workflow this gate is written
-// against (the team workflow guide §0: assign_task then move_task todo, or
+// against (CLAUDE-workflow.md §0: assign_task then move_task todo, or
 // create_subtask, immediately before or after writing the comment) — not a
 // tuning knob, a description of "the same breath".
 const mentionHandoffWindow = 60 * time.Second
@@ -295,7 +295,7 @@ func (s *commentService) mentionHasHandoff(
 // Narrowing to "@slug next to an imperative or a question mark, with no
 // accompanying hand-off" is the alternative an internal ticket itself proposed.
 //
-// Deliberately scoped to AGENT recipients only. A human username (@alex and
+// Deliberately scoped to AGENT recipients only. A human username (@owner and
 // anyone else) is never gated here: humans have a real notification channel
 // (in-app/push/email/Telegram, see userHasMentionSubscription) that this
 // gate has no business second-guessing, and an unresolved handle is an
@@ -399,9 +399,12 @@ func (s *commentService) enforceMentionHandoffGate(
 	// you find this still defaulting to shadow long after that card closed, that IS
 	// the rot — treat it as a bug, not as configuration.
 	if !s.mentionHandoffEnforced() {
-		log.Printf("[mention-handoff] SHADOW (not refused): task=%s author=%s/%s would_block=%v "+
-			"— set MENTION_HANDOFF_ENFORCE=1 to enforce",
-			task.ID, actorType, actorID, blocked)
+		slog.Info("mention handoff: shadow (not refused); set MENTION_HANDOFF_ENFORCE=1 to enforce",
+			"task_id", task.ID,
+			"actor_type", actorType,
+			"actor_id", actorID,
+			"would_block", blocked,
+		)
 		return nil
 	}
 

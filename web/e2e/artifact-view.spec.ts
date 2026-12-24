@@ -17,7 +17,7 @@ import { rateLimitAware } from "./api-retry";
  *      as a table, JSON pretty-printed (not the stored one-line dump);
  *   2. the click path from the task page (Preview / Open in new tab) lands
  *      on /a/<id> in a NEW TAB, under the session — no third-party origin
- *      in between (the docs.entire.vc detour this card removes; the sandbox
+ *      in between (the external docs-host detour this card removes; the sandbox
  *      has no TR integration, so any such request would itself be the bug);
  *   3. the page loads without console errors, uncaught errors or failed
  *      API calls (F1 harness rules).
@@ -318,7 +318,7 @@ test("clicking Preview on the task page opens /a/<id> in a new tab", async () =>
 test("the whole flow stayed on this origin and made no failing calls", async () => {
   test.skip(!routeDeployed, NOT_DEPLOYED_REASON);
 
-  // The removed behaviour sent the reader to docs.entire.vc; any foreign
+  // The removed behaviour sent the reader to docs.example.invalid; any foreign
   // origin request during these scenarios is that class of bug returning.
   // (Presigned storage URLs share the app's origin through the /s3 proxy.)
   expect(foreignOriginRequests).toEqual([]);

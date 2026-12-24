@@ -1,11 +1,14 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1335,3 +1338,48 @@ func TestValidatePassword_LengthMatchesBcryptLimit(t *testing.T) {
 func (r *mockUserRepo) UpdateEmail(_ context.Context, _ uuid.UUID, _ string) error { return nil }
 
 func (r *mockUserRepo) UpdatePasswordHash(_ context.Context, _ uuid.UUID, _ string) error { return nil }
+
+type lostRevokeRefreshRepo struct {
+	*mockRefreshTokenRepo
+	forceFalseRevoke atomic.Bool
+}
+
+func (r *lostRevokeRefreshRepo) RevokeByHash(ctx context.Context, tokenHash, successorHash string) (bool, error) {
+	if r.forceFalseRevoke.CompareAndSwap(true, false) {
+		return false, nil
+	}
+	return r.mockRefreshTokenRepo.RevokeByHash(ctx, tokenHash, successorHash)
+}
+
+func TestRefreshTokens_LostConditionalRevokeWithoutRevokedAtLogsAndSweeps(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	userRepo := newMockUserRepo()
+	baseRefresh := newMockRefreshTokenRepo()
+	refreshRepo := &lostRevokeRefreshRepo{mockRefreshTokenRepo: baseRefresh}
+	svc := NewService(userRepo, refreshRepo, newMockWorkspaceRepo(), newMockWorkspaceMemberRepo(), testJWTSecret)
+
+	user, tokens, err := svc.Register(context.Background(), "lost-revoke@example.com", "StrongP4ss", "User")
+	require.NoError(t, err)
+
+	otherHash := "other-device-hash"
+	require.NoError(t, baseRefresh.Create(context.Background(), user.ID, otherHash, time.Now().Add(time.Hour)))
+
+	refreshRepo.forceFalseRevoke.Store(true)
+	_, err = svc.RefreshTokens(context.Background(), tokens.RefreshToken)
+	require.ErrorIs(t, err, ErrTokenReused)
+
+	baseRefresh.mu.RLock()
+	other := baseRefresh.tokens[otherHash]
+	baseRefresh.mu.RUnlock()
+	require.NotNil(t, other)
+	require.NotNil(t, other.RevokedAt, "all user sessions must be swept on unexpected lost conditional revoke")
+
+	logs := buf.String()
+	assert.Contains(t, logs, "refresh token reuse detected")
+	assert.Contains(t, logs, "reason=lost_conditional_revoke")
+	assert.Contains(t, logs, "grace=false")
+}

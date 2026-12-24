@@ -20,11 +20,16 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
+	"github.com/entire-vc/evc-mesh/internal/extensions"
+	gitlabext "github.com/entire-vc/evc-mesh/internal/extensions/gitlab"
+	"github.com/entire-vc/evc-mesh/internal/extensions/secretstore"
 	gitlabapi "github.com/entire-vc/evc-mesh/internal/integration/gitlab"
 	mw "github.com/entire-vc/evc-mesh/internal/middleware"
+	"github.com/entire-vc/evc-mesh/internal/netutil"
 	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
 	"github.com/entire-vc/evc-mesh/internal/service"
 	"github.com/entire-vc/evc-mesh/pkg/actorctx"
+	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
 // The turn commands over real repositories and a fake GitLab (the network is
@@ -56,6 +61,7 @@ func (f fakeGitLab) GetPipelineStatus(_ context.Context, path string, id int) (s
 type turnFixture struct {
 	db                     *sqlx.DB
 	e                      *echo.Echo
+	workspace              uuid.UUID
 	task, other, done      uuid.UUID
 	agent, agent2          uuid.UUID
 	otherLink              uuid.UUID
@@ -64,13 +70,18 @@ type turnFixture struct {
 
 func newTurnFixture(t *testing.T) *turnFixture {
 	t.Helper()
-	db := oauthE2ETestDB(t)
+	return newTurnFixtureWithGitLab(t, oauthE2ETestDB(t), nil)
+}
+
+func newTurnFixtureWithGitLab(t *testing.T, db *sqlx.DB, checker service.GitLabCheckerSource) *turnFixture {
+	t.Helper()
 	ctx := context.Background()
 	suffix := uuid.New().String()[:8]
 	f := &turnFixture{db: db}
 
 	ws := &domain.Workspace{ID: uuid.New(), Name: "turn-ws", Slug: "turn-ws-" + suffix, OwnerID: uuid.New()}
 	require.NoError(t, postgres.NewWorkspaceRepo(db).Create(ctx, ws))
+	f.workspace = ws.ID
 	proj := &domain.Project{ID: uuid.New(), WorkspaceID: ws.ID, Name: "turn", Slug: "turn-" + suffix,
 		DefaultAssigneeType: domain.DefaultAssigneeNone}
 	require.NoError(t, postgres.NewProjectRepo(db).Create(ctx, proj))
@@ -118,12 +129,14 @@ func newTurnFixture(t *testing.T) *turnFixture {
 	f.otherLink = link(f.other, 30, domain.VCSLinkStatusOpen)
 	f.checkout(t, f.task, f.agent)
 
-	gl := fakeGitLab{
-		mrs:       map[string]string{"g/p!10": "opened", "g/p!11": "merged"},
-		pipelines: map[string]string{"g/p#500": "running", "g/p#501": "success"},
+	if checker == nil {
+		gl := fakeGitLab{
+			mrs:       map[string]string{"g/p!10": "opened", "g/p!11": "merged"},
+			pipelines: map[string]string{"g/p#500": "running", "g/p#501": "success"},
+		}
+		checker = func(context.Context, uuid.UUID) (gitlabapi.MergeRequestChecker, error) { return gl, nil }
 	}
-	svc := service.NewTurnCommandService(postgres.NewTurnCommandRepo(db), links, nil,
-		func(context.Context, uuid.UUID) (gitlabapi.MergeRequestChecker, bool) { return gl, true })
+	svc := service.NewTurnCommandService(postgres.NewTurnCommandRepo(db), links, nil, checker)
 	h := NewTurnCommandHandler(svc, nil)
 	f.e = echo.New()
 	f.e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
@@ -136,8 +149,12 @@ func newTurnFixture(t *testing.T) *turnFixture {
 			return next(c)
 		}
 	})
-	f.e.POST("/api/v1/tasks/:task_id/wait", h.WaitFor)
-	f.e.POST("/api/v1/tasks/:task_id/next", h.ContinueNext)
+	idem := postgres.NewIdempotencyRepo(db)
+	fencedReceipts := mw.IdempotencyReceipts(idem, 16<<20, HasResultFence)
+	f.e.POST("/api/v1/tasks/:task_id/wait", h.WaitFor, fencedReceipts)
+	f.e.POST("/api/v1/tasks/:task_id/next", h.ContinueNext, fencedReceipts)
+	f.e.POST("/api/v1/tasks/:task_id/vcs-links", NewVCSLinkHandler(service.NewVCSLinkService(links)).Create,
+		fencedReceipts)
 	f.e.POST("/api/v1/tasks/:task_id/handoff", h.HandOff)
 	f.e.POST("/api/v1/tasks/:task_id/notes", h.AddNote)
 	return f
@@ -172,10 +189,17 @@ func (f *turnFixture) comment(t *testing.T, task, author uuid.UUID) uuid.UUID {
 }
 
 func (f *turnFixture) post(as uuid.UUID, path string, body any) *httptest.ResponseRecorder {
+	return f.postWithHeaders(context.Background(), as, path, body, nil)
+}
+
+func (f *turnFixture) postWithHeaders(ctx context.Context, as uuid.UUID, path string, body any, headers map[string]string) *httptest.ResponseRecorder {
 	raw, _ := json.Marshal(body)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/"+f.task.String()+path, bytes.NewReader(raw))
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/tasks/"+f.task.String()+path, bytes.NewReader(raw))
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	req.Header.Set("X-Test-Agent", as.String())
+	for name, value := range headers {
+		req.Header.Set(name, value)
+	}
 	rec := httptest.NewRecorder()
 	f.e.ServeHTTP(rec, req)
 	return rec
@@ -209,6 +233,119 @@ func errorCode(t *testing.T, rec *httptest.ResponseRecorder) string {
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &e), rec.Body.String())
 	return e.ErrorCode
+}
+
+func TestTurnCommands_GitLabPipelineWithDegradedSecrets_DB(t *testing.T) {
+	db := oauthE2ETestDB(t)
+	ctx := context.Background()
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32")
+	prev := secretstore.SetDefault(&secretstore.Router{Builtin: secretstore.Builtin{}})
+	t.Cleanup(func() { secretstore.SetDefault(prev) })
+
+	gitlab := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "fixture-token", r.Header.Get("PRIVATE-TOKEN"))
+		switch r.URL.EscapedPath() {
+		case "/api/v4/projects/g%2Fp":
+			_, _ = w.Write([]byte(`{"id":10}`))
+		case "/api/v4/projects/g%2Fp/pipelines/500":
+			_, _ = w.Write([]byte(`{"id":500,"status":"running"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(gitlab.Close)
+
+	repo := postgres.NewInstanceExtensionSettingRepo(db)
+	const unavailable = "keep:0a1b2c3d-0000-4000-8000-000000000001"
+	instance := &domain.InstanceExtensionSetting{
+		ExtensionID: gitlabext.ID, Source: domain.InstanceSettingSourceAdmin, Enabled: true,
+	}
+	setToken := func(token string) {
+		settings, err := json.Marshal(map[string]string{
+			"base_url": gitlab.URL, "token": token, "webhook_secret": unavailable,
+		})
+		require.NoError(t, err)
+		instance.Settings = settings
+	}
+	setToken(unavailable)
+	inserted, err := repo.InsertIfAbsent(ctx, instance, nil)
+	require.NoError(t, err)
+	require.True(t, inserted)
+	t.Cleanup(func() {
+		_, cleanupErr := db.Exec(`DELETE FROM instance_extension_settings WHERE extension_id = $1`, gitlabext.ID)
+		assert.NoError(t, cleanupErr)
+	})
+	conns := postgres.NewIntegrationRepo(db)
+	resolver := service.NewVCSIntegrationResolver(conns, service.VCSEnvFallback{}).
+		WithGitLabExtension(gitlabext.New(extensions.Deps{
+			Conns: extensions.IntegrationConnections{Repo: conns},
+			Inst:  &extensions.DBInstanceStore{Repo: repo, GetStored: repo.GetStored},
+		}))
+	f := newTurnFixtureWithGitLab(t, db, resolver.GitLabWaitChecker)
+	before := f.counts(t)
+	wait := func(id int) *httptest.ResponseRecorder {
+		return f.post(f.agent, "/wait", map[string]any{
+			"on": "pipeline", "project_path": "g/p", "pipeline_id": id, "until": "finished",
+		})
+	}
+	refused := func(rec *httptest.ResponseRecorder, status int, code string) {
+		require.Equal(t, status, rec.Code, rec.Body.String())
+		assert.Equal(t, code, errorCode(t, rec))
+		assert.Equal(t, before, f.counts(t))
+		require.Equal(t, &f.agent, f.holder(t))
+	}
+
+	refused(wait(500), http.StatusServiceUnavailable, apierror.CodeServiceUnavailable)
+	setToken("fixture-token")
+	instance.Enabled = false
+	require.NoError(t, repo.Upsert(ctx, instance, nil))
+	refused(wait(500), http.StatusUnprocessableEntity, domain.CodeInvalidTarget)
+	instance.Enabled = true
+	require.NoError(t, repo.Upsert(ctx, instance, nil))
+
+	// An explicit workspace override must win over the usable instance token.
+	connection := &domain.IntegrationConfig{
+		ID: uuid.New(), WorkspaceID: f.workspace, Provider: domain.IntegrationProviderGitLab,
+		Config: instance.Settings, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	}
+	require.NoError(t, conns.Upsert(ctx, connection))
+	t.Cleanup(func() { assert.NoError(t, conns.Delete(ctx, connection.ID)) })
+	refused(wait(500), http.StatusUnprocessableEntity, domain.CodeInvalidTarget)
+	connection.IsActive = true
+	connection.Config = json.RawMessage(`{"webhook_secret":"workspace-hook"}`)
+	require.NoError(t, conns.Upsert(ctx, connection))
+	refused(wait(500), http.StatusUnprocessableEntity, domain.CodeInvalidTarget)
+
+	// An active placeholder inherits the instance, including its access check.
+	connection.Config = json.RawMessage(`{}`)
+	require.NoError(t, conns.Upsert(ctx, connection))
+	refused(wait(999), http.StatusUnprocessableEntity, domain.CodeInvalidTarget)
+
+	rec := wait(500)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var result domain.TurnCommandResult
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+	require.NotNil(t, result.Wait)
+	require.NotEqual(t, uuid.Nil, result.Wait.ID)
+	waits := postgres.NewTaskWaitRepo(db)
+	got, err := waits.GetActive(ctx, f.task, &f.agent)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, result.Wait.ID, got.ID)
+	require.NotNil(t, got.PipelineID)
+	assert.Equal(t, int64(500), *got.PipelineID)
+	assert.Nil(t, f.holder(t))
+
+	resolved, changed, err := waits.ResolveWithCause(ctx, f.task, got.ID, domain.WaitResolutionMet, "pipeline finished", f.agent)
+	require.NoError(t, err)
+	require.True(t, changed)
+	again, changed, err := waits.ResolveWithCause(ctx, f.task, got.ID, domain.WaitResolutionMet, "duplicate completion", f.agent)
+	require.NoError(t, err)
+	assert.False(t, changed)
+	assert.Equal(t, resolved.ResolveCause, again.ResolveCause)
+	got, err = waits.GetActive(ctx, f.task, &f.agent)
+	require.NoError(t, err)
+	assert.Nil(t, got)
 }
 
 func TestTurnCommands_InvalidTargetsWriteNothing_DB(t *testing.T) {

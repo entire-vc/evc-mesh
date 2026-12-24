@@ -8,7 +8,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -138,7 +138,7 @@ func decode(r extensions.Resolved) Config {
 	if s.Token != "" {
 		plain, reason := secretstore.Open(context.Background(), s.Token)
 		if reason != "" {
-			log.Printf("[github-integration] Token unavailable: %s", reason)
+			slog.Warn("github token unavailable", "reason", reason)
 			c.Degraded = reason
 		}
 		c.Token = plain
@@ -146,7 +146,7 @@ func decode(r extensions.Resolved) Config {
 	if s.WebhookSecret != "" {
 		plain, reason := secretstore.Open(context.Background(), s.WebhookSecret)
 		if reason != "" {
-			log.Printf("[github-integration] WebhookSecret unavailable: %s", reason)
+			slog.Warn("github webhook_secret unavailable", "reason", reason)
 			c.Degraded = reason
 		}
 		c.WebhookSecret = plain
@@ -154,19 +154,17 @@ func decode(r extensions.Resolved) Config {
 	return c
 }
 
-// ResolveConfig is what the GitHub runtime asks before every live check: the
-// configuration governing workspaceID right now and where it came from
-// ("workspace" | "instance"), ok=false when GitHub is off for it. A failed
-// workspace lookup falls back to the instance level.
+// ResolveConfig returns the full settings and source ("workspace" or
+// "instance"). A failed workspace lookup falls back to the instance level.
 func (p *Provider) ResolveConfig(ctx context.Context, workspaceID uuid.UUID) (token, webhookSecret, source string, ok bool) {
 	res, err := p.Resolve(ctx, workspaceID)
-	if err != nil {
-		log.Printf("[github-integration] resolve failed for workspace %s: %v — trying instance level", workspaceID, err)
+	if errors.Is(err, extensions.ErrConnectionLookup) {
+		slog.Warn("github resolve failed for workspace, trying instance level", "workspace_id", workspaceID, "error", err)
 		res, err = extensions.ResolveSettings(ctx, nil, p.Inst, p.Allow, workspaceID, p.Man.ID)
-		if err != nil {
-			log.Printf("[github-integration] instance level failed: %v", err)
-			return "", "", "", false
-		}
+	}
+	if err != nil {
+		slog.Warn("github resolve failed for workspace", "workspace_id", workspaceID, "error", err)
+		return "", "", "", false
 	}
 	if !res.Enabled {
 		return "", "", "", false
@@ -179,6 +177,27 @@ func (p *Provider) ResolveConfig(ctx context.Context, workspaceID uuid.UUID) (to
 		return "", "", "", false
 	}
 	return c.Token, c.WebhookSecret, string(res.Source), true
+}
+
+// ResolveAPIConfig opens only the GitHub API token. An unavailable token
+// is an error, and empty values mean the workspace has no API credentials.
+func (p *Provider) ResolveAPIConfig(ctx context.Context, workspaceID uuid.UUID) (token string, err error) {
+	res, err := p.ResolveLiveConnection(ctx, workspaceID, hasConnection)
+	if err != nil || !res.Enabled {
+		return "", err
+	}
+	cfg, err := extensions.DecodeSettings[Settings](res.Settings)
+	if err != nil {
+		return "", err
+	}
+	if cfg.Token == "" {
+		return "", nil
+	}
+	token, reason := secretstore.Open(ctx, cfg.Token)
+	if reason != "" {
+		return "", fmt.Errorf("open %s API token: %s", ID, reason)
+	}
+	return token, nil
 }
 
 // InstanceWebhookSecret is the webhook secret of the instance level alone, ""

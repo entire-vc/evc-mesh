@@ -15,7 +15,7 @@ import (
 // (rule 4, an internal ticket twice): an executor's own «⏳ WAIT …» status
 // line says "I keep the current state", yet its last paragraph routinely holds a
 // negator ("resolved mapping paths", "не требуется"), and the withdrawal path read that as
-// the author retracting its own Pavel-ask. The gate was lifted although the
+// the author retracting its own human ask. The gate was lifted although the
 // blocker was untouched.
 const waitMarkerWithNegatorBody = "⏳ WAIT 20m: существующий human_gate остаётся; AC1 и живой цикл не приняты.\n\n" +
 	"Ask прежний: дать readonly доступ к vault либо приложить отчёт цикла с resolved mapping paths."

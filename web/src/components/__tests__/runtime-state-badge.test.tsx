@@ -1,10 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { TaskCard } from "@/components/task-card";
 import { RuntimeStateBadge } from "@/components/runtime-state-badge";
 import { RuntimeConstraints } from "@/components/runtime-constraints";
-import { isWorking, parseRuntimeRef } from "@/lib/runtime-state";
+import { isWorking, parseRuntimeRef, sanitizeGitlabBaseUrl } from "@/lib/runtime-state";
 import type { OperationalConstraint, RuntimeState, Task } from "@/types";
+
+beforeEach(() => {
+  vi.stubEnv("VITE_GITLAB_BASE_URL", "");
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 function makeTask(overrides: Partial<Task> = {}): Task {
   return {
@@ -14,7 +22,7 @@ function makeTask(overrides: Partial<Task> = {}): Task {
     title: "A card",
     assignee_id: "aaaaaaaa-1111-1111-1111-111111111111",
     assignee_type: "agent",
-    assignee_name: "Developer Two",
+    assignee_name: "Carl",
     priority: "medium",
     parent_task_id: null,
     position: 0,
@@ -36,9 +44,9 @@ const kind = () => screen.getByTestId("runtime-state").getAttribute("data-runtim
 
 describe("RuntimeStateBadge", () => {
   it("working: names the lane and start time", () => {
-    render(<RuntimeStateBadge state={{ kind: "working", lane: "Developer Two", since: "2026-10-10T07:20:00Z" }} />);
+    render(<RuntimeStateBadge state={{ kind: "working", lane: "Carl", since: "2026-10-10T07:20:00Z" }} />);
     expect(kind()).toBe("working");
-    expect(screen.getByTestId("runtime-state").textContent).toMatch(/Being worked on by Developer Two since \d\d:\d\d/);
+    expect(screen.getByTestId("runtime-state").textContent).toMatch(/Being worked on by Carl since \d\d:\d\d/);
   });
 
   it("waiting: renders a clickable card ref", () => {
@@ -49,10 +57,19 @@ describe("RuntimeStateBadge", () => {
     expect(link.getAttribute("href")).toBe("/t/5eed001c");
   });
 
-  it("waiting: mr and pipeline refs link to GitLab, decision stays plain text", () => {
-    expect(parseRuntimeRef("mr:entire-vc/evc-mesh!12")?.href).toBe("https://gitlab.com/entire-vc/evc-mesh/-/merge_requests/12");
-    expect(parseRuntimeRef("pipeline:entire-vc/evc-mesh#9954")?.href).toBe("https://gitlab.com/entire-vc/evc-mesh/-/pipelines/9954");
-    expect(parseRuntimeRef("decision:@lead")).toEqual({ label: "@lead", href: null });
+  it("waiting: mr and pipeline refs link to configured GitLab, unset yields href null, decision stays plain text", () => {
+    expect(parseRuntimeRef("mr:entire-vc/evc-mesh!12", "https://gitlab.example.com")?.href).toBe("https://gitlab.example.com/entire-vc/evc-mesh/-/merge_requests/12");
+    expect(parseRuntimeRef("pipeline:entire-vc/evc-mesh#9954", "https://gitlab.example.com/")?.href).toBe("https://gitlab.example.com/entire-vc/evc-mesh/-/pipelines/9954");
+    expect(parseRuntimeRef("mr:entire-vc/evc-mesh!12")).toEqual({ label: "entire-vc/evc-mesh!12", href: null });
+    expect(parseRuntimeRef("pipeline:entire-vc/evc-mesh#9954")).toEqual({ label: "entire-vc/evc-mesh#9954", href: null });
+    expect(sanitizeGitlabBaseUrl("javascript:alert(1)")).toBeNull();
+    expect(sanitizeGitlabBaseUrl("data:text/html,alert(1)")).toBeNull();
+    expect(sanitizeGitlabBaseUrl("https://user:pass@gitlab.example.com")).toBeNull();
+    expect(sanitizeGitlabBaseUrl("https://@gitlab.example.com")).toBeNull();
+    expect(sanitizeGitlabBaseUrl("https:@gitlab.example.com")).toBeNull();
+    expect(sanitizeGitlabBaseUrl("https:gitlab.example.com")).toBeNull();
+    expect(sanitizeGitlabBaseUrl("https://gitlab.example.com\n")).toBeNull();
+    expect(parseRuntimeRef("decision:@gary")).toEqual({ label: "@gary", href: null });
     expect(parseRuntimeRef(null)).toBeNull();
   });
 
@@ -62,9 +79,9 @@ describe("RuntimeStateBadge", () => {
   });
 
   it("queued: lane and position", () => {
-    render(<RuntimeStateBadge state={{ kind: "queued", lane: "Developer Two", position: 2 }} />);
+    render(<RuntimeStateBadge state={{ kind: "queued", lane: "Carl", position: 2 }} />);
     expect(kind()).toBe("queued");
-    expect(screen.getByTestId("runtime-state").textContent).toContain("Queued in lane Developer Two, position 2");
+    expect(screen.getByTestId("runtime-state").textContent).toContain("Queued in lane Carl, position 2");
   });
 
   it("stopped: shows the reason", () => {
@@ -74,7 +91,7 @@ describe("RuntimeStateBadge", () => {
   });
 
   it("stale: muted with an explicit note, kind is kept", () => {
-    render(<RuntimeStateBadge state={{ kind: "working", lane: "Developer Two", stale: true }} />);
+    render(<RuntimeStateBadge state={{ kind: "working", lane: "Carl", stale: true }} />);
     const el = screen.getByTestId("runtime-state");
     expect(el.getAttribute("data-runtime-stale")).toBe("true");
     expect(el.className).toContain("opacity-60");
@@ -225,7 +242,7 @@ describe("RuntimeConstraints", () => {
   });
 
   it("lane position stays the lane's: a queued state does not become a CI position", () => {
-    render(<RuntimeStateBadge state={{ kind: "queued", lane: "Developer Two", position: 2, constraints: [c({ id: "q", class: "ci_capacity", ci: { state: "unavailable" } })] }} />);
+    render(<RuntimeStateBadge state={{ kind: "queued", lane: "Carl", position: 2, constraints: [c({ id: "q", class: "ci_capacity", ci: { state: "unavailable" } })] }} />);
     expect(screen.getByTestId("runtime-state").textContent).toContain("position 2");
     render(<RuntimeConstraints state={{ kind: "queued", position: 2, constraints: [c({ id: "q", class: "ci_capacity", ci: { state: "unavailable" } })] }} />);
     expect(screen.getByTestId("constraint-ci").textContent).not.toContain("position");
@@ -416,17 +433,34 @@ describe("waiting brief: real contract shapes", () => {
   const link = () => screen.getByTestId("runtime-state-ref") as HTMLAnchorElement;
 
   it("MR ref without reason (the theme card): brief + GitLab link on the board tile", () => {
-    render(<TaskCard task={makeTask({ runtime_state: { kind: "waiting", ref: "mr:entire-vc/evc-mesh!12" } })} />);
-    expect(text()).toBe("Waiting for MR!12");
-    expect(link().getAttribute("href")).toBe("https://gitlab.com/entire-vc/evc-mesh/-/merge_requests/12");
-    expect(link().getAttribute("aria-label")).toContain("entire-vc/evc-mesh!12");
+    vi.stubEnv("VITE_GITLAB_BASE_URL", "https://gitlab.example.com");
+    render(<TaskCard task={makeTask({ runtime_state: { kind: "waiting", ref: "mr:entire-vc/evc-mesh!1774" } })} />);
+    expect(text()).toBe("Waiting for MR!1774");
+    expect(link().getAttribute("href")).toBe("https://gitlab.example.com/entire-vc/evc-mesh/-/merge_requests/1774");
+    expect(link().getAttribute("aria-label")).toContain("entire-vc/evc-mesh!1774");
     expect(link().getAttribute("rel")).toBe("noreferrer");
   });
 
+  it("MR ref when VITE_GITLAB_BASE_URL is unset: brief renders label as plain text without href", () => {
+    render(<TaskCard task={makeTask({ runtime_state: { kind: "waiting", ref: "mr:entire-vc/evc-mesh!1774" } })} />);
+    expect(text()).toBe("Waiting for MR!1774");
+    const refEl = screen.getByTestId("runtime-state-ref");
+    expect(refEl.tagName).toBe("SPAN");
+    expect(refEl.getAttribute("href")).toBeNull();
+  });
+
   it("pipeline ref: CI wording and link", () => {
+    render(<RuntimeStateBadge state={{ kind: "waiting", ref: "pipeline:entire-vc/evc-mesh#9954" }} variant="kind" gitlabBaseUrl="https://gitlab.example.com" />);
+    expect(text()).toBe("Waiting for CI#9954");
+    expect(link().getAttribute("href")).toBe("https://gitlab.example.com/entire-vc/evc-mesh/-/pipelines/9954");
+  });
+
+  it("pipeline ref when GitLab base URL is unset: renders CI wording without anchor link", () => {
     render(<RuntimeStateBadge state={{ kind: "waiting", ref: "pipeline:entire-vc/evc-mesh#9954" }} variant="kind" />);
     expect(text()).toBe("Waiting for CI#9954");
-    expect(link().getAttribute("href")).toBe("https://gitlab.com/entire-vc/evc-mesh/-/pipelines/9954");
+    const refEl = screen.getByTestId("runtime-state-ref");
+    expect(refEl.tagName).toBe("SPAN");
+    expect(refEl.getAttribute("href")).toBeNull();
   });
 
   it("actual until: shown on the tile; no ref and no until stays the neutral word", () => {
@@ -480,7 +514,7 @@ describe("waiting brief: real contract shapes", () => {
   });
 
   it("non-waiting kinds are unchanged on the tile (a ref on a working card is not a wait target)", () => {
-    render(<RuntimeStateBadge state={{ kind: "working", ref: "mr:g/p!3", lane: "Developer Two" }} variant="kind" />);
+    render(<RuntimeStateBadge state={{ kind: "working", ref: "mr:g/p!3", lane: "Carl" }} variant="kind" />);
     expect(text()).toBe("Working");
     expect(screen.queryByTestId("runtime-state-ref")).toBeNull();
   });

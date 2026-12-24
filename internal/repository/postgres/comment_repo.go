@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
+	"github.com/lib/pq"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
 	"github.com/entire-vc/evc-mesh/internal/repository"
@@ -17,19 +19,21 @@ import (
 	"github.com/entire-vc/evc-mesh/pkg/pagination"
 )
 
-// commentEnrichedSelect provides columns for comment queries including
-// author_name resolved via correlated subquery (same pattern as task assignee_name).
+// commentEnrichedSelect provides columns and LEFT JOINs for comment queries,
+// resolving author_name from agents, users, or extension_actors without per-row
+// correlated subqueries.
 const commentEnrichedSelect = `SELECT c.id, c.task_id, c.parent_comment_id, c.author_id, c.author_type,
 	c.body, c.metadata, c.system_code, c.system_params, c.is_internal, c.created_at, c.updated_at,
 	CASE
-		WHEN c.author_type = 'agent' THEN
-			(SELECT name FROM agents WHERE id = c.author_id AND deleted_at IS NULL)
-		WHEN c.author_type = 'user' THEN
-			(SELECT COALESCE(NULLIF(u.display_name, ''), SPLIT_PART(u.email, '@', 1)) FROM users u WHERE u.id = c.author_id)
-		WHEN c.author_type = 'extension' THEN
-			(SELECT COALESCE(NULLIF(ea.display_name, ''), ea.extension_id) FROM extension_actors ea WHERE ea.actor_id = c.author_id)
+		WHEN c.author_type = 'agent' THEN a.name
+		WHEN c.author_type = 'user' THEN COALESCE(NULLIF(u.display_name, ''), SPLIT_PART(u.email, '@', 1))
+		WHEN c.author_type = 'extension' THEN COALESCE(NULLIF(ea.display_name, ''), ea.extension_id)
 		ELSE NULL
-	END AS author_name`
+	END AS author_name
+FROM comments c
+LEFT JOIN agents a ON c.author_type = 'agent' AND a.id = c.author_id AND a.deleted_at IS NULL
+LEFT JOIN users u ON c.author_type = 'user' AND u.id = c.author_id
+LEFT JOIN extension_actors ea ON c.author_type = 'extension' AND ea.actor_id = c.author_id`
 
 // CommentRepo implements repository.CommentRepository with PostgreSQL.
 type CommentRepo struct {
@@ -56,7 +60,7 @@ func (r *CommentRepo) Create(ctx context.Context, comment *domain.Comment) error
 		comment.CreatedAt, comment.UpdatedAt}
 	if comment.Fence == nil && comment.Receipt == nil {
 		_, err := r.db.ExecContext(ctx, q, args...)
-		return err
+		return commentWriteError(err)
 	}
 	// A fenced comment commits only while the caller holds the named lock,
 	// checked under the task row lock in the insert's own transaction; a keyed
@@ -70,13 +74,13 @@ func (r *CommentRepo) Create(ctx context.Context, comment *domain.Comment) error
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, q, args...); err != nil {
-		return err
+		return commentWriteError(err)
 	}
 	if comment.Receipt != nil {
 		// The replay answers like the create does: with the enriched row
 		// (author_name), read in the insert's own transaction.
 		var snapshot domain.Comment
-		if err := tx.GetContext(ctx, &snapshot, commentEnrichedSelect+` FROM comments c WHERE c.id = $1`, comment.ID); err != nil {
+		if err := tx.GetContext(ctx, &snapshot, commentEnrichedSelect+` WHERE c.id = $1`, comment.ID); err != nil {
 			return err
 		}
 		if err := recordReceiptTx(ctx, tx, comment.Receipt, comment.ID, &snapshot); err != nil {
@@ -86,8 +90,16 @@ func (r *CommentRepo) Create(ctx context.Context, comment *domain.Comment) error
 	return tx.Commit()
 }
 
+func commentWriteError(err error) error {
+	var dbErr *pq.Error
+	if errors.As(err, &dbErr) && dbErr.Code == "23505" && dbErr.Constraint == "runtime_ops_prechange_ship_duplicate" {
+		return runtimeReservationErr(http.StatusConflict, "ops_prechange_ship_duplicate")
+	}
+	return err
+}
+
 func (r *CommentRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Comment, error) {
-	const q = commentEnrichedSelect + ` FROM comments c WHERE c.id = $1`
+	const q = commentEnrichedSelect + ` WHERE c.id = $1`
 	var comment domain.Comment
 	if err := r.db.GetContext(ctx, &comment, q, id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -112,7 +124,7 @@ func (r *CommentRepo) Update(ctx context.Context, comment *domain.Comment) error
 		comment.ID, comment.Body, metadata, comment.IsInternal, comment.UpdatedAt,
 	)
 	if err != nil {
-		return err
+		return commentWriteError(err)
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
@@ -158,10 +170,10 @@ func (r *CommentRepo) ListByTask(ctx context.Context, taskID uuid.UUID, filter r
 	// Data -- all comments (top-level + replies) ordered by creation time.
 	// sort_by is intentionally not extended beyond created_at: an unknown
 	// value falls back to the default column rather than erroring, per the
-	// product decision (an unrecognized sort_dir is still
+	// product decision on task 4222c17d (an unrecognized sort_dir is still
 	// caught earlier by pagination.Params.Normalize, which clamps it to "asc").
 	order := orderClause(pg, allowedSortColumns{"created_at": "c.created_at"}, "c.created_at")
-	dataQ := fmt.Sprintf(commentEnrichedSelect+` FROM comments c %s %s %s`, where, order, paginationClause(pg))
+	dataQ := fmt.Sprintf(commentEnrichedSelect+` %s %s %s`, where, order, paginationClause(pg))
 	var comments []domain.Comment
 	if err := r.db.SelectContext(ctx, &comments, dataQ, args...); err != nil {
 		return nil, err
@@ -171,7 +183,7 @@ func (r *CommentRepo) ListByTask(ctx context.Context, taskID uuid.UUID, filter r
 }
 
 func (r *CommentRepo) ListReplies(ctx context.Context, parentCommentID uuid.UUID) ([]domain.Comment, error) {
-	q := commentEnrichedSelect + ` FROM comments c WHERE c.parent_comment_id = $1 ORDER BY c.created_at ASC`
+	q := commentEnrichedSelect + ` WHERE c.parent_comment_id = $1 ORDER BY c.created_at ASC`
 	var comments []domain.Comment
 	if err := r.db.SelectContext(ctx, &comments, q, parentCommentID); err != nil {
 		return nil, err

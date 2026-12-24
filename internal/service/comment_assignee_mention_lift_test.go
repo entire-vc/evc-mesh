@@ -16,7 +16,7 @@ import (
 
 // "@<lane>" from a person on the lane's own parked card.
 //
-// Live case 23.09: Pavel wrote "Дорабатывай программу @harper" on Harper's own
+// Live case 23.09: the user wrote "Дорабатывай программу @harper" on Harper's own
 // card, parked in backlog 20 minutes earlier. The recorded verdict was
 // skipped/no_queue_path with the hint "this task isn't assigned to them —
 // assign it", on a card that WAS assigned to him. Nothing reached Harper.

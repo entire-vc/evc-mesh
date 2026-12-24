@@ -112,7 +112,7 @@ func TestQuotaHoursAtLimitThreshold(t *testing.T) {
 	require.Equal(t, 1, byPool["at"], "an hour at 0.90 is at the limit")
 }
 
-// One row per catalog account, not per pool_ref: the pool names
+// One row per catalog account, not per pool_ref (#4e6072bc): the pool names
 // carry a window suffix and need not resemble the account at all.
 func TestBuildQuotaAnalyticsByAccount(t *testing.T) {
 	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
@@ -122,19 +122,19 @@ func TestBuildQuotaAnalyticsByAccount(t *testing.T) {
 	data := &postgres.QuotaAnalyticsData{
 		Accounts: []postgres.QuotaAccountRef{
 			{Account: "acc/x", Provider: "claude", Pools: []string{"acc/x/5h", "acc/x/7d", "zz-unrelated"}},
-			{Account: "glm/alex", Provider: "glm", Pools: []string{"glm/alex/unknown"}},
-			{Account: "glm-zcode/alex", Provider: "glm-zcode", Pools: []string{"glm/alex/unknown"}},
-			{Account: "kimi/alex", Provider: "kimi", Pools: []string{"kimi/alex/month"}},
+			{Account: "glm/owner", Provider: "glm", Pools: []string{"glm/owner/unknown"}},
+			{Account: "glm-zcode/owner", Provider: "glm-zcode", Pools: []string{"glm/owner/unknown"}},
+			{Account: "kimi/owner", Provider: "kimi", Pools: []string{"kimi/owner/month"}},
 			{Account: "empty", Provider: "none"},
 		},
-		Pools: []postgres.QuotaPoolRef{{Pool: "acc/x/5h"}, {Pool: "acc/x/7d"}, {Pool: "zz-unrelated"}, {Pool: "glm/alex/unknown"}, {Pool: "kimi/alex/month"}, {Pool: "orphan/7d", Provider: "lost"}},
+		Pools: []postgres.QuotaPoolRef{{Pool: "acc/x/5h"}, {Pool: "acc/x/7d"}, {Pool: "zz-unrelated"}, {Pool: "glm/owner/unknown"}, {Pool: "kimi/owner/month"}, {Pool: "orphan/7d", Provider: "lost"}},
 		Latest: []postgres.QuotaLatest{
 			{Pool: "acc/x/7d", WindowRaw: "7d", Status: "available", UsedFraction: f(0.5), ObservedAt: now.Add(-2 * time.Minute), MaxAgeSeconds: 600},
 			{Pool: "zz-unrelated", WindowRaw: "1w", Status: "available", UsedFraction: f(0.3), ObservedAt: now.Add(-time.Minute), MaxAgeSeconds: 600},
 			{Pool: "acc/x/5h", WindowRaw: "5h", Status: "available", UsedFraction: f(0.71), ObservedAt: now.Add(-time.Minute), MaxAgeSeconds: 600},
 			{Pool: "zz-unrelated", WindowRaw: "primary", Status: "unknown", ObservedAt: now.Add(-time.Minute), MaxAgeSeconds: 600},
-			{Pool: "glm/alex/unknown", WindowRaw: "7d", Status: "exhausted", UsedFraction: f(1), ObservedAt: now.Add(-time.Minute), MaxAgeSeconds: 600},
-			{Pool: "kimi/alex/month", WindowRaw: "month", Status: "available", UsedFraction: f(0.33), ObservedAt: now.Add(-time.Minute), MaxAgeSeconds: 600},
+			{Pool: "glm/owner/unknown", WindowRaw: "7d", Status: "exhausted", UsedFraction: f(1), ObservedAt: now.Add(-time.Minute), MaxAgeSeconds: 600},
+			{Pool: "kimi/owner/month", WindowRaw: "month", Status: "available", UsedFraction: f(0.33), ObservedAt: now.Add(-time.Minute), MaxAgeSeconds: 600},
 			{Pool: "orphan/7d", Provider: "lost", WindowRaw: "7d", Status: "available", UsedFraction: f(0.2), ObservedAt: now.Add(-time.Minute), MaxAgeSeconds: 600},
 		},
 		History: []postgres.QuotaHour{
@@ -142,7 +142,7 @@ func TestBuildQuotaAnalyticsByAccount(t *testing.T) {
 			{Pool: "zz-unrelated", Hour: h1, UsedMax: f(0.4)},
 			{Pool: "acc/x/7d", Hour: h2, UsedMax: f(0.2)},
 			{Pool: "zz-unrelated", Hour: h2, UsedMax: f(0.92)},
-			{Pool: "glm/alex/unknown", Hour: h2, UsedMax: f(1)},
+			{Pool: "glm/owner/unknown", Hour: h2, UsedMax: f(1)},
 		},
 	}
 	out := buildQuotaAnalytics(q, data, now)
@@ -152,7 +152,7 @@ func TestBuildQuotaAnalyticsByAccount(t *testing.T) {
 		keys = append(keys, r.Account)
 		rows[r.Account] = r
 	}
-	require.Equal(t, []string{"acc/x", "empty", "glm-zcode/alex", "glm/alex", "kimi/alex", "orphan/7d"}, keys, "one row per account; an unmapped pool keeps its pool_ref")
+	require.Equal(t, []string{"acc/x", "empty", "glm-zcode/owner", "glm/owner", "kimi/owner", "orphan/7d"}, keys, "one row per account; an unmapped pool keeps its pool_ref")
 
 	x := rows["acc/x"]
 	require.Equal(t, "claude", x.Provider, "provider comes from the account")
@@ -163,15 +163,15 @@ func TestBuildQuotaAnalyticsByAccount(t *testing.T) {
 	require.Equal(t, 0.95, *x.Peak, "peak is the max across pools")
 	require.Equal(t, 2, *x.HoursAtLimit, "h1 (0.95) and h2 (0.92) once each, though two pools report each hour")
 
-	for _, acc := range []string{"glm/alex", "glm-zcode/alex"} {
+	for _, acc := range []string{"glm/owner", "glm-zcode/owner"} {
 		r := rows[acc]
 		require.Equal(t, 1.0, *r.Now, acc+": a shared pool feeds every account that lists it; exhausted with a share is at the limit")
 		require.Equal(t, "exhausted", *r.Status)
 		require.Nil(t, r.Reason)
 	}
-	require.Equal(t, "glm-zcode", rows["glm-zcode/alex"].Provider)
+	require.Equal(t, "glm-zcode", rows["glm-zcode/owner"].Provider)
 
-	kimi := rows["kimi/alex"]
+	kimi := rows["kimi/owner"]
 	require.Equal(t, "no_window", kimi.Reason.Code)
 	require.Equal(t, "no week window: month — 33%", kimi.Reason.Text)
 	require.Len(t, kimi.Reason.OtherWindows, 1)

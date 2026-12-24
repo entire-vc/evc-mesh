@@ -16,11 +16,11 @@ import (
 // the LAST paragraph of a comment a routing line (`↻ NEXT: …`, `⏳ WAIT …`), and
 // the withdrawal reader looked only at the last paragraph, so a withdrawal
 // written by the book never counted (gate_still_raised) and the lane that owned
-// the card was frozen by `skip feed — pavel-gated` and could not even see why.
+// the card was frozen by `skip feed — human-gated` and could not even see why.
 
 // routingLineWithdrawal has the shape of c2585967: statement, reason, then the
 // mandatory handoff line, wrapped onto a second line.
-const routingLineWithdrawal = "Вопрос снят, Павел не нужен (не блокирует). Вариант «нет» уже записан в описании карточки.\n\n" +
+const routingLineWithdrawal = "Вопрос снят, владелец не нужен (не блокирует). Вариант «нет» уже записан в описании карточки.\n\n" +
 	"Причина: заливка каталога в canary-workspace — не деньги, не личный вход и не юридическое решение.\n\n" +
 	"↻ NEXT: Robin (Мини) — закрыть приёмку по офлайн-тестам, стенд снять teardown.\n" +
 	"Эту карточку закрыть."
@@ -53,7 +53,7 @@ func TestLastParagraph_RoutingLines(t *testing.T) {
 // production had the words in the paragraph adjacent to the routing line; the
 // variant below pins that.
 const routingLineWithdrawalAdjacent = "Разбор: вариант «нет» уже записан в описании карточки.\n\n" +
-	"Вопрос снят, Павел не нужен (не блокирует).\n\n" +
+	"Вопрос снят, владелец не нужен (не блокирует).\n\n" +
 	"↻ NEXT: Robin (Мини) — закрыть приёмку по офлайн-тестам.\nЭту карточку закрыть."
 
 func TestHasNegatorInScope_RoutingLine(t *testing.T) {
@@ -115,7 +115,7 @@ func TestReleaseHumanGateOnWithdrawal_NegatorMidBodyNoRouting_StillGated(t *test
 func TestReleaseHumanGateOnWithdrawal_OwnMarkerWithRouting_NotAWithdrawal(t *testing.T) {
 	env, taskID, askerID, ctx := routingLineEnv(t)
 	postRouting(ctx, t, env, taskID, askerID,
-		"Прошлый вопрос снят, ответ не нужен.\n\n❓ **Blocking @pavel**: нужен выбор канала.\n↻ NEXT: Robin — ждём решения.")
+		"Прошлый вопрос снят, ответ не нужен.\n\n❓ **Blocking @owner**: нужен выбор канала.\n↻ NEXT: Robin — ждём решения.")
 	for _, c := range env.taskMover.humanGateCalls() {
 		assert.True(t, c.value, "a new ask may (re)arm the gate, it must never release it")
 	}
@@ -132,6 +132,6 @@ func TestReleaseHumanGateOnWithdrawal_SignatureAndRoutingAfterWithdrawal_Release
 // keeps the gate even with a routing tail.
 func TestReleaseHumanGateOnWithdrawal_StillOpenVetoSurvivesRoutingLine(t *testing.T) {
 	env, taskID, askerID, ctx := routingLineEnv(t)
-	postRouting(ctx, t, env, taskID, askerID, "Отвечать не нужно, но гейт остаётся (not withdrawing).\n\n↻ NEXT: Robin — ждём Павла.")
+	postRouting(ctx, t, env, taskID, askerID, "Отвечать не нужно, но гейт остаётся (not withdrawing).\n\n↻ NEXT: Robin — ждём владельца.")
 	assert.Empty(t, env.taskMover.humanGateCalls())
 }

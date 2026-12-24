@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -43,10 +44,6 @@ const (
 	// Spark gate wake; GateIntakeResponseSchema names the answer.
 	GateIntakeSchemaContentHub = "contenthub-spark-gate-wake/v1"
 	GateIntakeResponseSchema   = "mesh-gate-intake/v1"
-	// GateIntakeSparkProjectID is the only spark_project_id v1 accepts.
-	GateIntakeSparkProjectID = 12
-	// GateIntakeArticlePrefix is what article_url must start with.
-	GateIntakeArticlePrefix = "https://spark.entire.vc/blog/"
 	// GateIntakeExternalRefPrefix names the card's external ref.
 	GateIntakeExternalRefPrefix = "contenthub-approval:"
 
@@ -55,6 +52,26 @@ const (
 	GateIntakeCodeIdempotencyMismatch = "idempotency_key_mismatch"
 	GateIntakeCodePayloadConflict     = "approval_payload_conflict"
 )
+
+// GateIntakeProjectIDFromEnv returns the configured intake project ID
+// (MESH_GATE_INTAKE_PROJECT_ID), failing closed when unset or non-positive.
+func GateIntakeProjectIDFromEnv() (int64, bool) {
+	raw := strings.TrimSpace(os.Getenv("MESH_GATE_INTAKE_PROJECT_ID"))
+	if raw == "" {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, false
+	}
+	return id, true
+}
+
+// GateIntakeArticlePrefixFromEnv returns the required article URL prefix
+// (MESH_GATE_INTAKE_ARTICLE_PREFIX), or empty when unconfigured (fail closed).
+func GateIntakeArticlePrefixFromEnv() string {
+	return strings.TrimSpace(os.Getenv("MESH_GATE_INTAKE_ARTICLE_PREFIX"))
+}
 
 // GateIntakeTargetFields are the destination-choosing fields a caller may not
 // send: the destination belongs to the principal. Any of them is a 403.
@@ -220,8 +237,13 @@ func ParseGateIntakeRequest(body []byte) (*GateIntakeRequest, *GateIntakeParseEr
 			r.ApprovalID = id
 		}
 	}
-	if _, ok := bad["spark_project_id"]; !ok && r.SparkProjectID != GateIntakeSparkProjectID {
-		bad["spark_project_id"] = "must be 12"
+	if _, ok := bad["spark_project_id"]; !ok {
+		expectedProjectID, configured := GateIntakeProjectIDFromEnv()
+		if !configured {
+			bad["spark_project_id"] = "gate-intake project_id is not configured"
+		} else if r.SparkProjectID != expectedProjectID {
+			bad["spark_project_id"] = fmt.Sprintf("must be %d", expectedProjectID)
+		}
 	}
 	if _, ok := bad["payload_sha256"]; !ok && !hex64Re.MatchString(r.PayloadSHA256) {
 		bad["payload_sha256"] = "must be 64 lowercase hex characters"
@@ -312,8 +334,12 @@ func checkMRURL(raw string, iid int64, iidOK bool) string {
 }
 
 func checkArticleURL(raw string) string {
-	if !strings.HasPrefix(raw, GateIntakeArticlePrefix) {
-		return "must start with " + GateIntakeArticlePrefix
+	prefix := GateIntakeArticlePrefixFromEnv()
+	if prefix == "" {
+		return "gate-intake article prefix is not configured"
+	}
+	if !strings.HasPrefix(raw, prefix) {
+		return "must start with " + prefix
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.User != nil {

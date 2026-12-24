@@ -243,6 +243,7 @@ func TestRollback_StoreAndSparkErrors(t *testing.T) {
 			u := gone.URL
 			gone.Close()
 			f.inst.SparkURL = func() string { return u }
+			f.inst.Catalog.baseURL = func() string { return u }
 		}, CodeSparkDown},
 		"signed catalog lists the release with another digest": {func(f *installFixture, _ *failStore) {
 			other := "another-digest"

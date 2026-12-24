@@ -323,6 +323,10 @@ func (f *fakeCatalogInstaller) Updates(context.Context) ([]repoinstall.UpdateInf
 	return []repoinstall.UpdateInfo{{ExtensionID: "cat-ext", CurrentVersion: "1.0.0", LatestVersion: "1.1.0", UpdateAvailable: true, NewCapabilities: []string{}}}, nil
 }
 
+func (f *fakeCatalogInstaller) PreviewUpdateTarget(context.Context, string, string, string) (*catalog.SelectedTarget, error) {
+	return nil, apierror.BadRequest("target selection is not supported by this fixture")
+}
+
 func (f *fakeCatalogInstaller) Update(_ context.Context, _ *uuid.UUID, id, consent string) (*repoinstall.UpdateResult, error) {
 	f.id, f.consent = id, consent
 	return &repoinstall.UpdateResult{ExtensionID: id, Outcome: repoinstall.OutcomeUpdated, NewCapabilities: []string{}}, nil
@@ -330,6 +334,10 @@ func (f *fakeCatalogInstaller) Update(_ context.Context, _ *uuid.UUID, id, conse
 
 func (f *fakeCatalogInstaller) UpdateTarget(context.Context, *uuid.UUID, string, string, string, string) (*repoinstall.UpdateResult, error) {
 	return nil, apierror.BadRequest("target selection is not implemented by this legacy test fixture")
+}
+
+func (f *fakeCatalogInstaller) AdoptRunner(context.Context, *uuid.UUID, catalog.RunnerAdoption) (*catalog.RunnerAdoptionResult, error) {
+	return nil, apierror.BadRequest("adoption is not supported by this fixture")
 }
 
 func (f *fakeCatalogInstaller) UpdateAll(context.Context, *uuid.UUID) ([]repoinstall.UpdateResult, error) {

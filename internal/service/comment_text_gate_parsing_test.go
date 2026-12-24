@@ -18,7 +18,7 @@ import (
 // one door. Each case runs the same comment through "on" first: the on run is the red
 // control that shows the comment really would have moved the gate.
 
-const textGateMarkerBody = "Отчёт готов.\n\n❓ **Blocking @alex**: мёржим сейчас или ждём?"
+const textGateMarkerBody = "Отчёт готов.\n\n❓ **Blocking @owner**: мёржим сейчас или ждём?"
 
 func TestTextGateParsing_Marker_ArmsOnlyWhenOn(t *testing.T) {
 	for _, tc := range []struct {

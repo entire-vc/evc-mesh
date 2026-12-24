@@ -5,35 +5,25 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
 
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
 // ChatAttachmentHardLimit is the Docs upload ceiling (25 MiB). The workspace
 // setting max_attachment_mb can only lower it.
-const ChatAttachmentHardLimit int64 = 25 << 20
+const ChatAttachmentHardLimit int64 = repository.ChatAttachmentHardLimit
 
 // ChatAttachment is one ext_agent_chat_attachments row.
-type ChatAttachment struct {
-	ID          uuid.UUID  `db:"id"`
-	WorkspaceID uuid.UUID  `db:"workspace_id"`
-	ThreadID    uuid.UUID  `db:"thread_id"`
-	MessageID   *uuid.UUID `db:"message_id"`
-	S3Key       string     `db:"s3_key"`
-	FileName    string     `db:"file_name"`
-	Mime        string     `db:"mime"`
-	Size        int64      `db:"size"`
-	Width       *int       `db:"width"`
-	Height      *int       `db:"height"`
-	UploadedAt  *time.Time `db:"uploaded_at"`
-}
+type ChatAttachment = repository.ChatAttachment
 
 type ChatAttachmentRepo struct{ db *sqlx.DB }
+
+var _ repository.ChatAttachmentRepository = (*ChatAttachmentRepo)(nil)
 
 func NewChatAttachmentRepo(db *sqlx.DB) *ChatAttachmentRepo { return &ChatAttachmentRepo{db: db} }
 

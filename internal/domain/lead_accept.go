@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -38,9 +39,7 @@ const (
 	LeadAcceptReaderTokenPrefix    = "mlr_"
 	LeadAcceptPublisherTokenPrefix = "mlp_"
 
-	// LeadAcceptProject is the one GitLab project v1 serves.
-	LeadAcceptProject = "entire-vc/evc-spark"
-
+	// LeadAcceptContextSchema / LeadAcceptAttestationSchema identify v1 payloads.
 	LeadAcceptContextSchema     = "lead-accept-context/v1"
 	LeadAcceptAttestationSchema = "lead-accept-registry-attestation/v1"
 
@@ -87,13 +86,11 @@ const (
 	LeadAcceptCodeNotNewer            = "attestation_not_newer"
 )
 
-// Server-side scope of every reader the operator command issues (docs LA3):
-// the workspace and the ContentHub project the evidence must live in. The
-// caller never chooses them.
-var (
-	LeadAcceptWorkspaceID       = uuid.MustParse("df814cd2-ca4b-47d6-9522-820e4eb47dc3")
-	LeadAcceptEvidenceProjectID = uuid.MustParse("feceae7f-5037-4fdd-bf76-d149ede06281")
-)
+// LeadAcceptProjectFromEnv returns the configured GitLab project path for
+// lead-accept validation (MESH_LEAD_ACCEPT_PROJECT), or empty (fail closed).
+func LeadAcceptProjectFromEnv() string {
+	return strings.TrimSpace(os.Getenv("MESH_LEAD_ACCEPT_PROJECT"))
+}
 
 // LeadAcceptErrorSteps are the failed steps an ok=false observation may name.
 var LeadAcceptErrorSteps = []string{"fetch", "read", "blob", "policy", "visibility"}
@@ -565,12 +562,13 @@ func ParseLeadAcceptAttestation(body []byte) (parsed *LeadAcceptAttestation, ref
 	if len(bad) == 0 && *a.ClaimedInSync != a.InSync() {
 		bad["in_sync"] = "contradicts worktree_clean and the blob sha1 fields"
 	}
+	expectedProject := LeadAcceptProjectFromEnv()
 	if raw, ok := fields["projects"]; !ok {
 		bad["projects"] = "required"
-	} else if pol, msg := parseLeadAcceptProjects(raw); msg != "" {
+	} else if pol, msg := parseLeadAcceptProjects(raw, expectedProject); msg != "" {
 		bad["projects"] = msg
 	} else {
-		a.Projects = map[string]LeadAcceptProjectPolicy{LeadAcceptProject: *pol}
+		a.Projects = map[string]LeadAcceptProjectPolicy{expectedProject: *pol}
 	}
 	if len(bad) > 0 {
 		return nil, bad
@@ -578,17 +576,20 @@ func ParseLeadAcceptAttestation(body []byte) (parsed *LeadAcceptAttestation, ref
 	return a, nil
 }
 
-func parseLeadAcceptProjects(raw json.RawMessage) (policy *LeadAcceptProjectPolicy, reason string) {
+func parseLeadAcceptProjects(raw json.RawMessage, expectedProject string) (policy *LeadAcceptProjectPolicy, reason string) {
+	if expectedProject == "" {
+		return nil, "lead-accept project is not configured"
+	}
 	projects, perr := decodeStrictObject(raw)
 	if perr != nil {
-		return nil, "must be an object with exactly the key " + LeadAcceptProject
+		return nil, "must be an object with exactly the key " + expectedProject
 	}
 	if len(projects) != 1 {
-		return nil, "must hold exactly one project, " + LeadAcceptProject
+		return nil, "must hold exactly one project, " + expectedProject
 	}
-	praw, ok := projects[LeadAcceptProject]
+	praw, ok := projects[expectedProject]
 	if !ok {
-		return nil, "only " + LeadAcceptProject + " is accepted"
+		return nil, "only " + expectedProject + " is accepted"
 	}
 	pf, perr := decodeStrictObject(praw)
 	if perr != nil {

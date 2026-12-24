@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 
 	"github.com/google/uuid"
@@ -95,7 +95,7 @@ func (s *vcsLinkService) isForeignRepoMention(ctx context.Context, taskID uuid.U
 	}
 	uses, hasAny, err := lister.ProjectRepoUsage(ctx, task.ProjectID, repo)
 	if err != nil {
-		log.Printf("[vcs-webhook] project repos lookup project=%s: %v — treating mention as native", task.ProjectID, err)
+		slog.Warn("vcs webhook: project repos lookup failed, treating mention as native", "project_id", task.ProjectID, "error", err)
 		return false
 	}
 	if uses {
@@ -110,7 +110,7 @@ func (s *vcsLinkService) isForeignRepoMention(ctx context.Context, taskID uuid.U
 	if uses || !hasAny {
 		return false
 	}
-	log.Printf("[vcs-webhook] mention of task=%s from foreign repo %q (project has PR links only in other repos): recording as reference only", taskID, repo)
+	slog.Info("vcs webhook: foreign repo mention, recording as reference only", "task_id", taskID, "repo", repo)
 	return true
 }
 
@@ -135,7 +135,7 @@ func (s *vcsLinkService) finishForeignMention(ctx context.Context, taskID uuid.U
 		}
 		body := fmt.Sprintf("🤖 Auto: %s merged (commit %#q) in %s. The card only mentions it, so it was NOT moved; the MR is recorded as a reference.", refLabel, mergeRefLabel, where)
 		if cerr := s.postSystemComment(ctx, taskID, body, source); cerr != nil {
-			log.Printf("[vcs-webhook] post comment failed task=%s: %v", taskID, cerr)
+			slog.Warn("vcs webhook: post comment failed", "task_id", taskID, "error", cerr)
 		}
 	}
 	return PRHandleResult{TaskID: taskID, Reason: "foreign_repo_reference"}

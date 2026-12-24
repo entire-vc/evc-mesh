@@ -1500,3 +1500,66 @@ export interface OAuthGrant {
   agent_short_tag?: string | null;
   workspace: WorkspaceBrief;
 }
+
+// Device Authorization Flow (/connect) and Personal API Tokens (/api/v1/me/tokens)
+
+export type UserTokenScope = "read" | "write" | "human_gate:answer";
+
+export interface DeviceAuthWorkspace {
+  id: string;
+  name: string;
+  slug: string;
+  role: WorkspaceRole | string;
+}
+
+export interface DeviceAuthInfo {
+  user_code: string;
+  client_name: string;
+  device_label?: string | null;
+  scopes: string[];
+  expires_at: string;
+  workspaces: DeviceAuthWorkspace[];
+}
+
+export interface DeviceAuthApproveRequest {
+  user_code: string;
+  workspace_id: string;
+  scopes: string[];
+  label?: string;
+}
+
+export interface DeviceAuthApproveResponse {
+  status: "approved";
+  workspace_id: string;
+  workspace_name: string;
+  token_prefix: string;
+}
+
+export interface DeviceAuthDenyResponse {
+  status: "denied";
+}
+
+export interface UserAPIToken {
+  id: string;
+  user_id: string;
+  workspace_id: string;
+  workspace_name?: string | null;
+  token_prefix: string;
+  label: string;
+  scopes: string[];
+  expires_at: string;
+  last_used_at?: string | null;
+  revoked_at?: string | null;
+  created_at: string;
+}
+
+export interface IssuedUserAPIToken extends UserAPIToken {
+  token: string;
+}
+
+export interface CreateUserAPITokenRequest {
+  label: string;
+  workspace_id: string;
+  scopes: string[];
+  expires_in_days: number;
+}

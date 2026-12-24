@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
+	"github.com/lib/pq"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
 	"github.com/entire-vc/evc-mesh/internal/repository"
@@ -270,10 +271,88 @@ func (r *ArtifactRepo) UpdateMetadata(ctx context.Context, id uuid.UUID, metadat
 	return nil
 }
 
+// IsProtectedByPrivateAdmission reports whether id is referenced by any
+// immutable runner private admission, operation, or receipt record.
+func (r *ArtifactRepo) IsProtectedByPrivateAdmission(ctx context.Context, id uuid.UUID) (bool, error) {
+	var protected bool
+	err := r.db.GetContext(ctx, &protected, `
+		SELECT EXISTS (
+			SELECT 1 FROM runner_private_admissions WHERE archive_artifact_id = $1
+			UNION ALL
+			SELECT 1 FROM runner_private_admission_operations
+			WHERE installer_receipt_artifact_id = $1 OR rollback_receipt_artifact_id = $1
+			UNION ALL
+			SELECT 1 FROM runner_private_admission_receipts WHERE artifact_id = $1
+		)`, id)
+	return protected, err
+}
+
+// DeleteWithStorage atomically locks and deletes the artifact row inside a
+// database transaction before invoking deleteBytes, then commits. Serializing
+// on the artifacts row (FOR UPDATE here vs FOR KEY SHARE in private admission
+// Submit/Reconcile/Rollback before reading bytes) prevents S3 bytes from ever
+// being deleted for a concurrently referenced admission/receipt artifact, and
+// prevents a concurrent admission from referencing an artifact whose bytes are
+// being removed.
+func (r *ArtifactRepo) DeleteWithStorage(ctx context.Context, id uuid.UUID, deleteBytes func(ctx context.Context, storageKey string) error) error {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var storageKey string
+	err = tx.GetContext(ctx, &storageKey, `SELECT storage_key FROM artifacts WHERE id = $1 FOR UPDATE`, id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return apierror.NotFound("Artifact")
+		}
+		return err
+	}
+
+	var protected bool
+	err = tx.GetContext(ctx, &protected, `
+		SELECT EXISTS (
+			SELECT 1 FROM runner_private_admissions WHERE archive_artifact_id = $1
+			UNION ALL
+			SELECT 1 FROM runner_private_admission_operations
+			WHERE installer_receipt_artifact_id = $1 OR rollback_receipt_artifact_id = $1
+			UNION ALL
+			SELECT 1 FROM runner_private_admission_receipts WHERE artifact_id = $1
+		)`, id)
+	if err != nil {
+		return err
+	}
+	if protected {
+		return apierror.Conflict("artifact is referenced by an immutable runner private admission record and cannot be deleted")
+	}
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM artifacts WHERE id = $1`, id)
+	if err != nil {
+		var pgErr *pq.Error
+		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+			return apierror.Conflict("artifact is referenced by an immutable runner private admission record and cannot be deleted")
+		}
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return apierror.NotFound("Artifact")
+	}
+
+	if err := deleteBytes(ctx, storageKey); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (r *ArtifactRepo) Delete(ctx context.Context, id uuid.UUID) error {
 	const q = `DELETE FROM artifacts WHERE id = $1`
 	res, err := r.db.ExecContext(ctx, q, id)
 	if err != nil {
+		var pgErr *pq.Error
+		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+			return apierror.Conflict("artifact is referenced by an immutable runner private admission record and cannot be deleted")
+		}
 		return err
 	}
 	n, _ := res.RowsAffected()

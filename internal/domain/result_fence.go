@@ -27,8 +27,9 @@ const (
 // holds under the same row lock as the write; otherwise nothing is written.
 type ResultFence struct {
 	TaskID uuid.UUID
-	// Holder is the caller; required for the session+generation form.
+	// Holder is the caller; required for the session+generation form and when RequireHolder is set.
 	Holder                uuid.UUID
+	RequireHolder         bool
 	Token                 *uuid.UUID
 	SessionID             *uuid.UUID
 	Generation            int64
@@ -63,7 +64,7 @@ func (f *ResultFence) Check(s ResultFenceState) error {
 		switch {
 		case !live:
 		case f.Token != nil:
-			match = s.Token != nil && *s.Token == *f.Token
+			match = s.Token != nil && *s.Token == *f.Token && (!f.RequireHolder || *s.Holder == f.Holder)
 		default:
 			match = *s.Holder == f.Holder && s.Generation == f.Generation &&
 				uuidPtrEqual(s.SessionID, f.SessionID)

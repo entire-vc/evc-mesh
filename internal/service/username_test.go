@@ -11,7 +11,7 @@ var chkUsername = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,38}[a-z0-9]$`)
 
 func TestUsernameBaseFromEmail(t *testing.T) {
 	cases := map[string]string{
-		"tt@entire.vc":             "tt",
+		"tt@example.invalid":       "tt",
 		"Robert.Johansson@x.io":    "robert-johansson",
 		"a@b.com":                  "a0",
 		"--weird--.name--@host":    "weird-.name", // collapse + trim handled below

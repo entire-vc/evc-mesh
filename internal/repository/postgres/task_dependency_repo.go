@@ -207,42 +207,26 @@ func (r *TaskDependencyRepo) UpdateCondition(ctx context.Context, id uuid.UUID, 
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	// The evidence was verified against a link read earlier. Lock that link row
-	// (a concurrent receipt change waits for this commit, and its drift trigger then
-	// sees the bound edge) and re-check the receipt below, so a link that moved in
-	// between cannot leave stale evidence trusted.
-	if upd.Evidence != nil && ev.LinkID != nil {
-		if _, lerr := tx.ExecContext(ctx, `SELECT 1 FROM vcs_links WHERE id = $1 FOR SHARE`, *ev.LinkID); lerr != nil {
+	// Recheck under the link lock before writing the edge: writing trusted
+	// evidence can resolve its wait in an AFTER UPDATE trigger.
+	if status == domain.EvidenceTrusted && ev.LinkID != nil {
+		var link domain.VCSLink
+		lerr := tx.GetContext(ctx, &link, `SELECT id, link_type, COALESCE(status, '') AS status, metadata
+			FROM vcs_links WHERE id = $1 AND task_id = (SELECT depends_on_task_id FROM task_dependencies WHERE id = $2)
+			FOR SHARE`, *ev.LinkID, id)
+		if lerr != nil && !errors.Is(lerr, sql.ErrNoRows) {
 			return nil, lerr
+		}
+		edge := domain.TaskDependency{Condition: upd.Condition, Criterion: upd.Criterion}
+		claim := domain.EvidenceClaim{URL: ev.URL, Criterion: edge.EffectiveCriterion(), HeadSHA: ev.HeadSHA, Environment: ev.Environment}
+		if lerr != nil || domain.VerifyDependencyEvidence(edge, claim, []domain.VCSLink{link}, true).Status != domain.EvidenceTrusted {
+			status = domain.EvidenceRevoked
+			ev.Reason = "bound pr link moved to another HEAD/deploy or its SHIP/acceptance changed before the evidence was stored"
 		}
 	}
 	err = tx.GetContext(ctx, &dep, q, id, upd.Condition, upd.Criterion,
 		nz(ev.URL), ev.MetAt, status, nz(ev.Reason), nz(ev.HeadSHA), nz(ev.Environment), ev.LinkID,
 		upd.Evidence != nil, ev.ActorID, upd.ExpectedGeneration)
-	if err == nil && upd.Evidence != nil && ev.LinkID != nil && status == domain.EvidenceTrusted {
-		var revoked int64
-		res, rerr := tx.ExecContext(ctx, `UPDATE task_dependencies d
-			SET evidence_status = 'revoked',
-			    evidence_reason = 'bound pr link moved to another HEAD/deploy or its SHIP/acceptance changed before the evidence was stored'
-			FROM vcs_links l
-			WHERE d.id = $1 AND l.id = d.evidence_link_id AND d.evidence_status = 'trusted'
-			  AND d.evidence_head_sha IS NOT NULL
-			  AND (COALESCE(l.metadata->>'head_sha', '') <> d.evidence_head_sha
-			    OR (d.condition = 'shipped' AND COALESCE(l.metadata->>'ship_sha', '') <> d.evidence_head_sha)
-			    OR (d.condition = 'deployed' AND (COALESCE(l.metadata->'deployed'->>'sha', '') <> d.evidence_head_sha
-			         OR COALESCE(l.metadata->'deployed'->>'environment', '') <> COALESCE(d.evidence_environment, '')))
-			    OR (d.condition = 'accepted' AND (COALESCE(l.metadata->'acceptance'->>'sha', '') <> d.evidence_head_sha
-			         OR COALESCE(l.metadata->'acceptance'->>'result', '') <> 'passed')))`, id)
-		if rerr != nil {
-			return nil, rerr
-		}
-		revoked, _ = res.RowsAffected()
-		if revoked > 0 {
-			if gerr := tx.GetContext(ctx, &dep, `SELECT `+taskDependencySelectCols+` FROM `+taskDependencyFrom+` WHERE d.id = $1`, id); gerr != nil {
-				return nil, gerr
-			}
-		}
-	}
 	if err == nil {
 		if cerr := tx.Commit(); cerr != nil {
 			return nil, cerr

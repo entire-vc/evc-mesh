@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import type { WireMemoryAnalytics } from "../src/core/dashboard/widgets/analytics/memory-wire";
 import { emptyJournalPayload, emptyQuery, mainPayload, page1, record, row } from "./fixtures";
 
-// Acceptance, on the network boundary: the harness draws the real widget on the vite dev
+// Card a06aeea9 acceptance, on the network boundary: the harness draws the real widget on the vite dev
 // server and the API answers here. The four AC checks — the agent filter leaves one row and changes the
 // tiles, a period change changes the numbers, an empty journal shows «нет данных» with its reason (never
 // 0), the legend holds the line item — plus the 393 layout («Фильтры · N», tiles two-up, the table as
@@ -181,12 +181,12 @@ for (const group of ["kind", "scope"]) {
   });
 }
 
-// the U9 acceptance findings on prod (dashboard f4c1083e) — the detail line contradicted itself, the
+// #a9cdedd8: the U9 acceptance findings on prod (dashboard f4c1083e) — the detail line contradicted itself, the
 // 393 tiles and agent cards cut or broke their text, Escape left a filter list open, the default preset hid the table.
 
 const catalog = JSON.parse(readFileSync("src/core/dashboard/core-widgets.json", "utf8")) as { types: { id: string; size: { default: { h: number } } }[] };
 const presetRows = catalog.types.find((w) => w.id === "memory-usage")!.size.default.h;
-const agents = (n: number) => Array.from({ length: n }, (_, i) => row(i === 0 ? "a1" : i === 1 ? "a2" : `a${i + 1}`, ["Liam", "Maya", "Riker", "Verne", "Linus", "Khan"][i]!));
+const agents = (n: number) => Array.from({ length: n }, (_, i) => row(i === 0 ? "a1" : i === 1 ? "a2" : `a${i + 1}`, ["Liam", "Maya", "Nolan", "Verne", "Linus", "Khan"][i]!));
 
 /** Rows of the agent table fully inside the scrolling frame without scrolling it. */
 async function rowsInFrame(page: Page): Promise<{ header: boolean; rows: number }> {

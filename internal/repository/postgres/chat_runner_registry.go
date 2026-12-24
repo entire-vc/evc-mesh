@@ -8,24 +8,18 @@ import (
 	"encoding/hex"
 	"errors"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
 // ChatRunnerTokenPrefix marks a runner bearer (crt_ = chat runner token).
-const ChatRunnerTokenPrefix = "crt_"
+const ChatRunnerTokenPrefix = repository.ChatRunnerTokenPrefix
 
 // ChatRunner is a registered runner of an agent. The bearer is never stored.
-type ChatRunner struct {
-	ID         uuid.UUID  `db:"id" json:"runner_id"`
-	AgentID    uuid.UUID  `db:"agent_id" json:"agent_id"`
-	Name       string     `db:"name" json:"name"`
-	CreatedAt  time.Time  `db:"created_at" json:"created_at"`
-	LastSeenAt *time.Time `db:"last_seen_at" json:"last_seen_at"`
-}
+type ChatRunner = repository.ChatRunner
 
 func hashRunnerToken(raw string) string {
 	sum := sha256.Sum256([]byte(raw))
@@ -36,7 +30,7 @@ func hashRunnerToken(raw string) string {
 // which exists only in this answer. Holding the agent key lets a caller add a
 // runner of its own, but never read the bearer of an existing one, so orders
 // addressed to another runner stay out of reach.
-func (r *ChatRunnerRepo) RegisterRunner(ctx context.Context, caller uuid.UUID, name string) (*ChatRunner, string, error) {
+func (r *ChatRunnerRepo) RegisterRunner(ctx context.Context, caller uuid.UUID, name string) (runner *ChatRunner, token string, retErr error) {
 	if caller == uuid.Nil {
 		return nil, "", errChatRunnerForbidden()
 	}

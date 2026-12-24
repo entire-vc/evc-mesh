@@ -36,7 +36,7 @@ func registerPublicRoutes(deps *apiDeps) {
 	// the cross-tenant check are the handler's own responsibility. The authorizer
 	// is what lets it apply the same membership rule as the REST API instead of a
 	// second, divergent copy.
-	e.GET("/ws", wsHub.Handler(hub, authService, agentService, wsHub.NewDBAuthorizer(db)))
+	e.GET("/ws", wsHub.HandlerWithOrigins(hub, authService, agentService, wsHub.NewDBAuthorizer(db), cfg.CORS.AllowOrigins))
 
 	// 9. Register all routes.
 	v1 := e.Group("/api/v1")

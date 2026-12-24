@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
@@ -17,10 +18,14 @@ import (
 // workspace's runtime catalog — the identity a controller reports with
 // (Report, Desired). No runtime connection or catalog means no controller.
 func (r *RuntimeRepo) IsController(ctx context.Context, ws uuid.UUID, actor RuntimeActor) (bool, error) {
+	return isRuntimeController(ctx, r.db, ws, actor, false)
+}
+
+func isRuntimeController(ctx context.Context, q sqlx.QueryerContext, ws uuid.UUID, actor RuntimeActor, lock bool) (bool, error) {
 	if actor.Connector || actor.AgentID == uuid.Nil || actor.AuthWorkspaceID != ws {
 		return false, nil
 	}
-	connection, err := runtimeConnection(ctx, r.db, ws, false)
+	connection, err := runtimeConnection(ctx, q, ws, lock)
 	if err != nil || connection == nil {
 		return false, err
 	}
@@ -33,7 +38,7 @@ func (r *RuntimeRepo) IsController(ctx context.Context, ws uuid.UUID, actor Runt
 		if c.ReporterGrantID == uuid.Nil {
 			continue
 		}
-		_, err = runtimeGrant(ctx, r.db, domain.RuntimeIdentity{AgentID: actor.AgentID, WorkspaceID: ws, GrantID: c.ReporterGrantID})
+		_, err = runtimeGrant(ctx, q, domain.RuntimeIdentity{AgentID: actor.AgentID, WorkspaceID: ws, GrantID: c.ReporterGrantID})
 		var ae *apierror.Error
 		switch {
 		case err == nil:

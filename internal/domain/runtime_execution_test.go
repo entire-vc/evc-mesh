@@ -61,7 +61,7 @@ func TestExecutionReportValidateRejects(t *testing.T) {
 		"nil project":          func(r *ExecutionReport) { r.Attempts[0].ProjectID = uuid.Nil },
 		"duplicate attempt":    func(r *ExecutionReport) { r.Attempts = append(r.Attempts, r.Attempts[0]) },
 		"observed without src": func(r *ExecutionReport) { r.Attempts[0].Observed.Source = "" },
-		"path in model":        func(r *ExecutionReport) { r.Attempts[0].Observed.Model = str("/Users/x/secret") },
+		"path in model":        func(r *ExecutionReport) { r.Attempts[0].Observed.Model = str("/home/x/secret") },
 		"space in effort":      func(r *ExecutionReport) { r.Attempts[0].Observed.Effort = str("very high") },
 		"provenance no time": func(r *ExecutionReport) {
 			r.Attempts[0].Provenance = &ExecutionProvenance{Model: &ExecutionFieldSource{Source: "adapter_handshake"}}

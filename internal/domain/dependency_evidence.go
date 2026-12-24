@@ -104,9 +104,7 @@ func VerifyDependencyEvidence(dep TaskDependency, c EvidenceClaim, links []VCSLi
 		}
 		seen = true
 		id := l.ID
-		// A receipt only counts on the link's current HEAD: a link that moved on
-		// keeps its old deploy/acceptance metadata, which must not release.
-		if l.HeadSHA() != c.HeadSHA {
+		if !l.matchesDependencyEvidenceSHA(dep.Condition, c.HeadSHA) {
 			continue
 		}
 		switch dep.Condition {
@@ -151,12 +149,19 @@ func VerifyDependencyEvidence(dep TaskDependency, c EvidenceClaim, links []VCSLi
 		if l.LinkType != VCSLinkTypePR || l.Status == VCSLinkStatusClosed {
 			continue
 		}
-		if (l.HeadSHA() != "" && l.HeadSHA() != c.HeadSHA) ||
+		if (l.HeadSHA() != "" && !l.matchesDependencyEvidenceSHA(dep.Condition, c.HeadSHA)) ||
 			(dep.Condition == DependencyConditionDeployed && l.Deployed() != nil) {
 			return set(EvidenceInvalid, "recorded receipt is for another HEAD or environment")
 		}
 	}
 	return set(EvidencePending, "the blocker does not yet record this receipt")
+}
+
+// A merged MR can deploy its merge commit. Other receipts still refer to the
+// current HEAD, as do deploys recorded directly for the current HEAD.
+func (l VCSLink) matchesDependencyEvidenceSHA(condition DependencyCondition, sha string) bool {
+	return l.HeadSHA() == sha || (condition == DependencyConditionDeployed &&
+		l.Status == VCSLinkStatusMerged && l.metaString(VCSLinkMetaMergedSHA) == sha)
 }
 
 // ErrStaleDependencyGeneration: the edge's condition/criterion changed after the

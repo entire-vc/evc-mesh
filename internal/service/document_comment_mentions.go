@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"regexp"
 	"strings"
 
@@ -139,8 +139,7 @@ func (s *documentCommentService) resolveMentions(
 	}
 
 	if !s.mentionsEnabled() {
-		log.Printf("[doc-mention] mention resolution is not configured: %d @-slug(s) in a comment "+
-			"on workspace %s were stored as plain text and delivered to nobody", len(fresh), workspaceID)
+		slog.Info("doc mention: mention resolution is not configured, stored as plain text", "slugs", len(fresh), "workspace_id", workspaceID)
 		return nil, nil
 	}
 
@@ -166,8 +165,7 @@ func (s *documentCommentService) resolveMentions(
 		// Logged as well as returned: the 400 reaches whoever is at the keyboard,
 		// and this reaches whoever is reading the logs six weeks later asking why
 		// an agent never answered.
-		log.Printf("[doc-mention] refused a comment in workspace %s: unresolvable @-slug(s) %s",
-			workspaceID, strings.Join(unresolved, ", "))
+		slog.Warn("doc mention: refused comment with unresolvable slugs", "workspace_id", workspaceID, "unresolved", strings.Join(unresolved, ", "))
 		return nil, errUnresolvedMentions(unresolved)
 	}
 
@@ -254,8 +252,7 @@ func (s *documentCommentService) deliverMentions(
 
 	if s.mentionRepo != nil && len(rows) > 0 {
 		if err := s.mentionRepo.InsertBatch(ctx, rows); err != nil {
-			log.Printf("[doc-mention] failed to record %d mention(s) on document comment %s: %v",
-				len(rows), comment.ID, err)
+			slog.Warn("doc mention: failed to record mentions on document comment", "count", len(rows), "comment_id", comment.ID, "error", err)
 		}
 	}
 }
@@ -329,7 +326,7 @@ func (s *documentCommentService) notifyMentionedUser(
 			"document_id":  doc.ID,
 			"comment_id":   comment.ID,
 		}); err != nil {
-			log.Printf("[doc-mention] failed to publish badge for user %s: %v", mentionedUserID, err)
+			slog.Warn("doc mention: failed to publish badge", "user_id", mentionedUserID, "error", err)
 		}
 	}
 

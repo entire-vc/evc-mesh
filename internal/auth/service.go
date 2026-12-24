@@ -6,7 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/mail"
 	"regexp"
 	"strings"
@@ -153,7 +153,7 @@ func WithAllowRegistration(allow bool) Option {
 }
 
 // WithAgentRepo enables the username↔agent-slug collision guard on
-// UpdateProfile/CheckUsername. Without it (nil, the default —
+// UpdateProfile/CheckUsername (task fee35355). Without it (nil, the default —
 // most tests never call this), the guard is a no-op: usernameCollidesWithAgentSlug
 // short-circuits on a nil agentRepo before touching anything.
 func WithAgentRepo(agentRepo repository.AgentRepository) Option {
@@ -501,7 +501,7 @@ func (s *Service) RefreshTokens(ctx context.Context, refreshToken string) (*Toke
 			return s.handleTokenReuse(wctx, current, "lost_conditional_revoke")
 		}
 		_ = s.refreshTokenRepo.RevokeByUserID(wctx, stored.UserID)
-		log.Printf("[refresh-reuse] user=%s reason=lost_conditional_revoke grace=false", stored.UserID)
+		slog.Warn("refresh token reuse detected", "user_id", stored.UserID, "reason", "lost_conditional_revoke", "grace", false)
 		metrics.RecordRefreshTokenReuse("lost_conditional_revoke", false)
 		return nil, ErrTokenReused
 	}
@@ -542,7 +542,7 @@ func (s *Service) handleTokenReuse(ctx context.Context, stored *repository.Refre
 	age := timeNow().Sub(*stored.RevokedAt)
 	graceEligible := stored.ReplacedByHash != nil && age >= 0 && age <= s.refreshReuseGraceWindow
 
-	log.Printf("[refresh-reuse] user=%s reason=%s age_s=%.3f grace=%t", stored.UserID, reason, age.Seconds(), graceEligible)
+	slog.Warn("refresh token reuse detected", "user_id", stored.UserID, "reason", reason, "age_s", age.Seconds(), "grace", graceEligible)
 	metrics.RecordRefreshTokenReuse(reason, graceEligible)
 
 	if !graceEligible {
@@ -707,9 +707,9 @@ func (s *Service) RefreshTokenTTL() time.Duration {
 // naming the agent and workspace — or nil if it's free.
 //
 // agents.slug is unique per-workspace (uq_agents_workspace_slug); users.username
-// is unique globally (ix_users_username). Nothing before an internal ticket kept the
+// is unique globally (ix_users_username). Nothing before task fee35355 kept the
 // two namespaces disjoint, so a workspace could end up with an agent and a human
-// both answering to the same @-mention — an internal ticket stopped that from being
+// both answering to the same @-mention — task f4f47938 stopped that from being
 // a SILENT loss (both branches now resolve and both get their own delivery row),
 // but did nothing to stop the collision from being created in the first place.
 //

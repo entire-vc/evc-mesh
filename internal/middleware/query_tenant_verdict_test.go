@@ -191,6 +191,9 @@ var declaredQueryTenantParams = map[string]string{
 	"runtime_handler.go:Capacity.agent_id":          "narrows: AND ($2::uuid IS NULL OR a.id=$2) — pinned by a.workspace_id=$1 OR EXISTS",
 	"analytics_handler.go:GetMetrics.project_id":    "narrows: AND t.project_id = $2 — pinned by WHERE p.workspace_id = $1",
 	"analytics_handler.go:ExportMetrics.project_id": "narrows: AND t.project_id = $2 — pinned by WHERE p.workspace_id = $1",
+	// TaskAdmission checks agent task access. The repo pins a stored scope to
+	// the receiving workspace and resolves an unstored task there before returning revision 0.
+	"runtime_handler.go:TaskAdmission.task_id": "checked: RuntimeHandler.TaskAdmission",
 	// The widget handler also refuses a project_id outside the viewer's GitLab-bound projects.
 	"gitlab_widget_handler.go:FailedPipelines.project_id": "narrows: AND p.id = ANY($2::uuid[]) — pinned by WHERE p.workspace_id = $1",
 	// GET /workspaces/:ws_id/analytics/memory[/...] — checkProject refuses a project outside

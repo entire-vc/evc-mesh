@@ -1,12 +1,15 @@
 import { test, expect, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 
-// The project tab strip shows as many tabs as fit and moves the rest into the "…"
-// menu, Calendar first. At 1440 every built-in tab is in the strip; at 393 Calendar
-// is in the menu and opens from there. Screenshots of the strip from this branch
-// and from the merge-request base go to e2e-tabs/shots/ for the review.
+// The project tab strip shows as many primary tabs as fit and moves the rest
+// into the "…" menu, Calendar first, followed by fixed menu items (Updates,
+// Statistics). At 1440 Board..Docs are in the strip while Updates and Statistics
+// stay in the menu; at 393 Calendar is first in the menu and opens from there.
+// Screenshots of the strip from this branch and from the merge-request base go
+// to e2e-tabs/shots/ for the review.
 
-const TABS = ["Board", "List", "Dependencies", "Calendar", "Docs", "Updates", "Statistics"];
+const STRIP_TABS = ["Board", "List", "Dependencies", "Calendar", "Docs"];
+const MENU_TABS = ["Updates", "Statistics"];
 // TABS_IMPL=before runs the two behaviour tests against the base strip: the red run.
 const IMPL = process.env.TABS_IMPL ?? "after";
 const SHOTS = "e2e-tabs/shots";
@@ -18,14 +21,25 @@ const open = async (page: Page, width: number, theme = "light", impl = IMPL, ext
 };
 const moreViews = (page: Page) => page.getByRole("button", { name: /more views/i });
 
-test("1440: every built-in tab is in the strip and none is in the menu", async ({ page }) => {
+test("1440: primary tabs are in the strip while Updates and Statistics stay in the menu", async ({ page }) => {
   await open(page, 1440);
-  for (const name of TABS) await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
+  for (const name of STRIP_TABS) await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
+  for (const name of MENU_TABS) await expect(page.getByRole("button", { name, exact: true })).toHaveCount(0);
   await moreViews(page).click();
   await expect(page.getByRole("menuitem", { name: "Calendar" })).toHaveCount(0);
-  // Dependencies and Updates are tabs now: the base strip also listed them under Formats.
+  // Dependencies stays in the strip; Updates and Statistics always appear in the menu in order.
   await expect(page.getByRole("menuitem", { name: "Dependencies" })).toHaveCount(0);
-  await expect(page.getByRole("menuitem", { name: "Updates" })).toHaveCount(0);
+  const items = await page.getByRole("menuitem").evaluateAll((els) => els.map((el) => el.textContent?.trim()));
+  expect(items).toEqual(MENU_TABS);
+});
+
+test("393: fixed menu items stay after responsive overflow tabs", async ({ page }) => {
+  await open(page, 393, "light", IMPL, "&extra=1");
+  await expect(page.getByRole("button", { name: "Board", exact: true })).toBeVisible();
+  await moreViews(page).click();
+  const ids = await page.locator('[role="menuitem"][data-tab-id]').evaluateAll((els) => els.map((el) => el.getAttribute("data-tab-id")));
+  expect(ids).toContain("extra");
+  expect(ids.slice(-2)).toEqual(["updates", "stats"]);
 });
 
 test("1440: a tab supplied as data appears in the strip", async ({ page }) => {

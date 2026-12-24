@@ -710,7 +710,7 @@ export function ListViewPage() {
   const openTaskById = useCallback(
     (taskId: string) => {
     // Full-screen task page on every viewport. Was gated to isMobile in #70,
-    // leaving desktop on the slide-over (Alex 2026-07-07 — fullscreen only).
+    // leaving desktop on the slide-over (2026-07-07 — fullscreen only).
       if (wsSlug && currentProject) {
         navigate(`/w/${wsSlug}/p/${currentProject.slug}/t/${taskId}`);
       } else {

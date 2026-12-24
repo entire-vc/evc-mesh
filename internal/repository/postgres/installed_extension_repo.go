@@ -25,7 +25,8 @@ func NewInstalledExtensionRepo(db *sqlx.DB) *InstalledExtensionRepo {
 }
 
 const installedExtensionCols = `extension_id, version, manifest, source, repo_url, repo_ref, commit_sha,
-	artifact_sha256, trust_level, catalog_scope, installed_by, previous_version, blocked, blocked_reason, created_at, updated_at`
+	artifact_sha256, trust_level, catalog_scope, installed_by, previous_version, blocked, blocked_reason,
+	metadata_revision, private_pending, private_provenance, private_operation_id, created_at, updated_at`
 
 // catalogScope is the stored scope of a catalog row: "scoped" or "default".
 func catalogScope(s string) string {
@@ -49,7 +50,10 @@ func upsertBuiltin(ctx context.Context, ex sqlx.ExecerContext, ext *domain.Insta
 			version = EXCLUDED.version,
 			manifest = EXCLUDED.manifest,
 			updated_at = now()
-		WHERE installed_extensions.source = 'builtin'`
+		WHERE installed_extensions.source = 'builtin'
+		  AND NOT installed_extensions.private_pending
+		  AND installed_extensions.private_provenance IS NULL
+		  AND installed_extensions.private_operation_id IS NULL`
 	_, err := ex.ExecContext(ctx, q, ext.ExtensionID, ext.Version, []byte(ext.Manifest), string(ext.TrustLevel))
 	return err
 }
@@ -103,41 +107,64 @@ func (r *InstalledExtensionRepo) InsertCatalog(ctx context.Context, ext *domain.
 }
 
 // UpdateCatalog moves a source=catalog row to a new release while it is still
-// what g names. In the same
-// transaction the release it leaves is sealed into previous_snapshot, so a
-// rollback can restore all of it. apierror.NotFound when no such row.
+// what g names. The same transaction seals the previous release for rollback.
 func (r *InstalledExtensionRepo) UpdateCatalog(ctx context.Context, ext *domain.InstalledExtension, g domain.CatalogUpdateGuard) error {
+	_, err := r.updateCatalog(ctx, ext, g, nil)
+	return err
+}
+
+type runnerAdoptionWrite struct {
+	revision int64
+	journal  *domain.InstanceExtensionJournalEntry
+}
+
+// AdoptRunnerCatalog uses the catalog write with the additional live-floor
+// guard and commits the adoption journal along with the release and snapshot.
+func (r *InstalledExtensionRepo) AdoptRunnerCatalog(ctx context.Context, ext *domain.InstalledExtension, g domain.CatalogUpdateGuard, revision int64, journal *domain.InstanceExtensionJournalEntry) (*domain.CatalogSnapshot, error) {
+	if ext.ExtensionID != domain.RunnerExtensionID || g.Auto {
+		return nil, apierror.Conflict("only an explicit Agent Runner adoption can use the live floor")
+	}
+	return r.updateCatalog(ctx, ext, g, &runnerAdoptionWrite{revision: revision, journal: journal})
+}
+
+func (r *InstalledExtensionRepo) updateCatalog(ctx context.Context, ext *domain.InstalledExtension, g domain.CatalogUpdateGuard, adopt *runnerAdoptionWrite) (*domain.CatalogSnapshot, error) {
 	// The unattended pass never moves the Runner: its installed version is the
 	// controller version the runtime is pinned to. Refused before any read.
 	if g.Auto && ext.ExtensionID == domain.RunnerExtensionID {
-		return apierror.Conflict("the runner is updated only explicitly, not by the automatic pass")
+		return nil, apierror.Conflict("the runner is updated only explicitly, not by the automatic pass")
 	}
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	var cur domain.InstalledExtension
 	err = tx.GetContext(ctx, &cur, `SELECT `+installedExtensionCols+` FROM installed_extensions WHERE extension_id = $1 AND source = 'catalog' FOR UPDATE`, ext.ExtensionID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return apierror.NotFound("catalog extension")
+		return nil, apierror.NotFound("catalog extension")
 	}
 	if err != nil {
-		return err
+		return nil, err
+	}
+	if cur.HasPrivateAdmissionPin() {
+		return nil, apierror.Conflict("the extension is pinned by a private admission; public catalog updates are refused")
 	}
 	// The updater read the row some time ago (and fetched an artifact since):
 	// a rollback or another update in between makes this one stale.
 	if cur.Version != g.FromVersion || cur.CommitSHA != g.FromCommitSHA {
-		return apierror.Conflict("the extension changed while the update was prepared")
+		return nil, apierror.Conflict("the extension changed while the update was prepared")
+	}
+	if adopt != nil && (cur.MetadataRevision != adopt.revision || cur.Blocked || catalogScope(cur.CatalogScope) != "default") {
+		return nil, apierror.Conflict("the installed Runner changed while adoption was prepared")
 	}
 	if g.Auto {
 		var skipped string
 		err = tx.GetContext(ctx, &skipped, `SELECT skipped_commit_sha FROM installed_extensions WHERE extension_id = $1`, ext.ExtensionID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if skipped != "" && skipped == ext.CommitSHA {
-			return apierror.Conflict("that release was rolled back; it is not applied automatically")
+			return nil, apierror.Conflict("that release was rolled back; it is not applied automatically")
 		}
 	}
 	snap := domain.CatalogSnapshot{
@@ -148,20 +175,45 @@ func (r *InstalledExtensionRepo) UpdateCatalog(ctx context.Context, ext *domain.
 	snap.Seal()
 	raw, err := json.Marshal(snap)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// skipped_commit_sha is cleared: an explicit update is the admin's choice
 	// to take that release again.
-	if _, err := tx.ExecContext(ctx, `
+	const update = `
 		UPDATE installed_extensions SET
 			previous_version = version, previous_snapshot = $7, skipped_commit_sha = '',
 			version = $2, manifest = $3, commit_sha = $4,
-			artifact_sha256 = $5, trust_level = $6, catalog_scope = $8, updated_at = now()
-		WHERE extension_id = $1 AND source = 'catalog'`,
-		ext.ExtensionID, ext.Version, []byte(ext.Manifest), ext.CommitSHA, ext.ArtifactSHA256, string(ext.TrustLevel), raw, catalogScope(ext.CatalogScope)); err != nil {
-		return err
+			artifact_sha256 = $5, trust_level = $6, catalog_scope = $8,
+			metadata_revision = metadata_revision + 1, updated_at = now()
+		WHERE extension_id = $1 AND source = 'catalog' AND NOT private_pending AND private_provenance IS NULL AND private_operation_id IS NULL`
+	q := update
+	if adopt != nil {
+		if floorErr := verifyRunnerAdoptionFloor(ctx, tx); floorErr != nil {
+			return nil, floorErr
+		}
+		q += ` AND (` + runnerAdoptionFloorSQL + `)`
 	}
-	return tx.Commit()
+	result, err := tx.ExecContext(ctx, q, ext.ExtensionID, ext.Version, []byte(ext.Manifest), ext.CommitSHA,
+		ext.ArtifactSHA256, string(ext.TrustLevel), raw, catalogScope(ext.CatalogScope))
+	if err != nil {
+		return nil, err
+	}
+	if adopt != nil {
+		n, err := result.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		if n != 1 {
+			return nil, apierror.Conflict(runnerAdoptionFloorConflict)
+		}
+		if err := appendJournal(ctx, tx, adopt.journal); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &snap, nil
 }
 
 // GetCatalogSnapshot returns the sealed snapshot of a source=catalog row, nil
@@ -212,8 +264,9 @@ func (r *InstalledExtensionRepo) RollbackCatalog(ctx context.Context, extensionI
 			skipped_commit_sha = commit_sha,
 			version = $5, manifest = $6, commit_sha = $7, artifact_sha256 = $8, trust_level = $9, catalog_scope = $10,
 			previous_version = '', previous_snapshot = NULL,
-			updated_at = now()
+			metadata_revision = metadata_revision + 1, updated_at = now()
 		WHERE extension_id = $1 AND source = 'catalog' AND NOT blocked
+		  AND NOT private_pending AND private_provenance IS NULL AND private_operation_id IS NULL
 		  AND version = $2 AND commit_sha = $3 AND previous_snapshot->>'digest' = $4`,
 		extensionID, g.Version, g.CommitSHA, g.SnapshotDigest,
 		snap.Version, []byte(snap.Manifest), snap.CommitSHA, snap.ArtifactSHA256, snap.TrustLevel, catalogScope(snap.CatalogScope))

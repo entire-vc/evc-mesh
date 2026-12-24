@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,16 +14,16 @@ import (
 
 // DefaultHumanGateSoftTimeout is how long a soft-classified gate stays armed before the
 // sweeper releases it. Placeholder value — WHICH real questions are soft, and for how
-// long, is Pavel's policy call (contract §5, out of scope for this mechanism); this
+// long, is the workspace owner's policy call (contract §5, out of scope for this mechanism); this
 // constant only exists so the mechanism has something concrete to sweep against until
 // that policy card configures it per-class or per-label.
 const DefaultHumanGateSoftTimeout = 24 * time.Hour
 
 // releaseSoftTimeoutSystemMark is a substring unique to this release path's system
 // comment. Deliberately distinct from every other human_gate release comment's wording
-// (releaseHumanGate's "Pavel прокомментировал…", releaseHumanGateOnWithdrawal's "автор
+// (releaseHumanGate's "workspace owner commented…", releaseHumanGateOnWithdrawal's "автор
 // запроса отозвал его сам…", RecordHumanGateDecision's decision-quote comment) and
-// deliberately NOT containing any of pavel-digest.py's _RESOLVED phrases or its
+// deliberately NOT containing any of the digest script's _RESOLVED phrases or its
 // WITHDRAWAL_SYSTEM_MARK — this release answers nothing and withdraws nothing, so a
 // digest reader must keep treating the underlying ask as open. See contract §5, AC1.
 const releaseSoftTimeoutSystemMark = "released after the soft timeout"
@@ -34,8 +34,8 @@ const legacyReleaseSoftTimeoutMark = "снят по истечении мягк�
 
 // HumanGateSoftTimeoutService finds soft-classified human_gate arms past their timeout
 // window and releases them. This is a release IN NAME ONLY as far as the question is
-// concerned — nobody answered, so the released card must remain visible to Pavel (the
-// digest picks it back up off the still-present `❓ Blocking @pavel` marker comment and
+// concerned — nobody answered, so the released card must remain visible to the workspace owner (the
+// digest picks it back up off the still-present `❓ Blocking @owner` marker comment and
 // the absence of any later user reply — see human_gate.py's is_human_gated, unchanged by
 // this package).
 type HumanGateSoftTimeoutService interface {
@@ -81,7 +81,7 @@ func (s *humanGateSoftTimeoutService) SweepExpiredSoftGates(ctx context.Context)
 		// No hand-back to the gate author here (unlike taskService.afterGateClear): nobody
 		// answered, so a person-held card must stay with that person, in the digest.
 		if err := s.taskRepo.SetHumanGate(ctx, c.TaskID, false); err != nil {
-			log.Printf("[human-gate-soft-timeout] WARNING: SetHumanGate(false) on task %s failed: %v", c.TaskID, err)
+			slog.Warn("human gate soft timeout: SetHumanGate(false) failed", "task_id", c.TaskID, "error", err)
 			continue
 		}
 		s.postReleaseComment(ctx, c)
@@ -104,13 +104,13 @@ func (s *humanGateSoftTimeoutService) postReleaseComment(ctx context.Context, c 
 		SystemParams: SysParamsJSON(map[string]any{"action": releaseSoftTimeoutSystemMark, "armed_at": c.ArmedAt.Format(time.RFC3339)}),
 		Body: fmt.Sprintf(
 			"⏳ Auto: human_gate %s (armed %s, class: soft) — the feed is unfrozen, "+
-				"but the question is NOT answered: it stays open and waits for Pavel in the digest.",
+				"but the question is NOT answered: it stays open and waits for the workspace owner in the digest.",
 			releaseSoftTimeoutSystemMark, c.ArmedAt.Format(time.RFC3339),
 		),
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
 	if err := s.commentRepo.Create(ctx, comment); err != nil {
-		log.Printf("[human-gate-soft-timeout] WARNING: failed to post release comment on task %s: %v", c.TaskID, err)
+		slog.Warn("human gate soft timeout: failed to post release comment", "task_id", c.TaskID, "error", err)
 	}
 }

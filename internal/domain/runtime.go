@@ -92,10 +92,39 @@ type RuntimePolicy struct {
 }
 
 type RuntimeBinding struct {
-	Binding           RuntimeIdentity `json:"binding"`
-	PermittedProfiles []string        `json:"permitted_profiles"`
-	Policy            RuntimePolicy   `json:"policy"`
-	Enabled           bool            `json:"enabled"`
+	Binding           RuntimeIdentity                    `json:"binding"`
+	PermittedProfiles []string                           `json:"permitted_profiles"`
+	Policy            RuntimePolicy                      `json:"policy"`
+	Enabled           bool                               `json:"enabled"`
+	ReservationLimits map[string]RuntimeReservationLimit `json:"reservation_limits,omitempty"`
+	W3Inference       *RuntimeW3InferenceBinding         `json:"w3_inference,omitempty"`
+}
+
+// RuntimeW3InferenceBinding delegates inference for one eval task without
+// delegating its checkout or writer reservation.
+type RuntimeW3InferenceBinding struct {
+	TaskID        uuid.UUID `json:"task_id"`
+	WriterAgentID uuid.UUID `json:"writer_agent_id"`
+}
+
+// RuntimeReservationLimit caps concurrent reservations for one binding/profile.
+// The profile's physical pools still supply quota evidence and bound capacity.
+type RuntimeReservationLimit struct {
+	MaxConcurrency int `json:"max_concurrency"`
+}
+
+// KeepReservationLimits projects only the limits visible in a narrowed binding.
+func (b *RuntimeBinding) KeepReservationLimits(profiles []string) {
+	limits := b.ReservationLimits
+	b.ReservationLimits = nil
+	for _, profile := range profiles {
+		if limit, ok := limits[profile]; ok {
+			if b.ReservationLimits == nil {
+				b.ReservationLimits = make(map[string]RuntimeReservationLimit)
+			}
+			b.ReservationLimits[profile] = limit
+		}
+	}
 }
 
 type RuntimeCatalog struct {
@@ -523,6 +552,24 @@ func (c *RuntimeCatalog) ValidateReferences() error {
 				errs.add(RuntimeFieldMissing, "bindings", name, "permitted_profiles")
 			}
 		}
+		if scope := b.W3Inference; scope != nil {
+			if scope.TaskID == uuid.Nil || scope.WriterAgentID == uuid.Nil || scope.WriterAgentID == b.Binding.AgentID {
+				errs.add(RuntimeFieldInvalid, "bindings", name, "w3_inference")
+			}
+			for _, ref := range b.PermittedProfiles {
+				if c.Profiles[ref].ExecutionMode != "subscription" {
+					errs.add(RuntimeFieldInvalid, "bindings", name, "permitted_profiles")
+				}
+			}
+			if len(b.Policy.APIReserveProviders) != 0 {
+				errs.add(RuntimeFieldInvalid, "bindings", name, "policy", "api_reserve_providers")
+			}
+		}
+		for _, ref := range sortedKeys(b.ReservationLimits) {
+			if !slices.Contains(b.PermittedProfiles, ref) {
+				errs.add(RuntimeFieldPermitted, "bindings", name, "reservation_limits", ref)
+			}
+		}
 		for _, ref := range b.Policy.PrimaryProfiles {
 			if !slices.Contains(b.PermittedProfiles, ref) {
 				errs.add(RuntimeFieldPermitted, "bindings", name, "policy", "primary_profiles")
@@ -656,6 +703,7 @@ func (c *RuntimeCatalog) DesiredFor(ref string) (RuntimeDesiredCatalog, bool) {
 			continue
 		}
 		b.PermittedProfiles = permitted
+		b.KeepReservationLimits(permitted)
 		b.Policy.PrimaryProfiles = keep(b.Policy.PrimaryProfiles)
 		edges := map[string][]string{}
 		for from, to := range b.Policy.QuotaEdges {

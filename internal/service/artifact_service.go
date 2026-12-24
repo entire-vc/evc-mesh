@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -36,7 +36,7 @@ const artifactCleanupTimeout = 10 * time.Second
 // inlineSafeMimeTypes are the only content types GetDownloadURL will ever
 // serve without a Content-Disposition: attachment header, no matter what the
 // caller requests. The artifact bucket is proxied through our own origin
-// (mesh.entire.host/s3/...), so a type the browser renders instead of
+// (mesh.example.invalid/s3/...), so a type the browser renders instead of
 // downloading executes there with the reader's cookies/session. Every type
 // on this list is either passive raster data or has no script-execution path
 // in a browser; text/* (including text/html) and image/svg+xml are
@@ -172,6 +172,7 @@ func (s *artifactService) Upload(ctx context.Context, input UploadArtifactInput)
 		Name:           input.Name,
 		ArtifactType:   input.ArtifactType,
 		MimeType:       input.MimeType,
+		Metadata:       input.Metadata,
 		StorageKey:     storageKey,
 		SizeBytes:      input.Size,
 		UploadedBy:     input.UploadedBy,
@@ -221,7 +222,7 @@ func (s *artifactService) Upload(ctx context.Context, input UploadArtifactInput)
 	}
 	if err = s.artifactRepo.CreateFromReservation(cleanupCtx, id, artifact); err != nil {
 		if delErr := s.storage.Delete(cleanupCtx, storageKey); delErr != nil {
-			log.Printf("artifact %s: delete stored object after failed record: %v", id, delErr)
+			slog.Warn("artifact: delete stored object after failed record failed", "artifact_id", id, "error", delErr)
 		}
 		s.releaseReservation(cleanupCtx, id)
 		if errors.Is(err, repository.ErrArtifactReservationExpired) {
@@ -239,27 +240,27 @@ func (s *artifactService) Upload(ctx context.Context, input UploadArtifactInput)
 		go func() {
 			defer func() {
 				if r := recover(); r != nil {
-					log.Printf("teamrelay publish panic: %v", r)
+					slog.Error("teamrelay: publish panic", "panic", r)
 				}
 			}()
 			var content []byte
 			if stor != nil {
 				rc, dlErr := stor.Download(context.Background(), art.StorageKey)
 				if dlErr != nil {
-					log.Printf("teamrelay: failed to fetch artifact %s from storage: %v — skipping relay publish", art.StorageKey, dlErr)
+					slog.Warn("teamrelay: failed to fetch artifact from storage, skipping relay publish", "storage_key", art.StorageKey, "error", dlErr)
 					return
 				}
 				defer rc.Close()
 				var readErr error
 				content, readErr = io.ReadAll(rc)
 				if readErr != nil {
-					log.Printf("teamrelay: failed to read artifact %s from storage: %v — skipping relay publish", art.StorageKey, readErr)
+					slog.Warn("teamrelay: failed to read artifact from storage, skipping relay publish", "storage_key", art.StorageKey, "error", readErr)
 					return
 				}
 			}
 			publicURL, _, pubErr := rp.Publish(context.Background(), art.TaskID, art.Name, content, art.MimeType)
 			if pubErr != nil {
-				log.Printf("teamrelay: publish failed for artifact %s: %v — TR metadata not written", art.ID, pubErr)
+				slog.Warn("teamrelay: publish failed, TR metadata not written", "artifact_id", art.ID, "error", pubErr)
 				return
 			}
 			// Persist only a CONFIRMED publication: tr_public_url plus the
@@ -284,7 +285,7 @@ func (s *artifactService) Upload(ctx context.Context, input UploadArtifactInput)
 				meta := mergeMetadata(art.Metadata, "tr_public_url", publicURL)
 				meta = mergeMetadata(meta, "tr_published", true)
 				if upErr := repo.UpdateMetadata(context.Background(), art.ID, meta); upErr != nil {
-					log.Printf("teamrelay: failed to persist TR metadata for artifact %s: %v", art.ID, upErr)
+					slog.Warn("teamrelay: failed to persist TR metadata", "artifact_id", art.ID, "error", upErr)
 				}
 			}
 		}()
@@ -295,7 +296,7 @@ func (s *artifactService) Upload(ctx context.Context, input UploadArtifactInput)
 
 func (s *artifactService) releaseReservation(ctx context.Context, id uuid.UUID) {
 	if err := s.artifactRepo.ReleaseReservation(ctx, id); err != nil {
-		log.Printf("artifact %s: release reservation: %v", id, err)
+		slog.Warn("artifact: release reservation failed", "artifact_id", id, "error", err)
 	}
 }
 
@@ -363,14 +364,43 @@ func (s *artifactService) GetDownloadURL(ctx context.Context, id uuid.UUID, inli
 	return url, nil
 }
 
+type artifactPrivateAdmissionGuard interface {
+	IsProtectedByPrivateAdmission(ctx context.Context, id uuid.UUID) (bool, error)
+}
+
+type artifactAtomicDeleter interface {
+	DeleteWithStorage(ctx context.Context, id uuid.UUID, deleteBytes func(ctx context.Context, storageKey string) error) error
+}
+
 // Delete removes an artifact from S3 and the database.
 func (s *artifactService) Delete(ctx context.Context, id uuid.UUID) error {
+	if deleter, ok := s.artifactRepo.(artifactAtomicDeleter); ok {
+		return deleter.DeleteWithStorage(ctx, id, func(ctx context.Context, storageKey string) error {
+			if s.storage == nil {
+				return apierror.ServiceUnavailable("storage backend not configured")
+			}
+			if err := s.storage.Delete(ctx, storageKey); err != nil {
+				return apierror.InternalError("failed to delete artifact from storage")
+			}
+			return nil
+		})
+	}
+
 	artifact, err := s.artifactRepo.GetByID(ctx, id)
 	if err != nil {
 		return err
 	}
 	if artifact == nil {
 		return apierror.NotFound("Artifact")
+	}
+	if guard, ok := s.artifactRepo.(artifactPrivateAdmissionGuard); ok {
+		protected, perr := guard.IsProtectedByPrivateAdmission(ctx, id)
+		if perr != nil {
+			return apierror.InternalError("failed to verify artifact retention protection")
+		}
+		if protected {
+			return apierror.Conflict("artifact is referenced by an immutable runner private admission record and cannot be deleted")
+		}
 	}
 
 	if s.storage == nil {
@@ -396,6 +426,9 @@ func mergeMetadata(existing json.RawMessage, key string, value any) json.RawMess
 	m := map[string]any{}
 	if len(existing) > 0 {
 		_ = json.Unmarshal(existing, &m) // on error, fall back to empty object
+	}
+	if m == nil { // JSON null also represents metadata with no keys.
+		m = map[string]any{}
 	}
 	m[key] = value
 	out, err := json.Marshal(m)

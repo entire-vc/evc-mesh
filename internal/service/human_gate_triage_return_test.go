@@ -6,6 +6,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -175,7 +176,7 @@ func TestGateClear_RearmedBeforeMove_IsNoOp(t *testing.T) {
 }
 
 // End to end through the comment service with the REAL task service: this is the
-// ContentHub an internal ticket repro (Pavel comments on a gated triage card).
+// ContentHub an internal ticket repro (owner comments on a gated triage card).
 func TestReleaseHumanGate_RealTaskService_PavelReplyLandsInTodo(t *testing.T) {
 	ts, repo, statusRepo := setupTaskService()
 	env := setupTriageEnvWithOptions(t, true, WithCommentTaskService(ts))
@@ -329,4 +330,62 @@ func TestGateClear_HandBackLeavesOthersAlone(t *testing.T) {
 func (e gateReturnEnv) registerAgent(agentID uuid.UUID) {
 	e.ts.projectRepo.(*MockProjectRepository).items[e.projID] = &domain.Project{ID: e.projID, WorkspaceID: testDefaultWorkspaceID}
 	e.ts.agentRepo.(*MockAgentRepository).items[agentID] = &domain.Agent{ID: agentID, WorkspaceID: testDefaultWorkspaceID, Slug: "asker"}
+}
+
+type handBackErrTaskRepo struct {
+	*MockTaskRepository
+	bumpOnCall int
+	calls      int
+	updateErr  error
+}
+
+func (r *handBackErrTaskRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Task, error) {
+	t, err := r.MockTaskRepository.GetByID(ctx, id)
+	if err != nil || t == nil {
+		return t, err
+	}
+	r.calls++
+	if r.bumpOnCall > 0 && r.calls == r.bumpOnCall {
+		cp := *t
+		cp.UpdatedAt = cp.UpdatedAt.Add(time.Minute)
+		return &cp, nil
+	}
+	return t, nil
+}
+
+func (r *handBackErrTaskRepo) Update(ctx context.Context, tk *domain.Task) error {
+	if r.updateErr != nil {
+		return r.updateErr
+	}
+	return r.MockTaskRepository.Update(ctx, tk)
+}
+
+func TestGateClear_ErrorLoggingPaths(t *testing.T) {
+	ctx := context.Background()
+	agent, person := uuid.New(), uuid.New()
+	agentType := domain.ActorTypeAgent
+
+	// 1. handBackToGateAuthor CASConflictError branch.
+	envCAS := newGateReturnEnv(t)
+	envCAS.registerAgent(agent)
+	tkCAS := envCAS.seed(domain.StatusCategoryTodo, envCAS.status[domain.StatusCategoryTodo], false)
+	tkCAS.AssigneeID, tkCAS.AssigneeType = &person, domain.AssigneeTypeUser
+	tkCAS.GateAuthor, tkCAS.GateAuthorType = &agent, &agentType
+	envCAS.ts.taskRepo = &handBackErrTaskRepo{MockTaskRepository: envCAS.repo, bumpOnCall: 2}
+	envCAS.ts.handBackToGateAuthor(ctx, tkCAS)
+
+	// 2. handBackToGateAuthor generic error branch (Update fails).
+	envErr := newGateReturnEnv(t)
+	envErr.registerAgent(agent)
+	tkErr := envErr.seed(domain.StatusCategoryTodo, envErr.status[domain.StatusCategoryTodo], false)
+	tkErr.AssigneeID, tkErr.AssigneeType = &person, domain.AssigneeTypeUser
+	tkErr.GateAuthor, tkErr.GateAuthorType = &agent, &agentType
+	envErr.ts.taskRepo = &handBackErrTaskRepo{MockTaskRepository: envErr.repo, updateErr: errors.New("assign update boom")}
+	envErr.ts.handBackToGateAuthor(ctx, tkErr)
+
+	// 3. returnTriageToTodoAfterGateClear MoveTask failure branch.
+	envMove := newGateReturnEnv(t)
+	tkMove := envMove.seed(domain.StatusCategoryTriage, envMove.status[domain.StatusCategoryTriage], false)
+	envMove.ts.taskRepo = &handBackErrTaskRepo{MockTaskRepository: envMove.repo, updateErr: errors.New("move update boom")}
+	assert.False(t, envMove.ts.returnTriageToTodoAfterGateClear(ctx, tkMove.ID))
 }

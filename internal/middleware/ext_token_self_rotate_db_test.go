@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -226,8 +225,7 @@ func TestExtTokenSelfRotate_NoTokenInLogsOrStorage(t *testing.T) {
 	var buf bytes.Buffer
 	prevSlog := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	log.SetOutput(&buf)
-	t.Cleanup(func() { slog.SetDefault(prevSlog); log.SetOutput(os.Stderr) })
+	t.Cleanup(func() { slog.SetDefault(prevSlog) })
 
 	f := newSelfRotateFixture(t)
 	f.e.Logger.SetOutput(&buf)

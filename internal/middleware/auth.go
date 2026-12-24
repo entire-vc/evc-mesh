@@ -3,7 +3,7 @@ package middleware
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -64,21 +64,33 @@ const (
 // JWTAuth returns middleware that requires a valid JWT Bearer token.
 // On success it sets user_id, email, and auth_type in the Echo context.
 func JWTAuth(authService *auth.Service) echo.MiddlewareFunc {
+	return jwtAuth(authService, unauthorizedJSON)
+}
+
+// RequireUserSession accepts a Mesh session JWT and responds with 403 when
+// the request has no valid user session.
+func RequireUserSession(authService *auth.Service) echo.MiddlewareFunc {
+	return jwtAuth(authService, func(c echo.Context, message string) error {
+		return c.JSON(http.StatusForbidden, apierror.Forbidden(message))
+	})
+}
+
+func jwtAuth(authService *auth.Service, deny func(echo.Context, string) error) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
 			tokenString, err := extractBearerToken(c)
 			if err != nil {
-				return unauthorizedJSON(c, "Authentication required")
+				return deny(c, "Authentication required")
 			}
 
 			claims, err := authService.ValidateAccessToken(tokenString)
 			if err != nil {
-				return unauthorizedJSON(c, "Invalid or expired token")
+				return deny(c, "Invalid or expired token")
 			}
 
 			userID, err := uuid.Parse(claims.Subject)
 			if err != nil {
-				return unauthorizedJSON(c, "Invalid token subject")
+				return deny(c, "Invalid token subject")
 			}
 
 			c.Set(ContextKeyAuthType, AuthTypeUser)
@@ -149,6 +161,28 @@ func setAgentAuthContext(c echo.Context, agent *domain.Agent) {
 	c.SetRequest(c.Request().WithContext(goCtx))
 }
 
+const contextKeyAgentKey = "authenticated_with_agent_key"
+const contextKeyAgentKeyGrantID = "authenticated_agent_key_grant_id"
+
+func setAgentKeyAuthContext(c echo.Context, agent *domain.Agent) {
+	setAgentAuthContext(c, agent)
+	c.Set(contextKeyAgentKey, true)
+	if agent.GrantID != nil {
+		c.Set(contextKeyAgentKeyGrantID, *agent.GrantID)
+	}
+}
+
+// AgentKeyGrantID is the grant resolved for an authenticated agent key.
+func AgentKeyGrantID(c echo.Context) uuid.UUID {
+	id, _ := c.Get(contextKeyAgentKeyGrantID).(uuid.UUID)
+	return id
+}
+
+// IsAgentKey reports whether authentication succeeded via X-Agent-Key.
+func IsAgentKey(c echo.Context) bool {
+	return IsAgent(c) && c.Get(contextKeyAgentKey) == true
+}
+
 // AgentKeyAuth returns middleware that requires either a valid agent API key
 // in the X-Agent-Key header, or (when oauthAuth is wired) a valid mot_
 // Bearer access token. On success it sets agent_id, workspace_id, and
@@ -186,7 +220,7 @@ func AgentKeyAuth(agentService service.AgentService, oauthAuth OAuthTokenAuthent
 				return unauthorizedJSON(c, "Invalid agent API key")
 			}
 
-			setAgentAuthContext(c, agent)
+			setAgentKeyAuthContext(c, agent)
 			return next(c)
 		}
 	}
@@ -209,6 +243,15 @@ func DualAuth(authService *auth.Service, agentService service.AgentService, oaut
 			// Likewise a cst_ chat-session token, resolved by ChatSessionAuth.
 			if IsChatSession(c) {
 				return next(c)
+			}
+			// Likewise an mpat_ personal API token, resolved by UserPATAuth.
+			if IsUserPAT(c) {
+				return next(c)
+			}
+			// An mpat_ token UserPATAuth did not resolve (a group that does not
+			// mount it) is refused here rather than parsed as a JWT.
+			if _, ok := userPATBearer(c); ok {
+				return unauthorizedJSON(c, "Invalid personal API token")
 			}
 
 			// Try a mot_ OAuth access token first — it lives in the same
@@ -247,7 +290,7 @@ func DualAuth(authService *auth.Service, agentService service.AgentService, oaut
 				if slug, err := parseWorkspaceSlugFromKey(apiKey); err == nil {
 					agent, err := agentService.Authenticate(c.Request().Context(), slug, apiKey)
 					if err == nil {
-						setAgentAuthContext(c, agent)
+						setAgentKeyAuthContext(c, agent)
 						return next(c)
 					}
 					if !isAgentKeyDenial(err) {
@@ -298,7 +341,7 @@ func OptionalAuth(authService *auth.Service, agentService service.AgentService, 
 				if slug, err := parseWorkspaceSlugFromKey(apiKey); err == nil {
 					agent, err := agentService.Authenticate(c.Request().Context(), slug, apiKey)
 					if err == nil {
-						setAgentAuthContext(c, agent)
+						setAgentKeyAuthContext(c, agent)
 						return next(c)
 					}
 					// A rejected key still passes through anonymously, but a
@@ -316,7 +359,7 @@ func OptionalAuth(authService *auth.Service, agentService service.AgentService, 
 }
 
 // RequireUserAuth rejects any request not authenticated as a real user
-// (JWT) — for routes only a human acting for THEMSELVES should reach, never
+// (interactive JWT; a personal API token gets 403) — for routes only a human acting for THEMSELVES should reach, never
 // an agent key or a mot_ OAuth token acting on a workspace's behalf. Used on
 // the OAuth consent/grants API (MCP-OAuth 1/5): consenting to, or revoking,
 // a connector agent's access is a decision only the resource owner makes,
@@ -328,6 +371,12 @@ func RequireUserAuth() echo.MiddlewareFunc {
 		return func(c echo.Context) error {
 			if v, _ := c.Get(ContextKeyAuthType).(string); v != AuthTypeUser {
 				return unauthorizedJSON(c, "User authentication required")
+			}
+			// A personal API token acts for its user but is still a token: these
+			// routes are the person's own interactive acts (consent, sessions,
+			// tokens, profile, instance settings), so it is refused.
+			if IsUserPAT(c) {
+				return c.JSON(http.StatusForbidden, apierror.Forbidden("an interactive sign-in is required; a personal API token cannot use this route"))
 			}
 			return next(c)
 		}
@@ -471,9 +520,10 @@ func isAgentKeyDenial(err error) bool {
 // log instead. The error text comes from repositories that may quote their
 // query arguments, so it is redacted before it reaches the log.
 func authBackendUnavailableJSON(c echo.Context, middleware, workspaceSlug, apiKey string, err error) error {
-	log.Printf("%s: agent key verification failed (request_id=%s): %s",
-		middleware, c.Response().Header().Get(echo.HeaderXRequestID),
-		redactAgentKey(err.Error(), workspaceSlug, apiKey))
+	slog.Error("agent key verification failed",
+		"middleware", middleware,
+		"request_id", c.Response().Header().Get(echo.HeaderXRequestID),
+		"error", redactAgentKey(err.Error(), workspaceSlug, apiKey))
 	c.Response().Header().Set("Retry-After", "2")
 	return c.JSON(http.StatusServiceUnavailable, apierror.ServiceUnavailable("authentication backend unavailable"))
 }

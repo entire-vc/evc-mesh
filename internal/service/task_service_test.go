@@ -3398,7 +3398,7 @@ func TestTaskService_MoveTask_DoneGate_PassesWhenGitLabReportsLiveMerged(t *test
 		Provider:   domain.VCSProviderGitLab,
 		LinkType:   domain.VCSLinkTypePR,
 		Status:     domain.VCSLinkStatusOpen, // stale cached record
-		URL:        "https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/769",
+		URL:        "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/769",
 		Title:      "feat: already merged on GitLab",
 		ExternalID: "769",
 	})
@@ -3444,7 +3444,7 @@ func TestTaskService_MoveTask_DoneGate_FallsBackToCachedStatusWhenGitLabUnreacha
 		Provider:   domain.VCSProviderGitLab,
 		LinkType:   domain.VCSLinkTypePR,
 		Status:     domain.VCSLinkStatusOpen,
-		URL:        "https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/600",
+		URL:        "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/600",
 		Title:      "feat: unknown live state",
 		ExternalID: "600",
 		CreatedAt:  linkedAt,
@@ -3494,7 +3494,7 @@ func TestTaskService_MoveTask_DoneGate_NoGitLabCheckerWired_NamesNoAccessConfigu
 		Provider:   domain.VCSProviderGitLab,
 		LinkType:   domain.VCSLinkTypePR,
 		Status:     domain.VCSLinkStatusOpen,
-		URL:        "https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/601",
+		URL:        "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/601",
 		Title:      "feat: nothing configured",
 		ExternalID: "601",
 	})
@@ -3776,7 +3776,7 @@ func TestTaskService_MoveTask_DoneGate_BlockedWhenGitLabPROpen_NamesGitLabNotGit
 		Provider: domain.VCSProviderGitLab,
 		LinkType: domain.VCSLinkTypePR,
 		Status:   domain.VCSLinkStatusOpen,
-		URL:      "https://gitlab.example.invalid/entire-vc/team-relay-ops/-/merge_requests/14",
+		URL:      "https://git.example.invalid/entire-vc/team-relay-ops/-/merge_requests/14",
 		Title:    "team-relay-ops !14",
 	})
 
@@ -4050,6 +4050,146 @@ func TestTaskService_MoveTask_DoneGate_NoVCSLinks_PassesWithComment(t *testing.T
 	err := svc.MoveTask(context.Background(), taskID, MoveTaskInput{StatusID: &statusID})
 
 	require.NoError(t, err)
+}
+
+type finishTransitionTaskRepo struct {
+	*MockTaskRepository
+	lastTransition *domain.TaskTransition
+}
+
+func (r *finishTransitionTaskRepo) UpdateTransition(ctx context.Context, task *domain.Task, tr domain.TaskTransition) error {
+	r.lastTransition = &tr
+	return r.Update(ctx, task)
+}
+
+func TestTaskService_MoveTask_DoneGate_NoVCSLinks_PassesWithFinishClosingComment(t *testing.T) {
+	projectID := uuid.New()
+	taskID := uuid.New()
+	statusID := uuid.New()
+
+	svc, taskRepo, statusRepo, _, _ := setupTaskServiceWithDoneGate()
+	guardedRepo := &finishTransitionTaskRepo{MockTaskRepository: taskRepo}
+	svc.taskRepo = guardedRepo
+
+	taskRepo.items[taskID] = &domain.Task{
+		ID:            taskID,
+		ProjectID:     projectID,
+		StatusID:      uuid.New(),
+		Title:         "[Updates] Weekly project update",
+		ArtifactCount: 0,
+		VCSLinkCount:  0,
+	}
+	statusRepo.items[statusID] = &domain.TaskStatus{
+		ID:        statusID,
+		ProjectID: projectID,
+		Category:  domain.StatusCategoryDone,
+	}
+
+	err := svc.MoveTask(context.Background(), taskID, MoveTaskInput{
+		StatusID: &statusID,
+		Source:   "finish_task",
+		Finish: &domain.TaskFinish{
+			ResultKind: domain.ResultKindOps,
+			Caller:     uuid.New(),
+			Comment:    &domain.Comment{Body: "**Result: done** · result kind \"ops\"\n\nPosted project update #123"},
+		},
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, statusID, taskRepo.items[taskID].StatusID)
+	require.NotNil(t, guardedRepo.lastTransition)
+	require.NotNil(t, guardedRepo.lastTransition.Finish)
+}
+
+func TestTaskService_MoveTask_DoneGate_NoVCSLinks_BlockedWithEmptyFinishComment(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		comment *domain.Comment
+	}{
+		{"nil comment", nil},
+		{"whitespace comment", &domain.Comment{Body: "   \n\t  "}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			projectID := uuid.New()
+			taskID := uuid.New()
+			statusID := uuid.New()
+
+			svc, taskRepo, statusRepo, _, _ := setupTaskServiceWithDoneGate()
+
+			taskRepo.items[taskID] = &domain.Task{
+				ID:            taskID,
+				ProjectID:     projectID,
+				StatusID:      uuid.New(),
+				Title:         "No-evidence finish",
+				ArtifactCount: 0,
+				VCSLinkCount:  0,
+			}
+			statusRepo.items[statusID] = &domain.TaskStatus{
+				ID:        statusID,
+				ProjectID: projectID,
+				Category:  domain.StatusCategoryDone,
+			}
+
+			err := svc.MoveTask(context.Background(), taskID, MoveTaskInput{
+				StatusID: &statusID,
+				Source:   "finish_task",
+				Finish: &domain.TaskFinish{
+					ResultKind: domain.ResultKindOps,
+					Caller:     uuid.New(),
+					Comment:    tc.comment,
+				},
+			})
+
+			require.Error(t, err)
+			var doneErr *DoneEvidenceError
+			require.ErrorAs(t, err, &doneErr)
+		})
+	}
+}
+
+func TestTaskService_MoveTask_DoneGate_OpenPR_StillBlockedWithFinishClosingComment(t *testing.T) {
+	projectID := uuid.New()
+	taskID := uuid.New()
+	statusID := uuid.New()
+
+	svc, taskRepo, statusRepo, vcsRepo, _ := setupTaskServiceWithDoneGate()
+
+	taskRepo.items[taskID] = &domain.Task{
+		ID:           taskID,
+		ProjectID:    projectID,
+		StatusID:     uuid.New(),
+		Title:        "Task with open MR",
+		VCSLinkCount: 1,
+	}
+	statusRepo.items[statusID] = &domain.TaskStatus{
+		ID:        statusID,
+		ProjectID: projectID,
+		Category:  domain.StatusCategoryDone,
+	}
+	vcsRepo.items = append(vcsRepo.items, domain.VCSLink{
+		ID:       uuid.New(),
+		TaskID:   taskID,
+		Provider: domain.VCSProviderGitLab,
+		LinkType: domain.VCSLinkTypePR,
+		Status:   domain.VCSLinkStatusOpen,
+		URL:      "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/999",
+		Title:    "feat: still open",
+	})
+
+	err := svc.MoveTask(context.Background(), taskID, MoveTaskInput{
+		StatusID: &statusID,
+		Source:   "finish_task",
+		Finish: &domain.TaskFinish{
+			ResultKind: domain.ResultKindChange,
+			Caller:     uuid.New(),
+			Comment:    &domain.Comment{Body: "**Result: done**\n\nAttempted close with open MR"},
+		},
+	})
+
+	require.Error(t, err)
+	var doneErr *DoneEvidenceError
+	require.ErrorAs(t, err, &doneErr)
+	assert.Contains(t, doneErr.Error(), "feat: still open")
 }
 
 // ---------------------------------------------------------------------------
@@ -4366,7 +4506,7 @@ func TestTaskService_Update_RepoErrorPropagates(t *testing.T) {
 // A rollover must not manufacture a false `done` on a zero-work instance
 // (schedule 18388503's bug: 130 identical automated nudge comments read as
 // "evidence"), and must not leave a zero-evidence instance stuck open forever
-// waiting for evidence that will never arrive either (schedule an internal ticket's
+// waiting for evidence that will never arrive either (schedule 404ae199's
 // opposite bug: the done-evidence gate refuses it and the caller ignores the
 // refusal). Both are the same code path — see the acceptance table on
 // For the ПОЗИТИВНЫЙ/НЕГАТИВНЫЙ shape these tests mirror.
@@ -4440,7 +4580,7 @@ func TestTaskService_SupersedeRecurringInstances_RealWork_ClosesDone(t *testing.
 }
 
 // НЕГАТИВНЫЙ (несущий): zero evidence closes as missed — not done (the
-// 18388503 bug), and not stuck open forever (the an internal ticket bug, since moving
+// 18388503 bug), and not stuck open forever (the 404ae199 bug, since moving
 // to cancelled doesn't run the done-evidence gate).
 func TestTaskService_SupersedeRecurringInstances_ZeroEvidence_ClosesMissed(t *testing.T) {
 	scheduleID, newTaskID := uuid.New(), uuid.New()

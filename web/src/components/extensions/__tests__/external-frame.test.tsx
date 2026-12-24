@@ -1,5 +1,5 @@
 /**
- * Iframe screens of external extensions: the frame gets a context token
+ * Iframe screens of external extensions (W3.3): the frame gets a context token
  * from the server, is sandboxed, and obeys messages only from its own origin.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,7 +22,7 @@ import { ApiRequestError } from "@/lib/api";
 import { ExternalFrame, FRAME_LOAD_TIMEOUT_MS, REFRESH_RETRY_MS } from "../external-frame";
 import { REVOKED_DELIVERY_GRACE_MS } from "@/lib/extension-frame-protocol";
 
-const ORIGIN = "https://hello.example.com";
+const ORIGIN = "https://mesh-ext-hello.example.invalid";
 const CTX = { token: "jwt.value.here", expires_at: "2026-10-17T12:01:00Z", frame_url: `${ORIGIN}/mesh/ui/hello`, origin: ORIGIN, title: "Hello" };
 
 function renderFrame(layout: "screen" | "panel" = "screen") {

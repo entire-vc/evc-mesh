@@ -17,6 +17,7 @@ import (
 	"github.com/lib/pq"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
@@ -109,12 +110,7 @@ func (r *RuntimeRepo) RegisterExecutionInstance(ctx context.Context, ws uuid.UUI
 
 // ExecutionReportAck is the answer to a report; like every runtime answer it
 // never authorizes a launch.
-type ExecutionReportAck struct {
-	Recorded         bool `json:"recorded"`
-	Duplicate        bool `json:"duplicate"`
-	Attempts         int  `json:"attempts"`
-	LaunchAuthorized bool `json:"launch_authorized"`
-}
+type ExecutionReportAck = repository.ExecutionReportAck
 
 type executionStored struct {
 	TurnID     *string   `db:"turn_id"`
@@ -212,18 +208,19 @@ func (r *RuntimeRepo) ReportExecutions(ctx context.Context, ws uuid.UUID, ref st
 		rr, o := a.ResolvedRoute, a.Observed
 		_, err = tx.ExecContext(ctx, `INSERT INTO runtime_execution_attempts(integration_id,controller_ref,project_id,agent_id,attempt_id,workspace_id,binding_ref,task_id,instance_id,generation,sequence,turn_id,state,
 				route_source,route_revision,route_digest,route_profile_ref,route_harness,route_model,route_effort,
-				observed_harness,observed_model,observed_effort,observed_source,observed_at,provenance,reporter_grant_id,grant_fingerprint,heartbeat_at)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29)
+				observed_harness,observed_model,observed_effort,observed_source,observed_at,provenance,reporter_grant_id,grant_fingerprint,heartbeat_at,route_provider,route_account_ref,route_generation)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32)
 			ON CONFLICT(integration_id,controller_ref,project_id,agent_id,attempt_id) DO UPDATE SET
 				binding_ref=EXCLUDED.binding_ref,task_id=EXCLUDED.task_id,instance_id=EXCLUDED.instance_id,generation=EXCLUDED.generation,sequence=EXCLUDED.sequence,turn_id=EXCLUDED.turn_id,state=EXCLUDED.state,
 				route_source=EXCLUDED.route_source,route_revision=EXCLUDED.route_revision,route_digest=EXCLUDED.route_digest,route_profile_ref=EXCLUDED.route_profile_ref,route_harness=EXCLUDED.route_harness,route_model=EXCLUDED.route_model,route_effort=EXCLUDED.route_effort,
+				route_provider=EXCLUDED.route_provider,route_account_ref=EXCLUDED.route_account_ref,route_generation=EXCLUDED.route_generation,
 				observed_harness=EXCLUDED.observed_harness,observed_model=EXCLUDED.observed_model,observed_effort=EXCLUDED.observed_effort,observed_source=EXCLUDED.observed_source,observed_at=EXCLUDED.observed_at,provenance=EXCLUDED.provenance,
 				reporter_grant_id=EXCLUDED.reporter_grant_id,grant_fingerprint=EXCLUDED.grant_fingerprint,heartbeat_at=EXCLUDED.heartbeat_at,received_at=now()
 			WHERE runtime_execution_attempts.generation < EXCLUDED.generation
 			   OR (runtime_execution_attempts.generation = EXCLUDED.generation AND runtime_execution_attempts.sequence < EXCLUDED.sequence)`,
 			connection.ID, ref, a.ProjectID, a.AgentID, a.AttemptID, a.WorkspaceID, a.BindingRef, a.TaskID, a.InstanceID, a.Generation, report.Sequence, a.TurnID, a.State,
 			rr.Source, rr.Revision, rr.Digest, rr.ProfileRef, rr.Harness, rr.Model, rr.Effort,
-			o.Harness, o.Model, o.Effort, o.Source, o.ObservedAt, prov, controller.ReporterGrantID, fingerprint, report.ReportedAt)
+			o.Harness, o.Model, o.Effort, o.Source, o.ObservedAt, prov, controller.ReporterGrantID, fingerprint, report.ReportedAt, rr.Provider, rr.AccountRef, rr.RouteGeneration)
 		if err != nil {
 			return nil, err
 		}
@@ -331,23 +328,9 @@ func (r *RuntimeRepo) checkExecutionAttempt(ctx context.Context, tx *sqlx.Tx, co
 // ---- read projection ----
 
 // ExecutionFilter narrows the batch read; zero values mean "all allowed".
-type ExecutionFilter struct {
-	ProjectID *uuid.UUID
-	AgentID   *uuid.UUID
-	Limit     int
-	Cursor    string
-}
+type ExecutionFilter = repository.ExecutionFilter
 
-type executionRoute struct {
-	BindingRef    string  `json:"binding_ref"`
-	ControllerRef string  `json:"controller_ref"`
-	ProfileRef    string  `json:"profile_ref"`
-	Harness       string  `json:"harness"`
-	Model         string  `json:"model"`
-	ModelSource   string  `json:"model_source"`
-	Effort        *string `json:"effort"`
-	Order         int     `json:"order"`
-}
+type executionRoute = repository.ExecutionRoute
 
 // Where executionRoute.Model comes from: the binding's policy.profile_models
 // override, or the profile's own model.
@@ -356,70 +339,17 @@ const (
 	ModelSourceProfile = "profile"
 )
 
-type ExecutionConfigured struct {
-	Source   string           `json:"source"`
-	Revision int64            `json:"revision"`
-	Digest   string           `json:"digest"`
-	Routes   []executionRoute `json:"routes"`
-}
+type ExecutionConfigured = repository.ExecutionConfigured
 
-type ExecutionProfile struct {
-	Source  string  `json:"source"`
-	Harness string  `json:"harness"`
-	Model   *string `json:"model"`
-}
+type ExecutionProfile = repository.ExecutionProfile
 
-type ExecutionObservedView struct {
-	Harness    *string                     `json:"harness"`
-	Model      *string                     `json:"model"`
-	Effort     *string                     `json:"effort"`
-	Source     string                      `json:"source"`
-	ObservedAt time.Time                   `json:"observed_at"`
-	Provenance *domain.ExecutionProvenance `json:"provenance,omitempty"`
-}
+type ExecutionObservedView = repository.ExecutionObservedView
 
-type ExecutionAttemptView struct {
-	AttemptID     string                        `json:"attempt_id"`
-	ControllerRef string                        `json:"controller_ref"`
-	BindingRef    string                        `json:"binding_ref"`
-	TaskID        *uuid.UUID                    `json:"task_id"`
-	InstanceID    string                        `json:"instance_id"`
-	Generation    int64                         `json:"generation"`
-	Sequence      int64                         `json:"sequence"`
-	TurnID        *string                       `json:"turn_id"`
-	State         string                        `json:"state"`
-	ResolvedRoute domain.ExecutionResolvedRoute `json:"resolved_route"`
-	Observed      ExecutionObservedView         `json:"observed"`
-	ReceivedAt    time.Time                     `json:"received_at"`
-	HeartbeatAt   time.Time                     `json:"heartbeat_at"`
-	Stale         bool                          `json:"stale"`
-	Freshness     string                        `json:"freshness"`
-	PolicyMatches bool                          `json:"policy_matches"`
-}
+type ExecutionAttemptView = repository.ExecutionAttemptView
 
-type ExecutionView struct {
-	WorkspaceID      uuid.UUID              `json:"workspace_id"`
-	ProjectID        uuid.UUID              `json:"project_id"`
-	AgentID          uuid.UUID              `json:"agent_id"`
-	Managed          bool                   `json:"managed"`
-	Enabled          bool                   `json:"enabled"`
-	ManagementSource string                 `json:"management_source"`
-	Reason           *string                `json:"reason"`
-	Configured       *ExecutionConfigured   `json:"configured"`
-	Attempts         []ExecutionAttemptView `json:"attempts"`
-	// AttemptsTruncated is set when more attempts exist than the read returns.
-	AttemptsTruncated bool             `json:"attempts_truncated,omitempty"`
-	Profile           ExecutionProfile `json:"profile"`
-	Freshness         string           `json:"freshness"`
-}
+type ExecutionView = repository.ExecutionView
 
-type ExecutionList struct {
-	SchemaVersion int             `json:"schema_version"`
-	GeneratedAt   time.Time       `json:"generated_at"`
-	MaxAgeSeconds int             `json:"max_age_seconds"`
-	Items         []ExecutionView `json:"items"`
-	NextCursor    *string         `json:"next_cursor"`
-}
+type ExecutionList = repository.ExecutionList
 
 type executionPair struct {
 	Project uuid.UUID `db:"project_id"`
@@ -511,6 +441,9 @@ type executionAttemptRow struct {
 	RouteHarness    *string    `db:"route_harness"`
 	RouteModel      *string    `db:"route_model"`
 	RouteEffort     *string    `db:"route_effort"`
+	RouteProvider   *string    `db:"route_provider"`
+	RouteAccountRef *string    `db:"route_account_ref"`
+	RouteGeneration *string    `db:"route_generation"`
 	ObservedHarness *string    `db:"observed_harness"`
 	ObservedModel   *string    `db:"observed_model"`
 	ObservedEffort  *string    `db:"observed_effort"`
@@ -559,7 +492,7 @@ func (r *RuntimeRepo) AgentExecutions(ctx context.Context, ws uuid.UUID, actor R
 		}
 	}
 
-	runtimes, err := r.executionRuntimes(ctx, ws)
+	runtimes, err := readExecutionRuntimes(ctx, r.db, ws)
 	if err != nil {
 		return nil, err
 	}
@@ -635,8 +568,8 @@ func (r *RuntimeRepo) AgentExecutions(ctx context.Context, ws uuid.UUID, actor R
 		profiles[p.ID] = ExecutionProfile{Source: "agent_profile", Harness: p.Type, Model: p.Model}
 	}
 	var rows []executionAttemptRow
-	err = r.db.SelectContext(ctx, &rows, `SELECT integration_id, controller_ref, workspace_id, first_seen_at, project_id, agent_id, attempt_id, binding_ref, task_id, instance_id, generation, sequence, turn_id, state, route_source, route_revision, route_digest, route_profile_ref, route_harness, route_model, route_effort, observed_harness, observed_model, observed_effort, observed_source, observed_at, provenance, reporter_grant_id, grant_fingerprint, heartbeat_at, received_at FROM (
-			SELECT e.integration_id, e.controller_ref, e.workspace_id, e.first_seen_at, e.project_id, e.agent_id, e.attempt_id, e.binding_ref, e.task_id, e.instance_id, e.generation, e.sequence, e.turn_id, e.state, e.route_source, e.route_revision, e.route_digest, e.route_profile_ref, e.route_harness, e.route_model, e.route_effort, e.observed_harness, e.observed_model, e.observed_effort, e.observed_source, e.observed_at, e.provenance, e.reporter_grant_id, e.grant_fingerprint, e.heartbeat_at, e.received_at, row_number() OVER (PARTITION BY e.project_id, e.agent_id ORDER BY e.received_at DESC, e.attempt_id) AS rn
+	err = r.db.SelectContext(ctx, &rows, `SELECT integration_id, controller_ref, workspace_id, first_seen_at, project_id, agent_id, attempt_id, binding_ref, task_id, instance_id, generation, sequence, turn_id, state, route_source, route_revision, route_digest, route_profile_ref, route_harness, route_model, route_effort, route_provider, route_account_ref, route_generation, observed_harness, observed_model, observed_effort, observed_source, observed_at, provenance, reporter_grant_id, grant_fingerprint, heartbeat_at, received_at FROM (
+			SELECT e.integration_id, e.controller_ref, e.workspace_id, e.first_seen_at, e.project_id, e.agent_id, e.attempt_id, e.binding_ref, e.task_id, e.instance_id, e.generation, e.sequence, e.turn_id, e.state, e.route_source, e.route_revision, e.route_digest, e.route_profile_ref, e.route_harness, e.route_model, e.route_effort, e.route_provider, e.route_account_ref, e.route_generation, e.observed_harness, e.observed_model, e.observed_effort, e.observed_source, e.observed_at, e.provenance, e.reporter_grant_id, e.grant_fingerprint, e.heartbeat_at, e.received_at, row_number() OVER (PARTITION BY e.project_id, e.agent_id ORDER BY e.received_at DESC, e.attempt_id) AS rn
 			FROM runtime_execution_attempts e
 			JOIN unnest($2::uuid[], $3::uuid[]) AS want(project_id, agent_id) ON want.project_id=e.project_id AND want.agent_id=e.agent_id
 			WHERE e.workspace_id=$1
@@ -667,7 +600,7 @@ func (r *RuntimeRepo) AgentExecutions(ctx context.Context, ws uuid.UUID, actor R
 				if b.Binding.WorkspaceID != ws || b.Binding.AgentID != p.Agent {
 					continue
 				}
-				admitted, aerr := r.executionAdmitted(ctx, rt, ref, b)
+				admitted, aerr := readExecutionAdmission(ctx, r.db, rt, ref, b)
 				if aerr != nil {
 					return nil, aerr
 				}
@@ -746,41 +679,40 @@ func sortedBindingRefs(c *domain.RuntimeCatalog) []string {
 
 // executionRuntimes lists the Runner connections whose catalog may bind this
 // workspace's agents: its own and those admitting one of its agents.
-func (r *RuntimeRepo) executionRuntimes(ctx context.Context, ws uuid.UUID) ([]*executionRuntime, error) {
-	var ids []uuid.UUID
-	err := r.db.SelectContext(ctx, &ids, `SELECT DISTINCT id FROM (
-			SELECT integration_id AS id FROM runtime_binding_admissions WHERE workspace_id=$1
-			UNION SELECT id FROM integration_configs WHERE workspace_id=$1 AND provider IN ('runner','agent_runtime')
-		) c ORDER BY id`, ws)
+func readExecutionRuntimes(ctx context.Context, q sqlx.QueryerContext, ws uuid.UUID) ([]*executionRuntime, error) {
+	var rows []struct {
+		integrationConfigRow
+		Revision int64  `db:"revision"`
+		Digest   string `db:"digest"`
+	}
+	// Pair config and revision in one snapshot so a concurrent save cannot
+	// associate an old profile with a newly admitted digest.
+	err := sqlx.SelectContext(ctx, q, &rows, `SELECT `+integrationConfigSelectCols+`,
+		COALESCE(rev.revision,0) AS revision, COALESCE(rev.digest,'') AS digest
+		FROM integration_configs c LEFT JOIN LATERAL (
+			SELECT revision,digest FROM runtime_catalog_revisions
+			WHERE integration_id=c.id ORDER BY revision DESC LIMIT 1
+		) rev ON true
+		WHERE c.provider IN ('runner','agent_runtime') AND (c.workspace_id=$1 OR EXISTS (
+			SELECT 1 FROM runtime_binding_admissions a WHERE a.integration_id=c.id AND a.workspace_id=$1
+		)) ORDER BY c.id`, ws)
 	if err != nil {
 		return nil, err
 	}
 	var out []*executionRuntime
-	for _, id := range ids {
-		var row integrationConfigRow
-		err = r.db.GetContext(ctx, &row, `SELECT `+integrationConfigSelectCols+` FROM integration_configs WHERE id=$1 AND provider IN ('runner','agent_runtime')`, id)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
+	for _, row := range rows {
 		connection := row.toDomain()
 		catalog, perr := domain.ParseRuntimeCatalog(connection.Config)
 		if perr != nil {
 			continue // an unreadable catalog manages nothing
 		}
-		revision, digest, rerr := runtimeRevision(ctx, r.db, connection.ID)
-		if rerr != nil {
-			return nil, rerr
-		}
-		out = append(out, &executionRuntime{connection: &connection, catalog: catalog, revision: revision, digest: digest})
+		out = append(out, &executionRuntime{connection: &connection, catalog: catalog, revision: row.Revision, digest: row.Digest})
 	}
 	return out, nil
 }
 
-func (r *RuntimeRepo) executionAdmitted(ctx context.Context, rt *executionRuntime, ref string, b domain.RuntimeBinding) (RuntimeAdmission, error) {
-	fingerprint, err := runtimeGrant(ctx, r.db, b.Binding)
+func readExecutionAdmission(ctx context.Context, q sqlx.QueryerContext, rt *executionRuntime, ref string, b domain.RuntimeBinding) (RuntimeAdmission, error) {
+	fingerprint, err := runtimeGrant(ctx, q, b.Binding)
 	if err != nil {
 		var denied *apierror.Error
 		if errors.As(err, &denied) {
@@ -788,7 +720,7 @@ func (r *RuntimeRepo) executionAdmitted(ctx context.Context, rt *executionRuntim
 		}
 		return RuntimeAdmission{}, err
 	}
-	return runtimeAdmission(ctx, r.db, rt.connection.ID, ref, b, fingerprint, rt.digest)
+	return runtimeAdmission(ctx, q, rt.connection.ID, ref, b, fingerprint, rt.digest)
 }
 
 // configuredRoutes is the policy order of one binding: primary profiles first,
@@ -919,7 +851,7 @@ func executionAttemptView(now time.Time, row executionAttemptRow, item Execution
 	return ExecutionAttemptView{
 		AttemptID: row.AttemptID, ControllerRef: row.ControllerRef, BindingRef: row.BindingRef, TaskID: row.TaskID,
 		InstanceID: row.InstanceID, Generation: row.Generation, Sequence: row.Sequence, TurnID: row.TurnID, State: row.State,
-		ResolvedRoute: domain.ExecutionResolvedRoute{Source: row.RouteSource, Revision: row.RouteRevision, Digest: row.RouteDigest, ProfileRef: row.RouteProfileRef, Harness: row.RouteHarness, Model: row.RouteModel, Effort: row.RouteEffort},
+		ResolvedRoute: domain.ExecutionResolvedRoute{Source: row.RouteSource, Revision: row.RouteRevision, Digest: row.RouteDigest, ProfileRef: row.RouteProfileRef, Harness: row.RouteHarness, Model: row.RouteModel, Effort: row.RouteEffort, Provider: row.RouteProvider, AccountRef: row.RouteAccountRef, RouteGeneration: row.RouteGeneration},
 		Observed:      ExecutionObservedView{Harness: row.ObservedHarness, Model: row.ObservedModel, Effort: row.ObservedEffort, Source: row.ObservedSource, ObservedAt: row.ObservedAt, Provenance: provenance},
 		ReceivedAt:    row.ReceivedAt, HeartbeatAt: row.HeartbeatAt,
 		Stale: freshness == domain.FreshnessStale || freshness == domain.FreshnessOffline, Freshness: freshness, PolicyMatches: matches,

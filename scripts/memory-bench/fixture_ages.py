@@ -64,7 +64,7 @@ Resulting decay spread: 2^(11/30) = 1.29 for a typical category, up to 2^(178/30
 Safety: this writes SQL to a database, so it refuses a non-local DSN
 --------------------------------------------------------------------
 Backdating is only possible because the branch arm owns an ephemeral postgres.
-The prod arm measures `mesh.entire.host` and must never be touched this way —
+The prod arm measures the configured live endpoint and must never be touched this way —
 so the guard is not "the prod arm does not pass a DSN", which is a property of a
 YAML file someone can edit, but `assert_local_dsn`, which refuses any host that
 is not loopback. A copy-pasted prod DSN fails closed here rather than rewriting
@@ -267,7 +267,7 @@ def assert_local_dsn(dsn: str) -> None:
     """Refuse to rewrite timestamps anywhere but a loopback database.
 
     Parsed rather than pattern-matched: `postgres://mesh:mesh@127.0.0.1:5432/x`
-    and `postgres://u:p@mesh.entire.host/x?host=127.0.0.1` differ in exactly the
+    and `postgres://u:p@mesh.example.com/x?host=127.0.0.1` differ in exactly the
     place a substring check would get wrong.
     """
     from urllib.parse import urlsplit
@@ -440,7 +440,7 @@ def _selftest() -> int:
     except BackdateError as exc:
         failures.append(f"the loopback DSN was refused: {exc}")
     for remote in (
-        "postgres://u:p@mesh.entire.host:5432/mesh",
+        "postgres://u:p@mesh.example.com:5432/mesh",
         "postgres://u:p@192.0.2.10/mesh",
         "postgresql://u:p@db.internal/mesh",
     ):

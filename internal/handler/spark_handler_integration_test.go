@@ -16,6 +16,7 @@ import (
 	"github.com/entire-vc/evc-mesh/internal/domain"
 	"github.com/entire-vc/evc-mesh/internal/extensions"
 	"github.com/entire-vc/evc-mesh/internal/extensions/spark"
+	"github.com/entire-vc/evc-mesh/internal/netutil"
 )
 
 // fakeSparkIntegrationRepo is a minimal repository.IntegrationRepository
@@ -88,6 +89,7 @@ func newSparkResolver(repo *fakeSparkIntegrationRepo, instanceURL string, instan
 // something without calling anyone").
 func fakeSparkCatalogServer(t *testing.T) *httptest.Server {
 	t.Helper()
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"items":[{"id":"a1","type":"agent","title":"Test Agent","slug":"test-agent"}]}`))
@@ -157,6 +159,7 @@ func TestSparkHandler_Search_IsActiveFalse_RefusesWithNamedReason_DoesNotCallCat
 	// catalog to an empty 200, which is indistinguishable from "disabled" at
 	// the response-shape level alone — only "was the catalog dialed at all"
 	// tells the two apart.
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	catalogHit := false
 	catalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		catalogHit = true

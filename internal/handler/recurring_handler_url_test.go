@@ -126,7 +126,7 @@ func TestRecurringHandler_GetByID_URLRespectsForwardedHeaders(t *testing.T) {
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
 	req.Header.Set("X-Forwarded-Proto", "https")
-	req.Header.Set("X-Forwarded-Host", "mesh.entire.host")
+	req.Header.Set("X-Forwarded-Host", "mesh.example.invalid")
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	c.SetParamNames("recurring_id")
@@ -137,7 +137,7 @@ func TestRecurringHandler_GetByID_URLRespectsForwardedHeaders(t *testing.T) {
 
 	var result domain.RecurringSchedule
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
-	assert.Equal(t, expectedScheduleURL("https://mesh.entire.host", "acme", "growth", schedID), result.URL)
+	assert.Equal(t, expectedScheduleURL("https://mesh.example.invalid", "acme", "growth", schedID), result.URL)
 }
 
 func TestRecurringHandler_List_URL(t *testing.T) {

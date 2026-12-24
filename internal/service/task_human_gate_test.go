@@ -5,7 +5,7 @@ package service
 // Rules under test:
 //  1. Agent actor → MoveTask to done/backlog/cancelled is blocked with HumanGateFrozenError.
 //  2. System actor → same block.
-//  3. User actor → allowed through (Pavel can resolve the gate).
+//  3. User actor → allowed through (owner can resolve the gate).
 //  4. HumanGate=true does NOT block moves to review or triage.
 
 import (
@@ -97,7 +97,7 @@ func TestMoveTask_HumanGate_UserAllowedOnDone(t *testing.T) {
 	doneID := cats[domain.StatusCategoryDone]
 	err := ts.MoveTask(ctx, taskID, MoveTaskInput{StatusID: &doneID})
 
-	// User (Pavel) may always resolve the gate.
+	// User (owner) may always resolve the gate.
 	require.NoError(t, err, "user must be allowed to move human-gated task to done")
 }
 

@@ -9,18 +9,46 @@ export interface RuntimeRef {
   href: string | null;
 }
 
-const GITLAB = "https://gitlab.com";
+/** Validates and normalizes an external GitLab base URL (`http://` or `https://`, no userinfo/control chars). */
+export function sanitizeGitlabBaseUrl(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(raw)) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (!lower.startsWith("http://") && !lower.startsWith("https://")) return null;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+    if (u.username || u.password || !u.hostname) return null;
+    const authority = trimmed.slice(u.protocol.length + 2).split(/[/?#\\]/)[0] ?? "";
+    if (!authority || authority.includes("@")) return null;
+    if (u.search || u.hash) return null;
+    return `${u.origin}${u.pathname}`.replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
+}
+
+function resolveGitlabBaseUrl(gitlabBaseUrl?: string | null): string | null {
+  if (gitlabBaseUrl !== undefined) {
+    return sanitizeGitlabBaseUrl(gitlabBaseUrl);
+  }
+  return sanitizeGitlabBaseUrl(import.meta.env?.VITE_GITLAB_BASE_URL);
+}
 
 /** Turns a WAIT ref (`card:#<id>`, `mr:g/p!3`, `pipeline:g/p#9`, `decision:@x`) into a label and a link. */
-export function parseRuntimeRef(ref: string | null | undefined): RuntimeRef | null {
+export function parseRuntimeRef(ref: string | null | undefined, gitlabBaseUrl?: string | null): RuntimeRef | null {
   if (!ref) return null;
+  const base = resolveGitlabBaseUrl(gitlabBaseUrl);
   // A producer may name the card by its 8-hex short id or by the full UUID (the server's own dependency constraints do).
   const card = /^card:#?(([0-9a-f]{8})(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?)(?![0-9a-f-])/i.exec(ref);
   if (card) return { label: `#${card[2]}`, href: `/t/${card[1]}` };
   const mr = /^mr:([^!]+)!(\d+)$/.exec(ref);
-  if (mr) return { label: `${mr[1]}!${mr[2]}`, href: `${GITLAB}/${mr[1]}/-/merge_requests/${mr[2]}` };
+  if (mr) return { label: `${mr[1]}!${mr[2]}`, href: base ? `${base}/${mr[1]}/-/merge_requests/${mr[2]}` : null };
   const pipe = /^pipeline:([^#]+)#(\d+)$/.exec(ref);
-  if (pipe) return { label: `${pipe[1]}#${pipe[2]}`, href: `${GITLAB}/${pipe[1]}/-/pipelines/${pipe[2]}` };
+  if (pipe) return { label: `${pipe[1]}#${pipe[2]}`, href: base ? `${base}/${pipe[1]}/-/pipelines/${pipe[2]}` : null };
   const decision = /^decision:(.+)$/.exec(ref);
   if (decision) return { label: decision[1] ?? ref, href: null };
   return { label: ref, href: null };
@@ -149,14 +177,15 @@ function safeText(v: unknown, max = MAX_TEXT): string | null {
 }
 
 /** A ref is a link only when parseRuntimeRef recognises it; anything else is plain text, never an href. */
-export function safeRef(ref: string | null | undefined): RuntimeRef | null {
+export function safeRef(ref: string | null | undefined, gitlabBaseUrl?: string | null): RuntimeRef | null {
   const text = safeText(ref);
-  const parsed = parseRuntimeRef(text);
+  const base = resolveGitlabBaseUrl(gitlabBaseUrl);
+  const parsed = parseRuntimeRef(text, gitlabBaseUrl);
   if (!parsed || !text) return null;
   // Link only when the WHOLE ref has a known shape; a recognised prefix with trailing junk stays plain text.
   const wellFormed = /^card:#?[0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$/i.test(text) || /^mr:[^!\s]+!\d+$/.test(text) || /^pipeline:[^#\s]+#\d+$/.test(text);
   if (!wellFormed) return { label: text, href: null };
-  if (parsed.href && !(parsed.href.startsWith("/t/") || parsed.href.startsWith(`${GITLAB}/`))) return { ...parsed, href: null };
+  if (parsed.href && !(parsed.href.startsWith("/t/") || (base !== null && parsed.href.startsWith(`${base}/`)))) return { ...parsed, href: null };
   return parsed;
 }
 
@@ -183,22 +212,22 @@ export interface WaitBrief {
  * free text is never promoted to a target (the neutral "Waiting" is the honest answer then). The state's own
  * ref wins; a constraint's wake ref is used when the state carries none.
  */
-export function waitBrief(rs: Pick<RuntimeState, "kind" | "ref" | "constraints">): WaitBrief | null {
+export function waitBrief(rs: Pick<RuntimeState, "kind" | "ref" | "constraints">, gitlabBaseUrl?: string | null): WaitBrief | null {
   if (rs.kind !== "waiting") return null;
   // A constraint the caller may not see never names a target, and neither does a state-level ref that points at the same thing.
   const cs = Array.isArray(rs.constraints) ? rs.constraints : [];
-  const hidden = new Set(cs.filter((c) => HIDDEN_TARGET_CODES.has(String(c?.reason_code))).map((c) => safeRef(c?.wake?.ref)?.label).filter((l): l is string => !!l));
+  const hidden = new Set(cs.filter((c) => HIDDEN_TARGET_CODES.has(String(c?.reason_code))).map((c) => safeRef(c?.wake?.ref, gitlabBaseUrl)?.label).filter((l): l is string => !!l));
   const candidates = [rs.ref, ...cs.filter((c) => !HIDDEN_TARGET_CODES.has(String(c?.reason_code))).map((c) => c?.wake?.ref)];
   for (const raw of candidates) {
     const text = safeText(raw, FULL);
     if (!text || isDiag(text)) continue;
-    const ref = safeRef(text);
+    const ref = safeRef(text, gitlabBaseUrl);
     if (!ref || [...hidden].some((h) => sameTarget(h, ref.label))) continue; // identity is case-insensitive: ids are hex
     if (/^card:/.test(text) && ref.href) return { kind: "card", ref, short: ref.label, raw: text };
     const mr = /^mr:[^!\s]+!(\d+)$/.exec(text);
-    if (mr && ref.href) return { kind: "mr", ref, short: `!${mr[1]}`, raw: text };
+    if (mr) return { kind: "mr", ref, short: `!${mr[1]}`, raw: text };
     const pipe = /^pipeline:[^#\s]+#(\d+)$/.exec(text);
-    if (pipe && ref.href) return { kind: "pipeline", ref, short: `#${pipe[1]}`, raw: text };
+    if (pipe) return { kind: "pipeline", ref, short: `#${pipe[1]}`, raw: text };
     const decision = /^decision:(@?[\w.-]{1,40})$/.exec(text);
     if (decision?.[1]) return { kind: "decision", ref: { label: decision[1], href: null }, short: decision[1], raw: text };
   }
@@ -253,7 +282,7 @@ export interface ConstraintView {
 }
 
 /** One place that turns a constraint into display values: board and task detail both read this. */
-export function constraintView(c: OperationalConstraint, index = 0): ConstraintView {
+export function constraintView(c: OperationalConstraint, index = 0, gitlabBaseUrl?: string | null): ConstraintView {
   const t = (key: string, opts?: Record<string, unknown>) => i18n.t(`board:runtimeState.constraints.${key}`, opts);
   const classKey = KNOWN_CLASSES.includes(c.class) ? c.class : "unknown";
   const code = safeText(c.reason_code);
@@ -312,7 +341,7 @@ export function constraintView(c: OperationalConstraint, index = 0): ConstraintV
     classLabel: t(`classes.${classKey}`),
     reason,
     reasonFull,
-    ref: isDiag(c.wake?.ref) || HIDDEN_TARGET_CODES.has(String(code)) ? null : safeRef(c.wake?.ref),
+    ref: isDiag(c.wake?.ref) || HIDDEN_TARGET_CODES.has(String(code)) ? null : safeRef(c.wake?.ref, gitlabBaseUrl),
     rawRef: isDiag(c.wake?.ref) || HIDDEN_TARGET_CODES.has(String(code)) ? null : safeText(c.wake?.ref, FULL),
     nextActor: actorName,
     wake,
@@ -323,6 +352,8 @@ export function constraintView(c: OperationalConstraint, index = 0): ConstraintV
   };
 }
 
-export function constraintViews(rs: Pick<RuntimeState, "constraints">): ConstraintView[] {
-  return Array.isArray(rs.constraints) ? rs.constraints.filter((c) => c && typeof c === "object").map(constraintView) : [];
+export function constraintViews(rs: Pick<RuntimeState, "constraints">, gitlabBaseUrl?: string | null): ConstraintView[] {
+  return Array.isArray(rs.constraints)
+    ? rs.constraints.filter((c) => c && typeof c === "object").map((c, i) => constraintView(c, i, gitlabBaseUrl))
+    : [];
 }

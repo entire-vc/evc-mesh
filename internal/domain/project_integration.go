@@ -44,7 +44,7 @@ type ProjectIntegration struct {
 	// most recent attempt to reach the integration's source. LastSyncStatus
 	// distinguishes "key_expired" from a generic "error" so a stale credential
 	// shows up as exactly that in the UI, not as an unexplained empty tree
-	// (the failure mode named in spec doc an internal ticket §3.9).
+	// (the failure mode named in spec doc 55cf5d7e §3.9).
 	LastSyncCheckedAt *time.Time `json:"last_sync_checked_at,omitempty" db:"last_sync_checked_at"`
 	LastSyncStatus    *string    `json:"last_sync_status,omitempty" db:"last_sync_status"`
 	LastSyncError     *string    `json:"last_sync_error,omitempty" db:"last_sync_error"`
@@ -66,7 +66,7 @@ type TeamRelaySettings struct {
 	// DocsMountPath is where the share's subtree is grafted into this project's
 	// Docs tree, as a slug path ("Team Relay" or "External/Notes") — the SAME
 	// syntax GetByPathInProject already walks. Empty means the subtree IS the
-	// project's top level (Alex's second mount mode): there is deliberately no
+	// project's top level (second mount mode): there is deliberately no
 	// separate flag for that case, because "no path segments to walk" and "walk
 	// these segments" are the same operation with a different (possibly empty)
 	// segment list, not two behaviours. See

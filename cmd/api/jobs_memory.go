@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"time"
 )
 
@@ -27,29 +27,29 @@ func startMemoryJobs(deps *apiDeps) {
 			case <-ticker.C:
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				if n, decayErr := memoryRepo.DecayRelevance(ctx); decayErr != nil {
-					log.Printf("[memory-decay] ERROR: %v", decayErr)
+					slog.Error("[memory-decay] failed", "error", decayErr)
 				} else if n > 0 {
-					log.Printf("[memory-decay] Decayed %d stale memories", n)
+					slog.Info("[memory-decay] decayed stale memories", "count", n)
 				}
 				if n, cleanErr := memoryRepo.CleanExpired(ctx); cleanErr != nil {
-					log.Printf("[memory-cleanup] ERROR: %v", cleanErr)
+					slog.Error("[memory-cleanup] failed", "error", cleanErr)
 				} else if n > 0 {
-					log.Printf("[memory-cleanup] Cleaned %d expired memories", n)
+					slog.Info("[memory-cleanup] cleaned expired memories", "count", n)
 				}
 				if n, archErr := memoryRepo.ArchiveStaleWorkspaceCheckpoints(ctx, 30*24*time.Hour, 0.40); archErr != nil {
-					log.Printf("[memory-archive] ERROR: %v", archErr)
+					slog.Error("[memory-archive] failed", "error", archErr)
 				} else if n > 0 {
-					log.Printf("[memory-archive] Archived %d stale workspace checkpoints", n)
+					slog.Info("[memory-archive] archived stale workspace checkpoints", "count", n)
 				}
 				if n, edgeDecayErr := memoryEdgesRepo.DecayWeights(ctx); edgeDecayErr != nil {
-					log.Printf("[edge-decay] ERROR: %v", edgeDecayErr)
+					slog.Error("[edge-decay] failed", "error", edgeDecayErr)
 				} else if n > 0 {
-					log.Printf("[edge-decay] Decayed %d stale edges", n)
+					slog.Info("[edge-decay] decayed stale edges", "count", n)
 				}
 				if n, pruneErr := memoryEdgesRepo.PruneDeadEdges(ctx); pruneErr != nil {
-					log.Printf("[edge-prune] ERROR: %v", pruneErr)
+					slog.Error("[edge-prune] failed", "error", pruneErr)
 				} else if n > 0 {
-					log.Printf("[edge-prune] Pruned %d dead edges", n)
+					slog.Info("[edge-prune] pruned dead edges", "count", n)
 				}
 				cancel()
 
@@ -57,7 +57,7 @@ func startMemoryJobs(deps *apiDeps) {
 				// Given a longer timeout since the linker may issue embedding API calls.
 				recCtx, recCancel := context.WithTimeout(context.Background(), 5*time.Minute)
 				if err := memReconciler.Run(recCtx); err != nil {
-					log.Printf("[memory-reconciler] ERROR: %v", err)
+					slog.Error("[memory-reconciler] failed", "error", err)
 				}
 				recCancel()
 			case <-schedulerShutdownCh:
@@ -65,7 +65,7 @@ func startMemoryJobs(deps *apiDeps) {
 			}
 		}
 	}()
-	log.Println("Memory decay scheduler started (6h interval)")
+	slog.Info("Memory decay scheduler started", "interval", "6h")
 
 	// 10a-ter. OAuth housekeeping: expired authorization codes and
 	// tokens are dead weight — the auth path already rejects them — but nothing
@@ -79,16 +79,16 @@ func startMemoryJobs(deps *apiDeps) {
 			defer cancel()
 			codes, tokens, err := oauthService.PurgeExpired(ctx)
 			if err != nil {
-				log.Printf("[oauth-purge] ERROR: %v", err)
+				slog.Error("[oauth-purge] failed", "error", err)
 			}
 			if codes > 0 || tokens > 0 {
-				log.Printf("[oauth-purge] Removed %d expired authorization codes, %d expired tokens", codes, tokens)
+				slog.Info("[oauth-purge] removed expired OAuth records", "codes", codes, "tokens", tokens)
 			}
 			// Chat-session tokens live minutes; rows a day past expiry are only history.
 			if n, cerr := chatSessionService.PurgeExpired(ctx); cerr != nil {
-				log.Printf("[chat-token-purge] ERROR: %v", cerr)
+				slog.Error("[chat-token-purge] failed", "error", cerr)
 			} else if n > 0 {
-				log.Printf("[chat-token-purge] Removed %d expired chat session tokens", n)
+				slog.Info("[chat-token-purge] removed expired chat session tokens", "count", n)
 			}
 		}
 		first := time.NewTimer(time.Minute)
@@ -106,9 +106,9 @@ func startMemoryJobs(deps *apiDeps) {
 			}
 		}
 	}()
-	log.Println("OAuth expired-token purge started (1h interval)")
+	slog.Info("OAuth expired-token purge started", "interval", "1h")
 
-	// 10a-quater. Connector-membership resync: mirrorProjectMemberships
+	// 10a-quater. Connector-membership resync (task cf226500): mirrorProjectMemberships
 	// (MR!1044) only ever runs once, at connector-agent registration — an
 	// existing grant's reuse path never re-mirrors. A human later removed from a
 	// project (or demoted) keeps their connector agent holding the stale access
@@ -122,11 +122,11 @@ func startMemoryJobs(deps *apiDeps) {
 			defer cancel()
 			result, err := oauthService.ResyncConnectorMemberships(ctx)
 			if err != nil {
-				log.Printf("[oauth-membership-resync] ERROR: %v", err)
+				slog.Error("[oauth-membership-resync] failed", "error", err)
 			}
 			if result.Added > 0 || result.Removed > 0 || result.Updated > 0 {
-				log.Printf("[oauth-membership-resync] %d connector agents checked: %d memberships added, %d removed, %d roles corrected",
-					result.Agents, result.Added, result.Removed, result.Updated)
+				slog.Info("[oauth-membership-resync] synced connector memberships",
+					"agents", result.Agents, "added", result.Added, "removed", result.Removed, "updated", result.Updated)
 			}
 		}
 		first := time.NewTimer(time.Minute)
@@ -144,7 +144,7 @@ func startMemoryJobs(deps *apiDeps) {
 			}
 		}
 	}()
-	log.Println("OAuth connector-membership resync started (1h interval)")
+	slog.Info("OAuth connector-membership resync started", "interval", "1h")
 
 	// 10a-bis. Memory review-triage nightly job (plan:1.11):
 	// disposes of the review_needed backlog that the 6h reconciler's linker phase
@@ -169,7 +169,7 @@ func startMemoryJobs(deps *apiDeps) {
 		initialWait := reviewTriageInterval
 		lastRun, err := schedulerStateRepo.GetLastRun(context.Background(), reviewTriageJobName)
 		if err != nil {
-			log.Printf("[memory-review-triage] ERROR reading last_run_at, falling back to full %v wait: %v", reviewTriageInterval, err)
+			slog.Warn("[memory-review-triage] failed reading last_run_at, falling back to full wait", "interval", reviewTriageInterval, "error", err)
 		} else {
 			initialWait = reviewTriageInitialWait(lastRun, time.Now(), reviewTriageInterval)
 		}
@@ -184,16 +184,16 @@ func startMemoryJobs(deps *apiDeps) {
 				stats, err := memReconciler.RunReviewTriage(recCtx)
 				recCancel()
 				if err != nil {
-					log.Printf("[memory-review-triage] ERROR: %v", err)
+					slog.Error("[memory-review-triage] failed", "error", err)
 				} else {
-					log.Printf("[memory-review-triage] considered=%d superseded=%d stale=%d active=%d errored=%d",
-						stats.Considered, stats.Superseded, stats.Stale, stats.Active, stats.Errored)
+					slog.Info("[memory-review-triage] completed",
+						"considered", stats.Considered, "superseded", stats.Superseded, "stale", stats.Stale, "active", stats.Active, "errored", stats.Errored)
 				}
 				// Persisted regardless of err: matches the old ticker's behavior of not
 				// retrying before the next full interval on failure, and prevents a
 				// persistently-failing run from turning into a tight restart-retry loop.
 				if setErr := schedulerStateRepo.SetLastRun(context.Background(), reviewTriageJobName, runAt); setErr != nil {
-					log.Printf("[memory-review-triage] ERROR persisting last_run_at: %v", setErr)
+					slog.Error("[memory-review-triage] failed persisting last_run_at", "error", setErr)
 				}
 				timer.Reset(reviewTriageInterval)
 			case <-schedulerShutdownCh:
@@ -201,5 +201,5 @@ func startMemoryJobs(deps *apiDeps) {
 			}
 		}
 	}()
-	log.Println("Memory review-triage scheduler started (24h interval, wall-clock persisted)")
+	slog.Info("Memory review-triage scheduler started", "interval", "24h", "mode", "wall-clock persisted")
 }

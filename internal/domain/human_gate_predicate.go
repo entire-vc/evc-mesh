@@ -11,7 +11,7 @@ import (
 // CopyTierA and CopyTierB are the two values GateArmPredicate.CopyTier accepts
 // (task 1.17a, §1r.A). Tier A is externally-visible or legally-binding copy — site
 // marketing/legal prose, external comms, a claim or promise — and genuinely needs
-// Pavel. Tier B is an interface label the product lead ships without him: a field
+// human gate. Tier B is an interface label the product lead ships without gating: a field
 // caption, a menu item, a system/validation message, a section name, an existing
 // dictionary string.
 const (
@@ -20,7 +20,7 @@ const (
 )
 
 // copyApprovalReasonRegex flags an ask that is ABOUT visible product copy — the shape
-// §1r.A splits into tier A (Pavel decides) and tier B (the lead ships it and Pavel sees
+// §1r.A splits into tier A (owner decides) and tier B (the lead ships it and the owner sees
 // it after the fact). When an ask's reason matches, CopyTier is no longer optional:
 // Decide cannot classify a copy ask correctly without it. Motivating case: an internal ticket,
 // a real gate that sat open for five days on exactly a tier-B ask ("апрув видимого
@@ -51,9 +51,9 @@ func RequiresCopyTier(reason string) bool {
 }
 
 // GateArmPredicate is the four questions an agent must answer before asking a human
-// (audit §3.2b). The audit measured that 40-45% of asks to Pavel were
+// (audit §3.2b). The audit measured that 40-45% of asks to the owner were
 // cases the agent could have decided from a rule already written down: an access that
-// was already in keys.env, its own 403 read as a human's decision, an approval Pavel had
+// was already in keys.env, its own 403 read as a human's decision, an approval already
 // already declined, or waiting on someone else's card instead of adding a dependency.
 //
 // Each answer carries one line of justification. That is not ceremony: a bare bool is
@@ -97,7 +97,7 @@ const (
 	GatePredicateRefusedUseDependency GatePredicateOutcome = "refused_use_dependency"
 	// GatePredicateRefusedCopyTierB — the ask is tier-B interface copy (§1r.A): a field
 	// caption, menu item, system/validation message, section name, or an existing
-	// dictionary string. The product lead ships it without asking Pavel; he sees it
+	// dictionary string. The product lead ships it without blocking on the owner; it appears
 	// after the fact in the weekly digest and corrects it with a follow-up card if
 	// needed. Kept as its own outcome, never merged into refused_self_serve — the two
 	// populations answer different questions and merging them would make the
@@ -190,7 +190,7 @@ func (o GatePredicateOutcome) RefusalMessage() string {
 		return "тир B (подписи полей, пункты меню, системные и валидационные сообщения, " +
 			"названия разделов, отдельные строки существующего словаря) шипит лид " +
 			"продукта — отгружай сам, поставь карточке метку `copy:b` и процитируй " +
-			"строку в закрывающем комментарии: Павел увидит правку в недельной сводке и " +
+			"строку в закрывающем комментарии: владелец увидит правку в недельной сводке и " +
 			"поправит follow-up-карточкой (§1r.A)"
 	default:
 		return ""

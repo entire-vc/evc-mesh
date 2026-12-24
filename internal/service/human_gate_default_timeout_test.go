@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -356,4 +357,19 @@ func TestHumanGateDefaultTimeoutService_NilOptionalDeps_StillRecordsDecision(t *
 	})
 	_, called := decisions.callFor(taskID)
 	assert.True(t, called)
+}
+
+func TestHumanGateDefaultTimeout_ReturnToTodoLoggingPaths(t *testing.T) {
+	ctx := context.Background()
+	h := newDefaultTimeoutHarness(t)
+	svc := h.svc.(*humanGateDefaultTimeoutService)
+
+	// 1. Missing task on GetByID logs warning and returns nil.
+	assert.Nil(t, svc.returnToTodo(ctx, uuid.New()))
+
+	// 2. MoveTask error when returning from in_progress to todo logs warning.
+	taskID := h.seedExpiredGate(t, domain.StatusCategoryInProgress)
+	h.mover.moveErr = errors.New("move to todo boom")
+	got := svc.returnToTodo(ctx, taskID)
+	require.NotNil(t, got)
 }

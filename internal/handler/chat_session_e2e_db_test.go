@@ -260,6 +260,24 @@ func (env *chatE2EEnv) issue(t *testing.T, userID uuid.UUID, cs chatSession, epo
 	return out.Token
 }
 
+// memoryAuditClocks dumps what the memory-write audit joins on: the agent's chat
+// tokens and the revision of key, so a lost audit row shows which bound missed.
+func (env *chatE2EEnv) memoryAuditClocks(t *testing.T, key string) string {
+	t.Helper()
+	var tokens []struct {
+		Thread    uuid.UUID  `db:"chat_thread_id"`
+		IssuedAt  time.Time  `db:"issued_at"`
+		ExpiresAt time.Time  `db:"expires_at"`
+		RevokedAt *time.Time `db:"revoked_at"`
+	}
+	require.NoError(t, env.db.Select(&tokens, `SELECT chat_thread_id, issued_at, expires_at, revoked_at
+		FROM chat_session_tokens WHERE workspace_id = $1 AND agent_id = $2 ORDER BY issued_at`, env.workspaceID, env.agent.ID))
+	var revs []time.Time
+	require.NoError(t, env.db.Select(&revs, `SELECT mr.created_at FROM memory_revisions mr
+		JOIN memories m ON m.id = mr.memory_id WHERE m.workspace_id = $1 AND m.key = $2`, env.workspaceID, key))
+	return fmt.Sprintf("tokens of the agent: %+v\nrevisions of %s: %v", tokens, key, revs)
+}
+
 func (env *chatE2EEnv) move(t *testing.T, taskID, statusID uuid.UUID, headers map[string]string) int {
 	t.Helper()
 	code, body := env.post(t, "/api/v1/tasks/"+taskID.String()+"/move", headers, map[string]any{"status_id": statusID})
@@ -834,7 +852,7 @@ func TestChatSessionToken_WritesProjectMemoryOnly(t *testing.T) {
 		} `json:"items"`
 	}
 	require.NoError(t, json.Unmarshal(body, &audit))
-	require.Len(t, audit.Items, 1, string(body))
+	require.Len(t, audit.Items, 1, string(body)+"\n"+env.memoryAuditClocks(t, key))
 	assert.Equal(t, cs.thread, audit.Items[0].ChatThreadID)
 	assert.Equal(t, member, audit.Items[0].UserID)
 	assert.Equal(t, env.projectID, audit.Items[0].ProjectID)

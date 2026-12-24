@@ -32,7 +32,7 @@ func TestCommentRepo_SystemCodeRoundTrip(t *testing.T) {
 	code := "moved_to_triage"
 	coded := &domain.Comment{
 		ID: uuid.New(), TaskID: fx.taskID, AuthorID: author, AuthorType: domain.ActorTypeUser, Body: "coded",
-		SystemCode: &code, SystemParams: domain.SystemParams(`{"target":"pavel"}`),
+		SystemCode: &code, SystemParams: domain.SystemParams(`{"target":"owner"}`),
 		CreatedAt: now.Add(time.Second), UpdatedAt: now.Add(time.Second),
 	}
 	require.NoError(t, repo.Create(ctx, coded))
@@ -50,5 +50,5 @@ func TestCommentRepo_SystemCodeRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, got.SystemCode)
 	assert.Equal(t, "moved_to_triage", *got.SystemCode)
-	assert.JSONEq(t, `{"target":"pavel"}`, string(got.SystemParams))
+	assert.JSONEq(t, `{"target":"owner"}`, string(got.SystemParams))
 }

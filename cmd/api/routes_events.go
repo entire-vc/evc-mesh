@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/entire-vc/evc-mesh/internal/handler"
 	mw "github.com/entire-vc/evc-mesh/internal/middleware"
 )
 
@@ -47,7 +48,8 @@ func registerEventRoutes(deps *apiDeps) {
 
 	// VCS link routes.
 	api.GET("/tasks/:task_id/vcs-links", vcsLinkHandler.List)
-	api.POST("/tasks/:task_id/vcs-links", vcsLinkHandler.Create, rbac(mw.PermUpdateTask))
+	api.POST("/tasks/:task_id/vcs-links", vcsLinkHandler.Create, rbac(mw.PermUpdateTask),
+		mw.IdempotencyReceipts(deps.idempotencyRepo, 16<<20, handler.HasResultFence))
 	api.DELETE("/vcs-links/:link_id", vcsLinkHandler.Delete, rbac(mw.PermUpdateTask))
 	api.PATCH("/tasks/:task_id/vcs-links/:link_id/metadata", vcsLinkHandler.PatchMetadata, rbac(mw.PermUpdateTask))
 	api.POST("/tasks/:task_id/vcs-links/:link_id/deployment", vcsLinkHandler.RecordDeployment, rbac(mw.PermUpdateTask))

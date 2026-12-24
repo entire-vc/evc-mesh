@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -22,7 +22,7 @@ import (
 //
 // gate_author is deliberately NOT a request field. It is taken from the caller's
 // authenticated identity, the same way comment_handler.go derives author_type, so the
-// answer to "who is waiting on Alex here" cannot be forged by a caller filling in
+// answer to "who is waiting on the owner here" cannot be forged by a caller filling in
 // somebody else's id. That is the whole difference between this and the 21 text-grepping
 // implementations it replaces: those read a claim, this records an identity.
 type ArmHumanGateRequest struct {
@@ -33,7 +33,7 @@ type ArmHumanGateRequest struct {
 	// fail-closed, matching the column default: a gate is never softened by omission.
 	Class string `json:"class"`
 	// Predicate is the four-question check and is REQUIRED on this
-	// route. The audit measured that 40-45% of asks to Alex were decidable from a rule
+	// route. The audit measured that 40-45% of asks to the owner were decidable from a rule
 	// already written down; making the caller state the four answers, with reasons, is
 	// what turns "I felt unsure" into something a reviewer can check afterwards.
 	Predicate *domain.GateArmPredicate `json:"predicate"`
@@ -148,7 +148,7 @@ func (h *TaskHandler) ArmHumanGate(c echo.Context) error {
 // open to them rather than a bare 403 they would read as "I'm not allowed" and escalate.
 //
 // Why that one shape is not a weakening of the wall. An agent that raises an ask with a
-// "❓ Blocking @alex" marker has ALWAYS been able to take it back down by withdrawing
+// "❓ Blocking @owner" marker has ALWAYS been able to take it back down by withdrawing
 // it; withdrawing your own ask is a sanctioned exit, not a bypass. An agent that raises
 // the same ask through POST /human-gate could not, for one reason only: ownership was
 // read out of the comment thread, where an API arm leaves nothing, while the author sat
@@ -179,6 +179,9 @@ func (h *TaskHandler) ClearHumanGate(c echo.Context) error {
 	}
 
 	actorID, actorType := actorctx.FromContext(c.Request().Context())
+	if task.HumanGate && actorctx.IsUserPAT(c.Request().Context()) && !actorctx.CanAnswerHumanGate(c.Request().Context()) {
+		return c.JSON(http.StatusForbidden, apierror.Forbidden("personal API token lacks the human_gate:answer scope"))
+	}
 	clearedByOwnAuthor := false
 	if task.HumanGate && actorType != domain.ActorTypeUser {
 		if !h.agentOwnsAPIArmedGate(c.Request().Context(), task, actorID, actorType) {
@@ -222,7 +225,7 @@ func (h *TaskHandler) agentOwnsAPIArmedGate(ctx context.Context, task *domain.Ta
 	}
 	info, err := h.commentService.GetHumanGateOwner(ctx, task.ID)
 	if err != nil || info == nil {
-		log.Printf("[human-gate] WARNING: ownership lookup for task %s failed, refusing the clear: %v", task.ID, err)
+		slog.Warn("human gate ownership lookup failed, refusing clear", "task_id", task.ID, "error", err)
 		return false
 	}
 	return info.ClearableByOwner &&

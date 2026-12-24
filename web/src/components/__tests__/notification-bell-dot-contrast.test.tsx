@@ -59,7 +59,7 @@ const PROJECT: Project = {
 
 const USER: User = {
   id: "u1",
-  email: "hugh@entire.vc",
+  email: "user@example.invalid",
   name: "Hugh",
   avatar_url: "",
   is_active: true,

@@ -3,7 +3,7 @@ package handler
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -168,7 +168,7 @@ func (h *DependencyHandler) ConfirmBinding(c echo.Context) error {
 	}
 	if h.resolver != nil && updated != nil && updated.ConditionSatisfied && !edge.ConditionSatisfied {
 		if rerr := h.resolver.CheckDependencyResolution(ctx, updated.DependsOnTaskID); rerr != nil {
-			log.Printf("[binding-proposal] WARNING: resolution check after confirm on %s failed: %v", updated.DependsOnTaskID, rerr)
+			slog.Warn("binding proposal resolution check after confirm failed", "depends_on_task_id", updated.DependsOnTaskID, "error", rerr)
 		}
 	}
 	return c.JSON(http.StatusOK, updated)

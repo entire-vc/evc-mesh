@@ -648,6 +648,7 @@
       "cancelled": "Отменено"
     },
     "errors": {
+      "defaultReplacementRequired": "Чтобы сменить статус по умолчанию, откройте другой статус и выберите эту настройку в нём.",
       "nameRequired": "Укажите название",
       "slugRequired": "Укажите slug",
       "saveFailed": "Не удалось сохранить статус"

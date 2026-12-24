@@ -83,11 +83,11 @@ type turnHooksStub struct {
 	after    []domain.TurnOutcomeKind
 }
 
-func (h *turnHooksStub) CheckHandoffAssignee(context.Context, uuid.UUID, uuid.UUID) error {
+func (h *turnHooksStub) CheckHandoffAssignee(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) error {
 	return h.checkErr
 }
 
-func (h *turnHooksStub) AfterTurn(_ context.Context, _ uuid.UUID, kind domain.TurnOutcomeKind) {
+func (h *turnHooksStub) AfterTurn(_ context.Context, _ uuid.UUID, kind domain.TurnOutcomeKind, _ bool) {
 	h.after = append(h.after, kind)
 }
 
@@ -156,7 +156,7 @@ func liveGitLab() GitLabCheckerSource {
 		mrs:       map[string]string{"g/p!10": "opened", "g/p!11": "merged", "g/p!12": "closed"},
 		pipelines: map[string]string{"g/p#500": "running", "g/p#501": "success"},
 	}
-	return func(context.Context, uuid.UUID) (gitlabapi.MergeRequestChecker, bool) { return g, true }
+	return func(context.Context, uuid.UUID) (gitlabapi.MergeRequestChecker, error) { return g, nil }
 }
 
 // isAPI reports whether err is an API error with this status.
@@ -170,6 +170,34 @@ func outcomeCode(t *testing.T, err error) string {
 	var oe *domain.OutcomeError
 	require.ErrorAs(t, err, &oe, "want an OutcomeError, got %v", err)
 	return oe.Code
+}
+
+func TestTurnCommandService_WaitForUnavailableVCSConfig(t *testing.T) {
+	unavailable := errors.New("private upstream error")
+	for _, tt := range []struct {
+		name string
+		in   WaitForInput
+	}{
+		{"GitLab pipeline", WaitForInput{On: "pipeline", ProjectPath: ptr("g/p"), PipelineID: ptr(int64(500)), Until: ptr("finished")}},
+		{"GitLab MR", WaitForInput{On: "mr", Provider: ptr("gitlab"), ProjectPath: ptr("g/p"), MRIID: ptr(10), Until: ptr("merged")}},
+		{"GitHub PR", WaitForInput{On: "mr", Provider: ptr("github"), ProjectPath: ptr("g/p"), MRIID: ptr(10), Until: ptr("green")}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newTurnEnv(func(context.Context, uuid.UUID) (gitlabapi.MergeRequestChecker, error) {
+				return nil, unavailable
+			})
+			e.svc.WithGitHub(func(context.Context, uuid.UUID) (githubapi.PullRequestChecker, error) {
+				return nil, unavailable
+			})
+			_, err := e.svc.WaitFor(e.ctx, e.task, tt.in)
+			var apiErr *apierror.Error
+			require.ErrorAs(t, err, &apiErr)
+			assert.Equal(t, apierror.CodeServiceUnavailable, apiErr.ErrorCode)
+			assert.NotContains(t, apiErr.Message, unavailable.Error())
+			assert.Empty(t, e.store.committed)
+			assert.Empty(t, e.hooks.after)
+		})
+	}
 }
 
 func TestTurnCommandService_WaitForTargets(t *testing.T) {
@@ -192,8 +220,8 @@ func TestTurnCommandService_WaitForTargets(t *testing.T) {
 		{"MR closed", liveGitLab(), mr(12, "merged"), domain.CodeAlreadyMet},
 		{"MR without GitLab or link", nil, mr(10, "merged"), domain.CodeInvalidTarget},
 		{"pipeline without GitLab", nil, pipe(500), domain.CodeInvalidTarget},
-		{"pipeline, client has no pipeline API", func(context.Context, uuid.UUID) (gitlabapi.MergeRequestChecker, bool) {
-			return mrOnlyChecker{}, true
+		{"pipeline, client has no pipeline API", func(context.Context, uuid.UUID) (gitlabapi.MergeRequestChecker, error) {
+			return mrOnlyChecker{}, nil
 		}, pipe(500), domain.CodeInvalidTarget},
 		{"pipeline not on GitLab", liveGitLab(), pipe(999), domain.CodeInvalidTarget},
 		{"pipeline finished", liveGitLab(), pipe(501), domain.CodeAlreadyMet},
@@ -381,12 +409,12 @@ func (g gitHubStub) GetPullRequestState(_ context.Context, owner, repo string, n
 func TestTurnCommandService_WaitForGitHubPR(t *testing.T) {
 	prURL := "https://github.com/entire-vc/evc-mesh/pull/813"
 	// GitLab answers "found" for everything: a GitHub PR must never reach it.
-	neverGitLab := func(context.Context, uuid.UUID) (gitlabapi.MergeRequestChecker, bool) {
+	neverGitLab := func(context.Context, uuid.UUID) (gitlabapi.MergeRequestChecker, error) {
 		t.Error("a GitHub PR was looked up on GitLab")
-		return nil, false
+		return nil, nil
 	}
-	open := func(context.Context, uuid.UUID) (githubapi.PullRequestChecker, bool) {
-		return gitHubStub{"entire-vc/evc-mesh#813": {State: "open"}}, true
+	open := func(context.Context, uuid.UUID) (githubapi.PullRequestChecker, error) {
+		return gitHubStub{"entire-vc/evc-mesh#813": {State: "open"}}, nil
 	}
 
 	t.Run("vcs_link_id fills owner/repo and number", func(t *testing.T) {
@@ -421,8 +449,8 @@ func TestTurnCommandService_WaitForGitHubPR(t *testing.T) {
 
 	t.Run("merged PR is already met", func(t *testing.T) {
 		e := newTurnEnv(neverGitLab)
-		e.svc.WithGitHub(func(context.Context, uuid.UUID) (githubapi.PullRequestChecker, bool) {
-			return gitHubStub{"entire-vc/evc-mesh#813": {Merged: true, State: "closed"}}, true
+		e.svc.WithGitHub(func(context.Context, uuid.UUID) (githubapi.PullRequestChecker, error) {
+			return gitHubStub{"entire-vc/evc-mesh#813": {Merged: true, State: "closed"}}, nil
 		})
 		_, err := e.svc.WaitFor(e.ctx, e.task, WaitForInput{On: "mr", Provider: ptr("github"), ProjectPath: ptr("entire-vc/evc-mesh"), MRIID: ptr(813), Until: ptr("merged")})
 		assert.Equal(t, domain.CodeAlreadyMet, outcomeCode(t, err))
@@ -430,7 +458,7 @@ func TestTurnCommandService_WaitForGitHubPR(t *testing.T) {
 
 	t.Run("unknown PR and no link is refused", func(t *testing.T) {
 		e := newTurnEnv(neverGitLab)
-		e.svc.WithGitHub(func(context.Context, uuid.UUID) (githubapi.PullRequestChecker, bool) { return gitHubStub{}, true })
+		e.svc.WithGitHub(func(context.Context, uuid.UUID) (githubapi.PullRequestChecker, error) { return gitHubStub{}, nil })
 		_, err := e.svc.WaitFor(e.ctx, e.task, WaitForInput{On: "mr", Provider: ptr("github"), ProjectPath: ptr("entire-vc/evc-mesh"), MRIID: ptr(813), Until: ptr("green")})
 		assert.Equal(t, domain.CodeInvalidTarget, outcomeCode(t, err))
 		assert.Empty(t, e.store.committed)
@@ -533,10 +561,10 @@ func TestTruncateNote(t *testing.T) {
 func TestTurnCommandService_HandOff(t *testing.T) {
 	e := newTurnEnv(nil)
 	b := uuid.New()
-	e.store.agents["Brook"] = b
+	e.store.agents["Bart"] = b
 	e.store.agents["me"] = e.agent
 
-	_, err := e.svc.HandOff(e.ctx, e.task, TurnCommon{}, "Brook", "   ")
+	_, err := e.svc.HandOff(e.ctx, e.task, TurnCommon{}, "Bart", "   ")
 	assert.True(t, isAPI(apierror.ValidationError(nil).Code, err), "why is required")
 	_, err = e.svc.HandOff(e.ctx, e.task, TurnCommon{}, "nobody", "needs a frontend lane")
 	assert.Equal(t, domain.CodeNotAnAgent, outcomeCode(t, err))
@@ -544,25 +572,25 @@ func TestTurnCommandService_HandOff(t *testing.T) {
 	assert.Equal(t, domain.CodeNotAnAgent, outcomeCode(t, err), "no hand-off to oneself")
 
 	e.store.resolveErr = errors.New("db down")
-	_, err = e.svc.HandOff(e.ctx, e.task, TurnCommon{}, "Brook", "needs a frontend lane")
+	_, err = e.svc.HandOff(e.ctx, e.task, TurnCommon{}, "Bart", "needs a frontend lane")
 	assert.EqualError(t, err, "db down")
 	e.store.resolveErr = nil
 
 	e.hooks.checkErr = apierror.Forbidden("the agent accepts no assignments")
-	_, err = e.svc.HandOff(e.ctx, e.task, TurnCommon{}, "Brook", "needs a frontend lane")
+	_, err = e.svc.HandOff(e.ctx, e.task, TurnCommon{}, "Bart", "needs a frontend lane")
 	assert.True(t, isAPI(http.StatusForbidden, err), "assign_task's assignee checks apply")
 	assert.Empty(t, e.store.committed)
 	e.hooks.checkErr = nil
 
 	why := strings.Repeat("w", domain.MaxQuestionLen)
-	res, err := e.svc.HandOff(e.ctx, e.task, TurnCommon{}, " Brook ", why)
+	res, err := e.svc.HandOff(e.ctx, e.task, TurnCommon{}, " Bart ", why)
 	require.NoError(t, err)
 	assert.True(t, res.Released)
 	cmd := e.store.committed[0]
 	assert.Equal(t, b, *cmd.HandoffTo)
-	assert.Equal(t, "Handed over to Brook.\n\n"+why, cmd.CommentBody)
+	assert.Equal(t, "Handed over to Bart.\n\n"+why, cmd.CommentBody)
 	assert.Equal(t, why, cmd.Note)
-	_, err = e.svc.HandOff(e.ctx, e.task, TurnCommon{}, "Brook", why+"w")
+	_, err = e.svc.HandOff(e.ctx, e.task, TurnCommon{}, "Bart", why+"w")
 	assert.True(t, isAPI(apierror.ValidationError(nil).Code, err), "why is at most 4000 characters")
 	assert.Equal(t, []domain.TurnOutcomeKind{domain.TurnOutcomeHandoff}, e.hooks.after)
 }
@@ -595,14 +623,14 @@ func TestTurnHooksFor(t *testing.T) {
 
 	// Every effect is optional on a bare service; the point is it neither
 	// panics nor fails on a missing task.
-	hooks.AfterTurn(ctx, task.ID, domain.TurnOutcomeHandoff)
-	hooks.AfterTurn(ctx, task.ID, domain.TurnOutcomeNext)
-	hooks.AfterTurn(ctx, uuid.New(), domain.TurnOutcomeWait)
+	hooks.AfterTurn(ctx, task.ID, domain.TurnOutcomeHandoff, false)
+	hooks.AfterTurn(ctx, task.ID, domain.TurnOutcomeNext, false)
+	hooks.AfterTurn(ctx, uuid.New(), domain.TurnOutcomeWait, false)
 
 	var unresolved *AssigneeUnresolvedError
 	err := (&taskService{}).ensureAssigneeProjectMember(ctx, task.ProjectID, &agent, domain.AssigneeType("bot"))
 	require.ErrorAs(t, err, &unresolved, "control: the shared check refuses an untyped principal")
-	assert.NoError(t, hooks.CheckHandoffAssignee(context.Background(), task.ProjectID, uuid.Nil), "a nil principal is a no-op")
+	assert.NoError(t, hooks.CheckHandoffAssignee(context.Background(), task.ID, task.ProjectID, uuid.Nil), "a nil principal is a no-op")
 }
 
 // The event feed does not depend on the audit log: a service with an event bus
@@ -620,9 +648,9 @@ func TestAfterTurn_PublishesOnceWithoutActivityRepo(t *testing.T) {
 	hooks := TurnHooksFor(&taskService{taskRepo: repo, projectRepo: projects, eventBusSvc: bus})
 	ctx := actorctx.WithActor(context.Background(), agent, domain.ActorTypeAgent)
 
-	hooks.AfterTurn(ctx, task.ID, domain.TurnOutcomeWait)
-	hooks.AfterTurn(ctx, task.ID, domain.TurnOutcomeNext)
-	hooks.AfterTurn(ctx, task.ID, domain.TurnOutcomeHandoff)
+	hooks.AfterTurn(ctx, task.ID, domain.TurnOutcomeWait, false)
+	hooks.AfterTurn(ctx, task.ID, domain.TurnOutcomeNext, false)
+	hooks.AfterTurn(ctx, task.ID, domain.TurnOutcomeHandoff, false)
 
 	var subjects []string
 	for _, m := range bus.Messages {
@@ -634,10 +662,10 @@ func TestAfterTurn_PublishesOnceWithoutActivityRepo(t *testing.T) {
 
 // A project of another GitLab group: the workspace's access cannot read it, the
 // lane that asks can. The wait is recorded unverified instead of refused, so
-// the lane is not pushed back to a marker line.
+// the lane is not pushed back to a marker line (venture-crew, 2026-11-11).
 // A wait that names many jobs describes itself in more than the 500 bytes the
 // card's runtime_state takes for a reason. The command used to fail there with
-// an internal error (a pipeline with
+// an internal error (Kepler, 2026-11-11, pipeline venturecrew/tgpeek#29473 with
 // sixteen jobs) and the lane fell back to a marker line.
 func TestTurnCommandService_WaitForManyJobsFitsTheRuntimeReason(t *testing.T) {
 	jobs := make([]string, 0, 40)
@@ -674,7 +702,7 @@ func TestTurnCommandService_WaitForProjectTheWorkspaceCannotRead(t *testing.T) {
 	hiddenGitLab := func(blind bool) GitLabCheckerSource {
 		g := gitLabStub{mrs: map[string]string{}, pipelines: map[string]string{},
 			hidden: map[string]bool{"other/p": true}, blind: blind}
-		return func(context.Context, uuid.UUID) (gitlabapi.MergeRequestChecker, bool) { return g, true }
+		return func(context.Context, uuid.UUID) (gitlabapi.MergeRequestChecker, error) { return g, nil }
 	}
 	pipe := WaitForInput{On: "pipeline", ProjectPath: ptr("other/p"), PipelineID: ptr(int64(700)), Until: ptr("finished")}
 	mr := WaitForInput{On: "mr", Provider: ptr("gitlab"), ProjectPath: ptr("other/p"), MRIID: ptr(7), Until: ptr("merged")}

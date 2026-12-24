@@ -126,17 +126,17 @@ func TestTurnCommandHandler_AskHuman(t *testing.T) {
 	}{
 		{name: "malformed task id", task: "not-a-task", body: `{}`, status: http.StatusBadRequest},
 		{name: "malformed body", body: `{"to":`, status: http.StatusBadRequest},
-		{name: "deadline not a time", body: `{"to":"alex","question":"q?","deadline":"tomorrow"}`, status: http.StatusBadRequest},
-		{name: "a person cannot end an agent's turn", anonymous: true, body: `{"to":"alex","question":"q?"}`, status: http.StatusForbidden},
-		{name: "no question", body: `{"to":"alex"}`, status: http.StatusBadRequest},
+		{name: "deadline not a time", body: `{"to":"owner","question":"q?","deadline":"tomorrow"}`, status: http.StatusBadRequest},
+		{name: "a person cannot end an agent's turn", anonymous: true, body: `{"to":"owner","question":"q?"}`, status: http.StatusForbidden},
+		{name: "no question", body: `{"to":"owner"}`, status: http.StatusBadRequest},
 		{name: "no addressee", body: `{"question":"q?"}`, status: http.StatusUnprocessableEntity, errorCode: service.GateRefusalAddresseeMissing},
-		{name: "addressee not a username", body: `{"to":"Alex User","question":"q?"}`, status: http.StatusUnprocessableEntity, errorCode: domain.CodeInvalidTarget},
-		{name: "not the checkout holder", body: `{"to":"alex","question":"q?"}`,
+		{name: "addressee not a username", body: `{"to":"Owner R","question":"q?"}`, status: http.StatusUnprocessableEntity, errorCode: domain.CodeInvalidTarget},
+		{name: "not the checkout holder", body: `{"to":"owner","question":"q?"}`,
 			setup: func(e *turnHandlerEnv) { e.store.notHeld = true }, status: http.StatusConflict},
 		{name: "addressee is an agent", body: `{"to":"liam","question":"q?"}`, setup: func(e *turnHandlerEnv) {
 			e.gate.refuse = &service.GateArmRefusedError{Code: service.GateRefusalAddresseeNotUser, Message: "@liam is not a person"}
 		}, status: http.StatusUnprocessableEntity, errorCode: service.GateRefusalAddresseeNotUser},
-		{name: "repeat of an answered ask", body: `{"to":"alex","question":"q?"}`, setup: func(e *turnHandlerEnv) {
+		{name: "repeat of an answered ask", body: `{"to":"owner","question":"q?"}`, setup: func(e *turnHandlerEnv) {
 			e.gate.refuse = &service.GateArmRefusedError{Code: service.GateRefusalRepeatAsk, Message: "already answered"}
 		}, status: http.StatusUnprocessableEntity, errorCode: service.GateRefusalRepeatAsk},
 	}
@@ -166,13 +166,13 @@ func TestTurnCommandHandler_AskHuman(t *testing.T) {
 	t.Run("created", func(t *testing.T) {
 		e := newTurnHandlerEnv()
 		status, body := callTurnHandler(t, e.h.AskHuman, e.agent, e.task.String(),
-			`{"to":"@alex","question":"Ship it?","recommended_default":"ship Monday","deadline":"`+deadline+`","soft":true,"canonical_key":"ship","supersedes":"the date","session_id":"s-1","turn_id":"t-1"}`)
+			`{"to":"@owner","question":"Ship it?","recommended_default":"ship Monday","deadline":"`+deadline+`","soft":true,"canonical_key":"ship","supersedes":"the date","session_id":"s-1","turn_id":"t-1"}`)
 		require.Equal(t, http.StatusCreated, status, body)
 		require.Len(t, e.gate.posted, 1)
 		assert.Equal(t, e.gate.posted[0].ID.String(), body["comment_id"])
 		wait := body["wait"].(map[string]any)
 		assert.Equal(t, "human", wait["kind"])
-		assert.Equal(t, "alex", wait["addressee"])
+		assert.Equal(t, "owner", wait["addressee"])
 		assert.Equal(t, "Ship it?", wait["question"])
 		assert.Equal(t, "comment:"+e.gate.posted[0].ID.String(), wait["human_gate_ref"])
 		cmd := e.store.committed[0]
@@ -401,7 +401,7 @@ func TestTurnCommandHandler_WaitForRefusalsNameTheField(t *testing.T) {
 		{"time relative until", `{"on":"time","until":"6h"}`, domain.CodeNaiveTime, "until_at", 422},
 		{"time no evidence", `{"on":"time","until_at":"` + future + `"}`, domain.CodeMissingEvidence, "event_ref, source and why", 422},
 		{"time long why", `{"on":"time","until_at":"` + future + `","event_ref":"nightly-export","source":"https://status.example.com","why":"` + strings.Repeat("я", 501) + `"}`, domain.CodeMissingEvidence, "why", 422},
-		{"time bad source", `{"on":"time","until_at":"` + future + `","event_ref":"nightly-export","source":"card:00000000","why":"the export publishes the file"}`, domain.CodeMissingEvidence, "source", 422},
+		{"time bad source", `{"on":"time","until_at":"` + future + `","event_ref":"nightly-export","source":"card:e944f91f","why":"the export publishes the file"}`, domain.CodeMissingEvidence, "source", 422},
 		{"unknown kind", `{"on":"someday"}`, domain.CodeInvalidTarget, "on must be", 422},
 		{"session_id too long", `{"on":"registered","registration":"receipt","session_id":"` + strings.Repeat("s", 201) + `"}`, "", "session_id must be at most 200 characters", 400},
 		{"turn_id too long", `{"on":"registered","registration":"receipt","turn_id":"` + strings.Repeat("t", 201) + `"}`, "", "turn_id must be at most 200 characters", 400},

@@ -112,7 +112,7 @@ type Document struct {
 	// Artifact.StorageURL — a domain field the storage layer fills in.
 	Body string `json:"body,omitempty" db:"-"`
 
-	// URL is the canonical deep-link, e.g. https://mesh.entire.host/d/<id>.
+	// URL is the canonical deep-link, e.g. https://mesh.example.invalid/d/<id>.
 	// Populated by HTTP handlers from request scheme+host, same pattern as
 	// Task.URL. Empty in non-HTTP contexts.
 	//

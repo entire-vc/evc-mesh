@@ -69,7 +69,7 @@ func TestAskAgent_RefusalsWriteNothing_DB(t *testing.T) {
 		APIKeyHash: "$2a$12$" + s, APIKeyPrefix: s, APIKeySHA256: "typed-" + uuid.New().String(),
 	}))
 
-	for _, to := range []string{"", "@", "alex", name, f.agent.String()} {
+	for _, to := range []string{"", "@", "owner", name, f.agent.String()} {
 		_, err := r.AskAgent(ctx, f.ask(to))
 		var oe *domain.OutcomeError
 		require.ErrorAs(t, err, &oe, "to=%q", to)

@@ -26,6 +26,9 @@ func lockGuardedRow(ctx context.Context, tx *sqlx.Tx, extensionID string, g doma
 	if err != nil {
 		return nil, err
 	}
+	if cur.HasPrivateAdmissionPin() {
+		return nil, apierror.Conflict("the extension is pinned by a private admission; repository mutations are refused")
+	}
 	if cur.Source != g.Source || cur.Version != g.Version || cur.CommitSHA != g.CommitSHA {
 		return nil, apierror.Conflict(fmt.Sprintf("the extension is now %s %s@%s, not the %s %s@%s the plan was made for; nothing was changed",
 			cur.Source, cur.Version, short(cur.CommitSHA), g.Source, g.Version, short(g.CommitSHA)))
@@ -90,8 +93,9 @@ func (r *InstalledExtensionRepo) MoveRepoToCatalog(ctx context.Context, ext *dom
 			previous_version = '', previous_snapshot = NULL,
 			previous_manifest = NULL, previous_commit_sha = '', previous_ref = '',
 			pending_version = '', pending_ref = '', pending_commit_sha = '', pending_manifest = NULL,
-			skipped_commit_sha = '', blocked = false, blocked_reason = '', updated_at = now()
-		WHERE extension_id = $1 AND source = 'repo'`,
+			skipped_commit_sha = '', blocked = false, blocked_reason = '',
+			metadata_revision = metadata_revision + 1, updated_at = now()
+		WHERE extension_id = $1 AND source = 'repo' AND NOT private_pending AND private_provenance IS NULL AND private_operation_id IS NULL`,
 		ext.ExtensionID, ext.Version, []byte(ext.Manifest), ext.CommitSHA, ext.ArtifactSHA256, string(ext.TrustLevel), catalogScope(ext.CatalogScope)); err != nil {
 		return err
 	}
@@ -154,8 +158,8 @@ func (r *RepoExtensionRepo) Repin(ctx context.Context, next *domain.InstalledExt
 			previous_ref        = CASE WHEN $7 THEN repo_ref   ELSE '' END,
 			repo_url = $2, repo_ref = $3, commit_sha = $4, version = $5, manifest = $6,
 			pending_version = '', pending_ref = '', pending_commit_sha = '', pending_manifest = NULL, skipped_commit_sha = '',
-			updated_at = now()
-		WHERE extension_id = $1 AND source = 'repo'`,
+			metadata_revision = metadata_revision + 1, updated_at = now()
+		WHERE extension_id = $1 AND source = 'repo' AND NOT private_pending AND private_provenance IS NULL AND private_operation_id IS NULL`,
 		next.ExtensionID, next.RepoURL, next.RepoRef, next.CommitSHA, next.Version, []byte(next.Manifest), keepPrevious); err != nil {
 		return err
 	}

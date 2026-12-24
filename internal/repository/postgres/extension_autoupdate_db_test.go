@@ -90,7 +90,10 @@ func newAutoUpdateEnv(t *testing.T, signWith ed25519.PrivateKey, pub ed25519.Pub
 	detail := map[string]any{"id": id, "releases": []any{map[string]any{"version": "0.1.0", "manifest": json.RawMessage(newManifest), "installable": true, "status": "published"}}}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/v1/mesh-extensions/catalog.json", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/api/v1/mesh-extensions/catalog.json", func(w http.ResponseWriter, r *http.Request) {
+		if serveExactReceipt(w, r, body, signWith, nil) {
+			return
+		}
 		w.Header().Set(catalog.SignatureHeader, sig)
 		_, _ = w.Write(body)
 	})

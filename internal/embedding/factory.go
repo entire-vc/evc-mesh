@@ -1,7 +1,7 @@
 package embedding
 
 import (
-	"log"
+	"log/slog"
 	"sync"
 
 	"github.com/entire-vc/evc-mesh/internal/config"
@@ -17,10 +17,11 @@ var truncationLogOnce sync.Once
 func reportTruncation(model string, promptTokens, maxTokens int) {
 	metrics.MemoryEmbedTruncatedTotal.WithLabelValues(model).Inc()
 	truncationLogOnce.Do(func() {
-		log.Printf("[embed] TRUNCATED: %s embedded only the first %d tokens (server window %d). "+
-			"Anything past the cut is invisible to semantic recall — the vector is real but partial. "+
-			"Track mesh_memory_embed_truncated_total; this line is logged once per process.",
-			model, promptTokens, maxTokens)
+		slog.Warn("embedding input truncated (logged once per process)",
+			"model", model,
+			"prompt_tokens", promptTokens,
+			"max_tokens", maxTokens,
+			"metric", "mesh_memory_embed_truncated_total")
 	})
 }
 

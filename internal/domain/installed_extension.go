@@ -3,8 +3,10 @@ package domain
 import (
 	"bytes"
 	"crypto/sha256"
+	"database/sql/driver"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -45,6 +47,44 @@ type ExtensionRepoState struct {
 	SkippedCommitSHA string `db:"skipped_commit_sha"`
 }
 
+// PrivateOperationInfo summarizes an active or owning private bootstrap
+// operation for the Updates tab.
+type PrivateOperationInfo struct {
+	OperationID uuid.UUID `json:"operation_id"`
+	AdmissionID uuid.UUID `json:"admission_id"`
+	State       string    `json:"state"`
+}
+
+// PrivateProvenance records that an installed extension row was reconciled from
+// a reviewed private bootstrap admission rather than a public catalog release.
+type PrivateProvenance struct {
+	Kind            string    `json:"kind"`
+	AdmissionID     uuid.UUID `json:"admission_id"`
+	AdmissionSHA256 string    `json:"admission_sha256"`
+	ArchiveSHA256   string    `json:"archive_sha256"`
+	SourceCommit    string    `json:"source_commit"`
+}
+
+// Scan implements sql.Scanner for nullable JSONB columns.
+func (p *PrivateProvenance) Scan(src any) error {
+	switch v := src.(type) {
+	case nil:
+		*p = PrivateProvenance{}
+		return nil
+	case []byte:
+		return json.Unmarshal(v, p)
+	case string:
+		return json.Unmarshal([]byte(v), p)
+	default:
+		return fmt.Errorf("unsupported scan type %T for PrivateProvenance", src)
+	}
+}
+
+// Value implements driver.Valuer.
+func (p PrivateProvenance) Value() (driver.Value, error) {
+	return json.Marshal(p)
+}
+
 // InstalledExtension is a row of installed_extensions (instance level).
 type InstalledExtension struct {
 	ExtensionID    string              `db:"extension_id"`
@@ -59,13 +99,23 @@ type InstalledExtension struct {
 	// CatalogScope is "scoped" for a catalog install taken from an exact
 	// receipt: it is pinned to that version (autoupdate and the default
 	// catalogue's latest never move it). "default" otherwise.
-	CatalogScope    string     `db:"catalog_scope"`
-	InstalledBy     *uuid.UUID `db:"installed_by"`
-	PreviousVersion string     `db:"previous_version"`
-	Blocked         bool       `db:"blocked"`
-	BlockedReason   string     `db:"blocked_reason"`
-	CreatedAt       time.Time  `db:"created_at"`
-	UpdatedAt       time.Time  `db:"updated_at"`
+	CatalogScope       string             `db:"catalog_scope"`
+	InstalledBy        *uuid.UUID         `db:"installed_by"`
+	PreviousVersion    string             `db:"previous_version"`
+	Blocked            bool               `db:"blocked"`
+	BlockedReason      string             `db:"blocked_reason"`
+	MetadataRevision   int64              `db:"metadata_revision"`
+	PrivatePending     bool               `db:"private_pending"`
+	PrivateProvenance  *PrivateProvenance `db:"private_provenance"`
+	PrivateOperationID *uuid.UUID         `db:"private_operation_id"`
+	CreatedAt          time.Time          `db:"created_at"`
+	UpdatedAt          time.Time          `db:"updated_at"`
+}
+
+// HasPrivateAdmissionPin reports whether the installed row is pinned to a
+// private bootstrap admission or has a private admission transition pending.
+func (e *InstalledExtension) HasPrivateAdmissionPin() bool {
+	return e != nil && (e.PrivatePending || e.PrivateProvenance != nil || e.PrivateOperationID != nil)
 }
 
 // CatalogSnapshot is everything an update of a source=catalog row replaced,

@@ -50,9 +50,9 @@ func TestRBAC_MemoryMaintenance_HumanRoleMatrix(t *testing.T) {
 // TestRBAC_MemoryMaintenance_TrustedAgentCanRebuildIndex is the fleet-op path:
 // mesh-embed-backfill.sh and rechunk-prod-corpus.sh call these routes under a
 // plain X-Agent-Key (no OAuthConnectorUserID in context), which is
-// agentPerms' fast path, not a workspace-role lookup. (The hourly
-// vc.entire.memory-reindex launchd job and mesh-embed-healthcheck.sh are NOT
-// callers of these routes: the launchd job only rewrites local MEMORY.md
+// agentPerms' fast path, not a workspace-role lookup. (The hourly local
+// memory-reindex cron job and mesh-embed-healthcheck.sh are NOT
+// callers of these routes: the cron job only rewrites local MEMORY.md
 // shards, and mesh-embed-healthcheck.sh calls the embedding provider's own
 // endpoint directly, not mesh-api.) This is why PermMemoryIndex had to be added to
 // agentPerms deliberately (see its doc comment in rbac.go) rather than left

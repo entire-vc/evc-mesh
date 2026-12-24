@@ -100,7 +100,7 @@ describe("content that already exists in production", () => {
   });
 
   it("keeps a blockquote a blockquote", async () => {
-    const c = await renderMd("> Pavel: «Docs + потом всё остальное»");
+    const c = await renderMd("> Alice: «Docs + потом всё остальное»");
 
     expect(c.querySelector("blockquote")?.textContent).toContain("Docs");
   });

@@ -127,21 +127,21 @@ describe("DropdownMenuContent viewport containment", () => {
 });
 
 describe("DropdownMenu keyboard", () => {
-  it("Escape closes the open list and returns focus to the trigger", () => {
+  it("Escape closes the open list and returns focus to the trigger (#a9cdedd8)", () => {
     render(
       <DropdownMenu>
         <DropdownMenuTrigger>Agent</DropdownMenuTrigger>
         <DropdownMenuContent>
-          <DropdownMenuItem tabIndex={0}>Riker</DropdownMenuItem>
+          <DropdownMenuItem tabIndex={0}>Alice</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>,
     );
     const trigger = screen.getByRole("button", { name: "Agent" });
     fireEvent.click(trigger);
-    const item = screen.getByRole("menuitem", { name: "Riker" });
+    const item = screen.getByRole("menuitem", { name: "Alice" });
     item.focus();
     fireEvent.keyDown(item, { key: "Escape" });
-    expect(screen.queryByRole("menuitem", { name: "Riker" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Alice" })).toBeNull();
     expect(document.activeElement).toBe(trigger);
   });
 
@@ -171,7 +171,7 @@ describe("DropdownMenu keyboard", () => {
         <DropdownMenu>
           <DropdownMenuTrigger>Agent</DropdownMenuTrigger>
           <DropdownMenuContent>
-            <DropdownMenuItem>Riker</DropdownMenuItem>
+            <DropdownMenuItem>Alice</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </>,
@@ -179,7 +179,7 @@ describe("DropdownMenu keyboard", () => {
     const trigger = screen.getByRole("button", { name: "Agent" });
     fireEvent.click(trigger);
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "a" });
-    expect(screen.getByRole("menuitem", { name: "Riker" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Alice" })).toBeTruthy();
     fireEvent.click(trigger);
     const other = screen.getByLabelText("elsewhere");
     other.focus();

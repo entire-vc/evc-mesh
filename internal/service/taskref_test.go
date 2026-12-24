@@ -41,13 +41,13 @@ func TestExtractTaskRefs_RecognisedSpellings(t *testing.T) {
 		},
 		{
 			name:     "task URL with full uuid",
-			text:     "see https://mesh.entire.host/t/" + testUUID + " for context",
+			text:     "see https://mesh.example.invalid/t/" + testUUID + " for context",
 			wantKind: RefKindURL,
 			wantFull: testUUID,
 		},
 		{
 			name:      "task URL with short id",
-			text:      "https://mesh.entire.host/t/" + testShort,
+			text:      "https://mesh.example.invalid/t/" + testShort,
 			wantKind:  RefKindURL,
 			wantShort: testShort,
 		},

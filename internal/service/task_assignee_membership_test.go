@@ -272,7 +272,7 @@ func TestAssigneeEnrolment_UserAssigneeEnrolledOnMove(t *testing.T) {
 
 	userRepo := NewMockUserRepository()
 	wsID := uuid.New()
-	userRepo.AddUser(wsID, &domain.User{ID: userID, Username: "pavel"})
+	userRepo.AddUser(wsID, &domain.User{ID: userID, Username: "owner"})
 	svc.userRepo = userRepo
 
 	fromID, toID := uuid.New(), uuid.New()
@@ -347,7 +347,7 @@ func TestAssigneeEnrolment_SubtaskToUserWithMistypedAssigneeType(t *testing.T) {
 	svc, taskRepo, statusRepo, projRepo, pmRepo := env.svc, env.tasks, env.statuses, env.projects, env.members
 
 	userRepo := NewMockUserRepository()
-	userRepo.AddUser(wsID, &domain.User{ID: humanID, Username: "pavel"})
+	userRepo.AddUser(wsID, &domain.User{ID: humanID, Username: "owner"})
 	svc.userRepo = userRepo
 
 	todoID := uuid.New()
@@ -549,7 +549,7 @@ func TestReviewerEnrolment_UserReviewerEnrolledOnUpdate(t *testing.T) {
 	svc, taskRepo, projRepo, pmRepo := env.svc, env.tasks, env.projects, env.members
 
 	userRepo := NewMockUserRepository()
-	userRepo.AddUser(wsID, &domain.User{ID: reviewerID, Username: "pavel"})
+	userRepo.AddUser(wsID, &domain.User{ID: reviewerID, Username: "owner"})
 	svc.userRepo = userRepo
 
 	projRepo.items[projectID] = &domain.Project{ID: projectID, WorkspaceID: wsID}
@@ -664,7 +664,7 @@ func TestReviewerEnrolment_UserReviewerEnrolledOnCreate(t *testing.T) {
 	svc, projRepo, pmRepo := env.svc, env.projects, env.members
 
 	userRepo := NewMockUserRepository()
-	userRepo.AddUser(wsID, &domain.User{ID: reviewerID, Username: "pavel"})
+	userRepo.AddUser(wsID, &domain.User{ID: reviewerID, Username: "owner"})
 	svc.userRepo = userRepo
 
 	projRepo.items[projectID] = &domain.Project{ID: projectID, WorkspaceID: wsID}

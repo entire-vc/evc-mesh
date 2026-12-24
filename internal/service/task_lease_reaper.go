@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -182,7 +182,7 @@ func (r *checkoutLeaseReaper) returnToTodo(ctx context.Context, tasks []domain.T
 			todoStatusCache[task.ProjectID] = todoID
 		}
 		if todoID == nil {
-			log.Printf("[lease-reaper] no todo status for project %s, skipping task %s", task.ProjectID, task.ID)
+			slog.Warn("lease reaper: no todo status for project, skipping task", "project_id", task.ProjectID, "task_id", task.ID)
 			continue
 		}
 
@@ -191,7 +191,7 @@ func (r *checkoutLeaseReaper) returnToTodo(ctx context.Context, tasks []domain.T
 			if errors.As(err, &conflict) {
 				continue // renewed/changed candidates are normal skips
 			}
-			log.Printf("[lease-reaper] failed to move task %s to todo: %v", task.ID, err)
+			slog.Warn("lease reaper: failed to move task to todo", "task_id", task.ID, "error", err)
 			continue
 		}
 
@@ -208,7 +208,7 @@ func (r *checkoutLeaseReaper) returnToTodo(ctx context.Context, tasks []domain.T
 func (r *checkoutLeaseReaper) findTodoStatusID(ctx context.Context, projectID uuid.UUID) *uuid.UUID {
 	statuses, err := r.statusRepo.ListByProject(ctx, projectID)
 	if err != nil {
-		log.Printf("[lease-reaper] cannot list statuses for project %s: %v", projectID, err)
+		slog.Warn("lease reaper: cannot list statuses for project", "project_id", projectID, "error", err)
 		return nil
 	}
 	for i := range statuses {
@@ -236,7 +236,7 @@ func (r *checkoutLeaseReaper) postSystemComment(ctx context.Context, task *domai
 		CreatedAt:    timeNow(),
 	}
 	if err := r.commentRepo.Create(ctx, comment); err != nil {
-		log.Printf("[lease-reaper] warning: failed to post comment on task %s: %v", task.ID, err)
+		slog.Warn("lease reaper: failed to post comment", "task_id", task.ID, "error", err)
 	}
 }
 
@@ -260,7 +260,7 @@ func (r *checkoutLeaseReaper) logLeaseActivity(ctx context.Context, task *domain
 		wsID = proj.WorkspaceID
 	}
 	if wsID == uuid.Nil {
-		log.Printf("[lease-reaper] WARNING: could not resolve workspace_id for project %s, skipping activity log", task.ProjectID)
+		slog.Warn("lease reaper: could not resolve workspace_id for project, skipping activity log", "project_id", task.ProjectID)
 		return
 	}
 
@@ -285,7 +285,7 @@ func (r *checkoutLeaseReaper) logLeaseActivity(ctx context.Context, task *domain
 		CreatedAt:   timeNow(),
 	}
 	if err := r.activityRepo.Create(ctx, entry); err != nil {
-		log.Printf("[lease-reaper] WARNING: failed to log %s for task %s: %v", action, task.ID, err)
+		slog.Warn("lease reaper: failed to log activity", "action", action, "task_id", task.ID, "error", err)
 	}
 }
 
@@ -359,7 +359,7 @@ func (r *checkoutLeaseReaper) handBack(ctx context.Context, tasks []domain.Task,
 			// workspace-wide re-feed of every stale card.
 			blocking, err := r.blocksOpenDependent(ctx, &task)
 			if err != nil {
-				log.Printf("[lease-reaper] cannot read dependents of task %s, leaving it for the next tick: %v", task.ID, err)
+				slog.Warn("lease reaper: cannot read dependents of task, leaving for next tick", "task_id", task.ID, "error", err)
 				continue
 			}
 			if blocking {
@@ -483,7 +483,7 @@ func (r *checkoutLeaseReaper) midPipelineFor(ctx context.Context, projectID uuid
 	wfResp, err := r.rulesSvc.GetProjectWorkflowRules(ctx, projectID, nil)
 	if err != nil || wfResp == nil {
 		if err != nil {
-			log.Printf("[lease-reaper] cannot read workflow rules for project %s, not parking: %v", projectID, err)
+			slog.Warn("lease reaper: cannot read workflow rules for project, not parking", "project_id", projectID, "error", err)
 		}
 		return nil
 	}
@@ -503,8 +503,7 @@ func (r *checkoutLeaseReaper) parkTask(ctx context.Context, task *domain.Task, d
 		// rather than skipping the task, so a project that opts into parking but
 		// has no backlog status still gets its stalled cards handed back instead
 		// of left in_progress forever.
-		log.Printf("[lease-reaper] project %s has no backlog status, returning task %s to todo instead of parking",
-			task.ProjectID, task.ID)
+		slog.Warn("lease reaper: project has no backlog status, returning task to todo instead of parking", "project_id", task.ProjectID, "task_id", task.ID)
 		return r.returnToTodo(ctx, []domain.Task{*task}, activityCheckoutUnleasedReturned, grace...) == 1
 	}
 
@@ -537,7 +536,7 @@ func (r *checkoutLeaseReaper) parkTask(ctx context.Context, task *domain.Task, d
 		if errors.As(err, &conflict) {
 			return false
 		}
-		log.Printf("[lease-reaper] failed to park task %s in backlog: %v", task.ID, err)
+		slog.Warn("lease reaper: failed to park task in backlog", "task_id", task.ID, "error", err)
 		return false
 	}
 
@@ -553,7 +552,7 @@ func (r *checkoutLeaseReaper) parkTask(ctx context.Context, task *domain.Task, d
 func (r *checkoutLeaseReaper) findStatusIDByCategory(ctx context.Context, projectID uuid.UUID, cat domain.StatusCategory) *uuid.UUID {
 	statuses, err := r.statusRepo.ListByProject(ctx, projectID)
 	if err != nil {
-		log.Printf("[lease-reaper] cannot list statuses for project %s: %v", projectID, err)
+		slog.Warn("lease reaper: cannot list statuses for project", "project_id", projectID, "error", err)
 		return nil
 	}
 	for i := range statuses {

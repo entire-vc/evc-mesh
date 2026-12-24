@@ -6,9 +6,9 @@ describe("toPreviewText", () => {
   // the bug the user actually saw is back.
   it("flattens the reported notification body", () => {
     const raw =
-      "---\n\n❓ **Blocking @pavel**: нужен один из двух вариантов, чтобы двигаться дальше.";
+      "---\n\n❓ **Blocking @owner**: нужен один из двух вариантов, чтобы двигаться дальше.";
     expect(toPreviewText(raw)).toBe(
-      "❓ Blocking @pavel: нужен один из двух вариантов, чтобы двигаться дальше.",
+      "❓ Blocking @owner: нужен один из двух вариантов, чтобы двигаться дальше.",
     );
   });
 

@@ -10,6 +10,7 @@ func registerWorkspaceRoutes(deps *apiDeps) {
 	workspaceExportHandler := deps.workspaceExportHandler
 	workspaceHandler := deps.workspaceHandler
 	runtimeHandler := deps.runtimeHandler
+	runnerPrivateAdmissionHandler := deps.runnerPrivateAdmissionHandler
 	workspaceMemberHandler := deps.workspaceMemberHandler
 	agentWorkspaceGrantHandler := deps.agentWorkspaceGrantHandler
 	inviteHandler := deps.inviteHandler
@@ -89,6 +90,7 @@ func registerWorkspaceRoutes(deps *apiDeps) {
 	// Quota history of the Runner pools (analytics widget): same readers as the
 	// Runner catalog, re-checked in the repository.
 	api.GET("/workspaces/:ws_id/analytics/quota", runtimeHandler.QuotaAnalytics)
+	api.GET("/workspaces/:ws_id/analytics/quota/current", runtimeHandler.QuotaCurrent)
 	api.POST("/workspaces/:ws_id/runtime/controllers/:controller_ref/report", runtimeHandler.Report)
 	api.GET("/workspaces/:ws_id/runtime/controllers/:controller_ref/desired", runtimeHandler.Desired)
 	api.POST("/workspaces/:ws_id/runtime/controllers/:controller_ref/quota-observations", runtimeHandler.ReportQuota)
@@ -99,15 +101,38 @@ func registerWorkspaceRoutes(deps *apiDeps) {
 	api.POST("/workspaces/:ws_id/runtime/artifacts/:provenance_artifact_id/provenance", runtimeHandler.Provenance)
 	api.GET("/workspaces/:ws_id/runtime/bindings/:binding_id", runtimeHandler.Binding)
 	api.PUT("/workspaces/:ws_id/runtime/bindings/:binding_id/admission", runtimeHandler.Admit, rbac(mw.PermManageMembers))
+	api.GET("/workspaces/:ws_id/runtime/bindings/:binding_id/task-admission", runtimeHandler.TaskAdmission)
+	api.PUT("/workspaces/:ws_id/runtime/bindings/:binding_id/task-admission", runtimeHandler.SetTaskAdmission, rbac(mw.PermManageMembers))
 	// :ws_id is the receiver; the resource owner comes from the query and its admin
 	// check runs in the repo transaction, so there is no receiver-side role gate.
 	api.PUT("/workspaces/:ws_id/runtime/bindings/:binding_id/policy", runtimeHandler.SetPolicy)
+	api.PUT("/workspaces/:ws_id/runtime/bindings/:binding_id/reservation-limit", runtimeHandler.SetReservationLimit)
 	api.POST("/workspaces/:ws_id/runtime/bindings/:binding_id/preview", runtimeHandler.Preview)
+	api.POST("/workspaces/:ws_id/runtime/bindings/:binding_id/google-stage-receipt", runtimeHandler.GoogleStageReceipt)
+	api.PUT("/workspaces/:ws_id/runtime/google-stage/native-attestation", runtimeHandler.SaveGoogleStageNative)
+	api.PUT("/workspaces/:ws_id/runtime/google-stage/spend-attestation", runtimeHandler.SaveGoogleStageSpend)
+	api.POST("/workspaces/:ws_id/runtime/bindings/:binding_id/ops-prechange-assignments", runtimeHandler.AssignOpsPrechange)
+	api.GET("/workspaces/:ws_id/runtime/bindings/:binding_id/reservations", runtimeHandler.ListReservations)
+	api.POST("/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/check-capacity", runtimeHandler.CheckW3Capacity)
 	api.POST("/workspaces/:ws_id/runtime/bindings/:binding_id/reservations", runtimeHandler.AcquireReservation)
 	api.GET("/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id", runtimeHandler.GetReservation)
 	api.POST("/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id/consume", runtimeHandler.ConsumeReservation)
 	api.POST("/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id/renew", runtimeHandler.RenewReservation)
 	api.POST("/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id/release", runtimeHandler.ReleaseReservation)
+	api.POST("/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id/ops-prechange-ship", runtimeHandler.PublishOpsPrechangeSHIP)
+	api.PUT("/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id/ops-prechange-completion", runtimeHandler.RecordOpsPrechangeCompletion)
+	api.POST("/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id/ops-prechange-completion/verify", runtimeHandler.VerifyOpsPrechangeCompletion)
+	// Scoped private bootstrap admission routes (Mesh Doc 577f22cf / 0111f020).
+	// Default OFF; plain agent keys only, exact operator-configured policy roles.
+	api.POST("/workspaces/:ws_id/runner-private-admissions", runnerPrivateAdmissionHandler.Submit)
+	api.GET("/workspaces/:ws_id/runner-private-admissions/:admission_id", runnerPrivateAdmissionHandler.GetAdmission)
+	api.POST("/workspaces/:ws_id/runner-private-admissions/:admission_id/revoke", runnerPrivateAdmissionHandler.Revoke)
+	api.POST("/workspaces/:ws_id/runner-private-admissions/:admission_id/preflight", runnerPrivateAdmissionHandler.Preflight)
+	api.POST("/workspaces/:ws_id/runner-private-admissions/:admission_id/operations", runnerPrivateAdmissionHandler.BeginOperation)
+	api.GET("/workspaces/:ws_id/runner-private-admissions/:admission_id/operations/:operation_id", runnerPrivateAdmissionHandler.GetOperation)
+	api.POST("/workspaces/:ws_id/runner-private-admissions/:admission_id/operations/:operation_id/reconcile", runnerPrivateAdmissionHandler.Reconcile)
+	api.POST("/workspaces/:ws_id/runner-private-admissions/:admission_id/operations/:operation_id/rollback", runnerPrivateAdmissionHandler.Rollback)
+	api.GET("/workspaces/:ws_id/runner-private-admissions/:admission_id/receipts/:receipt_id", runnerPrivateAdmissionHandler.GetReceipt)
 	api.POST("/workspaces/:ws_id/agent-grants", agentWorkspaceGrantHandler.Invite, rbac(mw.PermManageMembers))
 	api.PATCH("/workspaces/:ws_id/agent-grants/:grant_id", agentWorkspaceGrantHandler.UpdateRole, rbac(mw.PermManageMembers))
 	api.DELETE("/workspaces/:ws_id/agent-grants/:grant_id", agentWorkspaceGrantHandler.Revoke, rbac(mw.PermManageMembers))

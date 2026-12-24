@@ -11,7 +11,7 @@
  * Text used to fall into "external", which is the bug this exists to fix: a
  * `.md` handed to a browser is shown as raw source, because browsers do not
  * render markdown. It also handed `text/html` to a tab on OUR origin — the
- * artifact bucket is proxied at `https://mesh.entire.host/s3/...`, same origin
+ * artifact bucket is proxied at `https://mesh.example.invalid/s3/...`, same origin
  * as the app — so an uploaded page ran its own script with the reader's
  * session. Routing text through our own escaped renderer removes that path.
  */

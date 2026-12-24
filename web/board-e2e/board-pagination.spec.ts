@@ -49,8 +49,27 @@ test.beforeEach(async ({ page, request, context }, info) => {
   currentTag = `${info.testId}-${info.repeatEachIndex}`;
   await instrument(context, currentTag);
   await request.post(FIXTURE, { data: { mode: "normal" } });
+  await page.route(`**/api/v1/projects/${PROJECT_ID}/views`, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        views: [
+          { id: "v-page-one", name: "Filter page one", view_type: "board", is_shared: false, filters: { search: "Content task 00", show_closed: true, show_subtasks: true } },
+          { id: "v-page-two", name: "Filter page two", view_type: "board", filters: { search: "Done from page two", show_closed: true, show_subtasks: true }, is_shared: false },
+        ],
+        count: 2,
+      }),
+    }),
+  );
   await page.addInitScript(() => localStorage.setItem("mesh_board_filters_pagination-project", JSON.stringify({ showClosed: true, showSubtasks: true })));
 });
+
+const applySavedFilter = async (page: Page, name: string) => {
+  await page.locator('.mesh-project-tabs button[aria-haspopup="menu"]').click();
+  await page.getByText(name, { exact: true }).click();
+  await page.keyboard.press("Escape");
+};
 
 // ContentHub fixture: 331 tasks — 39 open, 282 Done, 10 Cancelled.
 test("open work complete, Done is the latest 200 of 282 and loads more on demand", async ({ page, request }) => {
@@ -62,9 +81,9 @@ test("open work complete, Done is the latest 200 of 282 and loads more on demand
   await expect(done.getByTestId("closed-slice")).toContainText("Showing latest 200 of 282");
   await expect(page.getByText("Done from page two", { exact: true })).toHaveCount(0);
   // A filter on a partial column: "at least" what matched among loaded cards.
-  await page.getByRole("textbox", { name: "Search tasks" }).fill("Content task 00");
+  await applySavedFilter(page, "Filter page one");
   await expect(done.getByTestId("column-count")).toHaveText("10+");
-  await page.getByRole("textbox", { name: "Search tasks" }).fill("");
+  await page.getByRole("button", { name: "Clear search filter: Content task 00" }).click();
   await done.getByRole("button", { name: "Load more" }).click();
   await expect(page.locator('[data-testid="task-card"]')).toHaveCount(331);
   await expect(page.getByText("Done from page two", { exact: true })).toBeAttached();
@@ -74,10 +93,10 @@ test("open work complete, Done is the latest 200 of 282 and loads more on demand
   await expect.poll(async () => (await taskCalls(request)).length).toBe(4);
   await expect(page.locator('[data-testid="task-card"]')).toHaveCount(331);
   await expect(done.getByTestId("column-count")).toHaveText("282");
-  await page.getByRole("textbox", { name: "Search tasks" }).fill("Done from page two");
+  await applySavedFilter(page, "Filter page two");
   await expect(page.locator('[data-testid="task-card"]')).toHaveCount(1);
   await expect(done.getByTestId("column-count")).toHaveText("1");
-  await page.getByRole("textbox", { name: "Search tasks" }).fill("");
+  await page.getByRole("button", { name: "Clear search filter: Done from page two" }).click();
   await page.getByRole("button", { name: "Subtasks", exact: true }).click();
   await expect(page.locator('[data-testid="task-card"]')).toHaveCount(330);
   await expect(done.getByTestId("column-count")).toHaveText("281");

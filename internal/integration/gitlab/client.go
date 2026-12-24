@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	urlpkg "net/url"
 	"regexp"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
+	"github.com/entire-vc/evc-mesh/internal/netutil"
 )
 
 // MergeRequestState is the live state of a merge request as reported by the
@@ -54,11 +56,12 @@ const defaultTimeout = 8 * time.Second
 type Client struct {
 	httpClient *http.Client
 	token      string
-	baseURL    string // e.g. "https://gitlab.example.invalid" — self-hosted, so unlike GitHub there is no fixed default.
+	baseURL    string // e.g. "https://git.example.invalid" — self-hosted, so unlike GitHub there is no fixed default.
+	initErr    error
 }
 
 // NewClient creates a Client for a self-hosted GitLab instance at baseURL
-// (e.g. "https://gitlab.example.invalid", scheme required, no trailing slash
+// (e.g. "https://git.example.invalid", scheme required, no trailing slash
 // needed — one is stripped if present). token authenticates as a GitLab
 // personal/project access token; our self-hosted instance has no public
 // anonymous-read equivalent to GitHub's 60 req/hour (a private project
@@ -67,11 +70,27 @@ type Client struct {
 // client an empty token here means every private-project lookup fails, not
 // merely a lower rate limit.
 func NewClient(baseURL, token string) *Client {
-	return &Client{
-		httpClient: &http.Client{Timeout: defaultTimeout},
-		token:      token,
-		baseURL:    strings.TrimRight(baseURL, "/"),
+	httpClient := netutil.NewSafeHTTPClientFromEnv(defaultTimeout)
+	u, err := netutil.ValidateHTTPURL(baseURL)
+	if err != nil {
+		return &Client{
+			httpClient: httpClient,
+			token:      token,
+			initErr:    fmt.Errorf("gitlab: invalid base URL: %w", err),
+		}
 	}
+	return &Client{
+		httpClient: httpClient,
+		token:      token,
+		baseURL:    strings.TrimRight(u.String(), "/"),
+	}
+}
+
+func (c *Client) ready() error {
+	if c == nil {
+		return fmt.Errorf("gitlab client is nil")
+	}
+	return c.initErr
 }
 
 type mergeRequestResponse struct {
@@ -83,6 +102,9 @@ type mergeRequestResponse struct {
 // project the token may not see; asking for the project itself tells the two
 // apart. An error means GitLab gave no usable answer (transport, 5xx).
 func (c *Client) ProjectVisible(ctx context.Context, projectPath string) (bool, error) {
+	if err := c.ready(); err != nil {
+		return false, err
+	}
 	endpoint := fmt.Sprintf("%s/api/v4/projects/%s", c.baseURL, urlpkg.PathEscape(projectPath))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
 	if err != nil {
@@ -109,6 +131,9 @@ func (c *Client) ProjectVisible(ctx context.Context, projectPath string) (bool, 
 // GetPipelineStatus verifies the exact pipeline on the configured GitLab host.
 // No caller-supplied host or reported status is trusted.
 func (c *Client) GetPipelineStatus(ctx context.Context, projectPath string, id int) (string, error) {
+	if err := c.ready(); err != nil {
+		return "", err
+	}
 	endpoint := fmt.Sprintf("%s/api/v4/projects/%s/pipelines/%d", c.baseURL, urlpkg.PathEscape(projectPath), id)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
 	if err != nil {
@@ -145,6 +170,9 @@ func (c *Client) GetPipelineStatus(ctx context.Context, projectPath string, id i
 // form is what a merge request's own web URL already gives us, so no extra
 // lookup is needed to resolve a numeric id first).
 func (c *Client) GetMergeRequestState(ctx context.Context, projectPath string, iid int) (MergeRequestState, error) {
+	if err := c.ready(); err != nil {
+		return MergeRequestState{}, err
+	}
 	url := fmt.Sprintf("%s/api/v4/projects/%s/merge_requests/%d", c.baseURL, urlpkg.PathEscape(projectPath), iid)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
@@ -188,7 +216,7 @@ func (c *Client) GetMergeRequestState(ctx context.Context, projectPath string, i
 var mrURLPattern = regexp.MustCompile(`^https?://[^/\s]+/(.+?)/-/merge_requests/(\d+)`)
 
 // ParseMergeRequestURL extracts (projectPath, iid) from a GitLab merge
-// request URL such as "https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/123".
+// request URL such as "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/123".
 // Returns ok=false for anything that doesn't match GitLab's "-/merge_requests/"
 // URL grammar — GitHub links, commit/branch links, or a malformed URL all
 // fall through here rather than erroring, since the caller's fallback (use
@@ -218,6 +246,9 @@ type HeadPipeline struct {
 // MR has no pipeline, e.g. a project without CI. Only the configured host is
 // contacted, so the result can be stored as the link's pipeline state.
 func (c *Client) GetMergeRequestHeadPipeline(ctx context.Context, projectPath string, iid int) (HeadPipeline, bool, error) {
+	if err := c.ready(); err != nil {
+		return HeadPipeline{}, false, err
+	}
 	endpoint := fmt.Sprintf("%s/api/v4/projects/%s/merge_requests/%d", c.baseURL, urlpkg.PathEscape(projectPath), iid)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
 	if err != nil {
@@ -255,10 +286,17 @@ func (c *Client) GetMergeRequestHeadPipeline(ctx context.Context, projectPath st
 // state, the head commit and the head pipeline. Read from the configured host
 // only, so it can be stored as the link's synced HEAD and pipeline.
 type MergeRequestEvidence struct {
-	State        string // "opened" | "closed" | "merged" | "locked"
-	SHA          string // head commit of the MR (sha field)
-	WebURL       string // GitLab's canonical URL of this MR
-	HeadPipeline *HeadPipeline
+	ProjectID       int
+	SourceProjectID int
+	IID             int
+	AuthorID        int
+	ReviewerIDs     []int
+	Draft           *bool
+	Labels          []string
+	State           string // "opened" | "closed" | "merged" | "locked"
+	SHA             string // head commit of the MR (sha field)
+	WebURL          string // GitLab's canonical URL of this MR
+	HeadPipeline    *HeadPipeline
 	// MergedAt is GitLab's merged_at in UTC; nil when GitLab does not report
 	// one (an MR that is not merged, or a value that does not parse).
 	MergedAt *time.Time
@@ -274,44 +312,108 @@ type MergeRequestEvidenceSource interface {
 // GET /api/v4/projects/:id/merge_requests/:iid. HeadPipeline is nil when the
 // MR has no pipeline.
 func (c *Client) GetMergeRequestEvidence(ctx context.Context, projectPath string, iid int) (MergeRequestEvidence, error) {
-	endpoint := fmt.Sprintf("%s/api/v4/projects/%s/merge_requests/%d", c.baseURL, urlpkg.PathEscape(projectPath), iid)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
-	if err != nil {
-		return MergeRequestEvidence{}, fmt.Errorf("build gitlab mr request: %w", err)
+	return c.getMergeRequestEvidence(ctx, projectPath, iid, false)
+}
+
+func (c *Client) getMergeRequestEvidence(ctx context.Context, projectPath string, iid int, pinned bool) (MergeRequestEvidence, error) {
+	if err := c.ready(); err != nil {
+		return MergeRequestEvidence{}, err
 	}
-	req.Header.Set("Accept", "application/json")
-	if c.token != "" {
-		req.Header.Set("PRIVATE-TOKEN", c.token)
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return MergeRequestEvidence{}, fmt.Errorf("gitlab mr request %s!%d: %w", projectPath, iid, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return MergeRequestEvidence{}, fmt.Errorf("gitlab mr request %s!%d: unexpected status %d", projectPath, iid, resp.StatusCode)
-	}
+	path := fmt.Sprintf("/api/v4/projects/%s/merge_requests/%d", urlpkg.PathEscape(projectPath), iid)
 	var body struct {
-		IID          int    `json:"iid"`
-		State        string `json:"state"`
-		SHA          string `json:"sha"`
-		WebURL       string `json:"web_url"`
-		MergedAt     string `json:"merged_at"`
+		ProjectID       int      `json:"project_id"`
+		SourceProjectID int      `json:"source_project_id"`
+		IID             int      `json:"iid"`
+		Draft           *bool    `json:"draft"`
+		Labels          []string `json:"labels"`
+		State           string   `json:"state"`
+		SHA             string   `json:"sha"`
+		WebURL          string   `json:"web_url"`
+		MergedAt        string   `json:"merged_at"`
+		Author          struct {
+			ID int `json:"id"`
+		} `json:"author"`
+		Reviewers []struct {
+			ID int `json:"id"`
+		} `json:"reviewers"`
 		HeadPipeline *struct {
 			ID     int64  `json:"id"`
 			Status string `json:"status"`
 			SHA    string `json:"sha"`
 		} `json:"head_pipeline"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return MergeRequestEvidence{}, fmt.Errorf("decode gitlab mr response %s!%d: %w", projectPath, iid, err)
+	if pinned {
+		if err := c.readPinnedJSON(ctx, path, &body); err != nil {
+			return MergeRequestEvidence{}, err
+		}
+	} else {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, http.NoBody)
+		if err != nil {
+			return MergeRequestEvidence{}, fmt.Errorf("build gitlab mr request: %w", err)
+		}
+		req.Header.Set("Accept", "application/json")
+		if c.token != "" {
+			req.Header.Set("PRIVATE-TOKEN", c.token)
+		}
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			return MergeRequestEvidence{}, fmt.Errorf("gitlab mr request %s!%d: %w", projectPath, iid, err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return MergeRequestEvidence{}, fmt.Errorf("gitlab mr request %s!%d: unexpected status %d", projectPath, iid, resp.StatusCode)
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			return MergeRequestEvidence{}, fmt.Errorf("decode gitlab mr response %s!%d: %w", projectPath, iid, err)
+		}
+		if body.IID != iid {
+			return MergeRequestEvidence{}, fmt.Errorf("gitlab mr response %s!%d: iid mismatch (%d)", projectPath, iid, body.IID)
+		}
+		body.SHA = strings.TrimSpace(body.SHA)
 	}
-	if body.IID != iid {
-		return MergeRequestEvidence{}, fmt.Errorf("gitlab mr response %s!%d: iid mismatch (%d)", projectPath, iid, body.IID)
+	ev := MergeRequestEvidence{
+		ProjectID: body.ProjectID, SourceProjectID: body.SourceProjectID, IID: body.IID, AuthorID: body.Author.ID, Draft: body.Draft, Labels: body.Labels,
+		State: body.State, SHA: body.SHA, WebURL: body.WebURL, MergedAt: domain.ParseVCSProviderTime(body.MergedAt),
 	}
-	ev := MergeRequestEvidence{State: body.State, SHA: strings.TrimSpace(body.SHA), WebURL: body.WebURL, MergedAt: domain.ParseVCSProviderTime(body.MergedAt)}
+	for _, reviewer := range body.Reviewers {
+		ev.ReviewerIDs = append(ev.ReviewerIDs, reviewer.ID)
+	}
 	if hp := body.HeadPipeline; hp != nil && hp.ID != 0 && hp.Status != "" {
 		ev.HeadPipeline = &HeadPipeline{ID: hp.ID, Status: hp.Status, SHA: strings.TrimSpace(hp.SHA)}
 	}
 	return ev, nil
+}
+
+func (c *Client) readPinnedJSON(ctx context.Context, path string, out any) error {
+	if err := c.ready(); err != nil {
+		return err
+	}
+	if c.token == "" {
+		return fmt.Errorf("pinned GitLab reads require authentication")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, http.NoBody)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("PRIVATE-TOKEN", c.token)
+	client := *c.httpClient
+	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("pinned GitLab read returned HTTP %d", resp.StatusCode)
+	}
+	const limit = 1 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return err
+	}
+	if len(body) > limit {
+		return fmt.Errorf("pinned GitLab response exceeds %d bytes", limit)
+	}
+	return json.Unmarshal(body, out)
 }

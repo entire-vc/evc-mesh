@@ -2,7 +2,7 @@ package service
 
 import (
 	"context"
-	"log"
+	"log/slog"
 
 	"github.com/google/uuid"
 
@@ -14,7 +14,7 @@ import (
 // A PERSON who writes "@<lane>" on a card that lane already owns, while the
 // card is parked in backlog, means "come back to this". Before this, the
 // mention was recorded as skipped — the lane polls only todo — and nothing
-// else happened: Pavel wrote "Дорабатывай программу @harper" on Harper's own
+// else happened: the user wrote "Дорабатывай программу @harper" on Harper's own
 // parked card (23.09) and it reached nobody, while the recorded
 // hint told him to assign a card that was already assigned.
 //
@@ -110,7 +110,7 @@ func (s *commentService) liftParkedCardOnAssigneeMention(
 		return false
 	}
 	if err := s.taskSvc.MoveTask(ctx, task.ID, MoveTaskInput{StatusID: &todoID}); err != nil {
-		log.Printf("[assignee-mention-lift] WARNING: move task %s backlog → todo failed: %v", task.ID, err)
+		slog.Warn("assignee mention lift: move task backlog to todo failed", "task_id", task.ID, "error", err)
 		return false
 	}
 	task.StatusID = todoID
@@ -127,7 +127,7 @@ func (s *commentService) liftParkedCardOnAssigneeMention(
 		UpdatedAt:  now,
 	}
 	if err := s.commentRepo.Create(ctx, sysComment); err != nil {
-		log.Printf("[assignee-mention-lift] WARNING: system comment on task %s failed: %v", task.ID, err)
+		slog.Warn("assignee mention lift: system comment failed", "task_id", task.ID, "error", err)
 	}
 	return true
 }

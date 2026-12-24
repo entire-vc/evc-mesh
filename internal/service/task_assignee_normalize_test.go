@@ -44,7 +44,7 @@ func TestResolveAssigneeType_UserUUID(t *testing.T) {
 	userRepo := NewMockUserRepository()
 	wsID := uuid.New()
 	userID := uuid.New()
-	userRepo.AddUser(wsID, &domain.User{ID: userID, Username: "pavel"})
+	userRepo.AddUser(wsID, &domain.User{ID: userID, Username: "owner"})
 
 	svc := &taskService{agentRepo: agentRepo, userRepo: userRepo}
 	got := svc.resolveAssigneeType(context.Background(), &userID, domain.AssigneeTypeAgent)
@@ -80,10 +80,10 @@ func TestAssignTask_HumanUUID_SavesTypeUser(t *testing.T) {
 		WithProjectMemberRepoTask(pmRepo),
 	).(*taskService)
 
-	// Register a human user (simulates Pavel).
+	// Register a human user (simulates owner).
 	wsID := uuid.New()
 	userID := uuid.New()
-	userRepo.AddUser(wsID, &domain.User{ID: userID, Username: "pavel"})
+	userRepo.AddUser(wsID, &domain.User{ID: userID, Username: "owner"})
 
 	// Seed a task in the repo.
 	projID := uuid.New()
@@ -166,7 +166,7 @@ func TestAssignTask_UserAssignee_EnrolledInProjectMembers(t *testing.T) {
 
 	wsID := uuid.New()
 	userID := uuid.New()
-	userRepo.AddUser(wsID, &domain.User{ID: userID, Username: "pavel"})
+	userRepo.AddUser(wsID, &domain.User{ID: userID, Username: "owner"})
 
 	projID := uuid.New()
 	taskID := uuid.New()
@@ -248,7 +248,7 @@ func TestCreate_HumanAssigneeID_NormalizesToUser(t *testing.T) {
 
 	wsID := uuid.New()
 	userID := uuid.New()
-	userRepo.AddUser(wsID, &domain.User{ID: userID, Username: "pavel"})
+	userRepo.AddUser(wsID, &domain.User{ID: userID, Username: "owner"})
 
 	task := &domain.Task{
 		ProjectID:    uuid.New(),

@@ -4,39 +4,58 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/entire-vc/evc-mesh/internal/config"
 	"github.com/entire-vc/evc-mesh/internal/domain"
 	"github.com/entire-vc/evc-mesh/internal/repository"
 )
 
-// backlogPassiveWaitLabels mirrors PASSIVE_WAIT_LABELS in <ops-repo>/scripts/mesh-intake-sweep.py
-// (this subtask) — the label vocabulary that means "this
-// backlog card is deliberately parked, do not auto-promote it". Kept as ONE flat set,
-// unlike the Python script's ABSOLUTE_NO_PROMOTE_LABELS ⊂ PASSIVE_WAIT_LABELS split:
-// that split exists to let a passed due_date override the non-absolute half
-// (due_wake_overrides_park), and this rule does not implement due_date/wake:<type>
-// overrides at all (see the package doc comment on BacklogPromotionAdvisoryService for
-// the full list of known gaps) — so every label below parks unconditionally here.
+// backlogPassiveWaitLabels defines the neutral default labels that mark a
+// backlog card as deliberately parked and skipped by auto-promotion.
 var backlogPassiveWaitLabels = map[string]struct{}{
 	"kind:monitor": {}, "kind:verify": {}, "awaiting-window": {},
-	"no-alex-triage": {}, "backlog-candidate": {},
+	"no-owner-triage": {}, "backlog-candidate": {},
 	"freeze": {}, "no-intake-promote": {}, "no-promote": {},
 	"golden": {}, "eval-harness": {},
 }
 
-// hasBacklogParkLabel returns the first matching label (for the log reason) and
-// whether any of task.Labels names a deliberate park.
-func hasBacklogParkLabel(labels []string) (string, bool) {
-	for _, l := range labels {
-		if _, ok := backlogPassiveWaitLabels[l]; ok {
-			return l, true
+func envCommaList(envKey string) []string {
+	extra := strings.TrimSpace(os.Getenv(envKey))
+	if extra == "" {
+		return nil
+	}
+	parts := strings.Split(extra, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			out = append(out, trimmed)
 		}
 	}
-	return "", false
+	return out
+}
+
+func normalizedLabelMatch(label string, defaults map[string]struct{}, extraGroups ...[]string) bool {
+	norm := strings.ToLower(strings.TrimSpace(label))
+	if norm == "" {
+		return false
+	}
+	if _, ok := defaults[norm]; ok {
+		return true
+	}
+	for _, group := range extraGroups {
+		for _, candidate := range group {
+			if strings.ToLower(strings.TrimSpace(candidate)) == norm {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // BacklogPromotionDecision is one advisory verdict for one backlog task, produced by
@@ -86,14 +105,13 @@ type BacklogPromotionDecision struct {
 // turn_waits / parked-WAIT ledger, the ownerless-card team-slot check, MAX_MOVES and
 // the per-project FLEET_INTAKE_LIMIT. Measure these as 0 before enforcing.
 //
-// server holds where the sweep promotes (safe direction, costs a delay):
-//   - the comment-aware release tiers of is_human_gated (Alex answered → un-freeze);
+// server holds where an interactive sweep promotes (safe direction, costs a delay):
+//   - the comment-aware release tiers of is_human_gated (owner answered -> un-freeze);
 //   - the QUEUE-BEHIND lift of a passive-wait label; wake-condition comment types.
 //
-// server would PROMOTE where the sweep holds (UNSAFE — enforcing must not flip until
-// each is ported or measured at 0 in the divergence journal):
+// server would promote where an interactive sweep holds:
 //   - epic-candidate-assigned-to-a-user skip (is_epic_candidate);
-//   - Alex backlog-freeze-via-comment-phrase (has_user_backlog_freeze) — this rule
+//   - owner backlog-freeze-via-comment-phrase (has_user_backlog_freeze) — this rule
 //     reads no comments;
 //   - the per-assignee promotion cap within one sweep tick.
 type BacklogPromotionAdvisoryService interface {
@@ -112,6 +130,11 @@ type backlogPromotionAdvisoryService struct {
 	agentRepo repository.AgentRepository
 	// devCap > 0 turns on the per-assignee capacity brake (WithCapacityBrake).
 	devCap int
+	// scopeWorkspaceID overrides MESH_BACKLOG_PROMOTION_WORKSPACE_ID when non-nil.
+	scopeWorkspaceID uuid.UUID
+	// policyCfg stores explicit BacklogPromotionConfig passed via WithBacklogPromotionConfig.
+	policyCfg    config.BacklogPromotionConfig
+	hasPolicyCfg bool
 	// liftRules, when set, makes the sweep journal workflow.shadow_lift_blocker for
 	// promotable cards of projects with mid_pipeline.lift_backlog_blockers.
 	liftRules midPipelineSource
@@ -141,6 +164,64 @@ func WithLaneAvailability(agents repository.AgentRepository) BacklogAdvisoryOpti
 // devCap mirrors FLEET_BALANCE_DEV_CAP (default 4); <= 0 leaves the brake off.
 func WithCapacityBrake(devCap int) BacklogAdvisoryOption {
 	return func(s *backlogPromotionAdvisoryService) { s.devCap = devCap }
+}
+
+func withBacklogPromotionWorkspaceID(ws uuid.UUID) BacklogAdvisoryOption {
+	return func(s *backlogPromotionAdvisoryService) { s.scopeWorkspaceID = ws }
+}
+
+// WithBacklogPromotionConfig wires deployment-specific backlog promotion policy
+// settings (workspace scope, passive-wait, human-gate, addressee, and
+// no-promote overrides) into the advisory evaluator.
+func WithBacklogPromotionConfig(cfg config.BacklogPromotionConfig) BacklogAdvisoryOption {
+	return func(s *backlogPromotionAdvisoryService) {
+		s.policyCfg = cfg
+		s.hasPolicyCfg = true
+		if cfg.WorkspaceID != uuid.Nil {
+			s.scopeWorkspaceID = cfg.WorkspaceID
+		}
+	}
+}
+
+func (s *backlogPromotionAdvisoryService) effectivePassiveWaitLabels() []string {
+	if s.hasPolicyCfg {
+		return s.policyCfg.PassiveWaitLabels
+	}
+	return envCommaList("MESH_BACKLOG_PASSIVE_WAIT_LABELS")
+}
+
+func (s *backlogPromotionAdvisoryService) effectiveNoPromoteLabels() []string {
+	if s.hasPolicyCfg {
+		return s.policyCfg.NoPromoteLabels
+	}
+	return envCommaList("MESH_BACKLOG_NO_PROMOTE_LABELS")
+}
+
+func (s *backlogPromotionAdvisoryService) effectiveHumanGateLabels() []string {
+	if s.hasPolicyCfg {
+		return s.policyCfg.HumanGateLabels
+	}
+	return envCommaList("MESH_BACKLOG_HUMAN_GATE_LABELS")
+}
+
+func (s *backlogPromotionAdvisoryService) effectiveHumanGateAddressees() []string {
+	if s.hasPolicyCfg {
+		return s.policyCfg.HumanGateAddressees
+	}
+	return envCommaList("MESH_BACKLOG_HUMAN_GATE_ADDRESSEES")
+}
+
+// hasBacklogParkLabel returns the first matching passive-wait or no-promote label
+// (case-insensitive, trimmed) and whether any of labels names a deliberate park.
+func (s *backlogPromotionAdvisoryService) hasBacklogParkLabel(labels []string) (string, bool) {
+	passive := s.effectivePassiveWaitLabels()
+	noPromote := s.effectiveNoPromoteLabels()
+	for _, l := range labels {
+		if normalizedLabelMatch(l, backlogPassiveWaitLabels, passive, noPromote) {
+			return l, true
+		}
+	}
+	return "", false
 }
 
 // NewBacklogPromotionAdvisoryService constructs a BacklogPromotionAdvisoryService.
@@ -204,7 +285,7 @@ func (s *backlogPromotionAdvisoryService) SweepAdvisory(ctx context.Context) ([]
 			}
 		}
 		decisions = append(decisions, BacklogPromotionDecision{TaskID: task.ID, Promote: promote, Reason: reason})
-		log.Printf("[backlog-promotion-advisory] task=%s promote=%v reason=%q", task.ID, promote, reason)
+		slog.Info("backlog promotion advisory", "task_id", task.ID, "promote", promote, "reason", reason)
 		if promote {
 			s.journalLift(ctx, task, reason, liftEnabled, projectWSCache)
 		}
@@ -223,20 +304,19 @@ func (s *backlogPromotionAdvisoryService) evaluate(
 	parentCache map[uuid.UUID]parentVerdict,
 	projectWSCache map[uuid.UUID]uuid.UUID,
 ) (promote bool, reason string, err error) {
-	// 0. Workspace scope. mesh-intake-sweep.py only ever polls ONE workspace
-	// (WORKSPACE_ID in <ops-repo>/scripts/mesh-intake-sweep.py) — a task whose project belongs
-	// to any OTHER workspace (Sandbox, Alex's personal workspace under Codex;
-	// Editorial) is invisible to the sweep, which never promotes it because it never
-	// sees it. Promoting such a card server-side would be NEW behaviour, not parity
-	// (Robin, 2026-09-21T16:16Z: "enforcing только на workspace EVC ...
-	// паритет, а не новое поведение"). Checked first: it decides which rule set even
-	// applies, and a task outside scope should never accrue an in-scope reason string.
+	// 0. Workspace scope. Backlog promotion only operates on the configured
+	// workspace (MESH_BACKLOG_PROMOTION_WORKSPACE_ID). When unset (uuid.Nil) or
+	// when a task's project belongs to any other workspace, evaluation fails closed.
 	ws, wsErr := s.projectWorkspaceOf(ctx, task.ProjectID, projectWSCache)
 	if wsErr != nil {
 		return false, "", fmt.Errorf("resolve project workspace: %w", wsErr)
 	}
-	if ws != backlogInScopeWorkspaceID {
-		return false, "workspace outside EVC scope (not covered by mesh-intake-sweep.py)", nil
+	scopeWS := s.scopeWorkspaceID
+	if scopeWS == uuid.Nil && !s.hasPolicyCfg {
+		scopeWS = backlogScopeWorkspaceIDFromEnv()
+	}
+	if scopeWS == uuid.Nil || ws != scopeWS {
+		return false, "workspace outside backlog promotion scope", nil
 	}
 
 	// 1. Park labels and the wake overrides — cheapest guard (no extra query), checked
@@ -261,7 +341,7 @@ func (s *backlogPromotionAdvisoryService) evaluate(
 
 	// 2. Human-gate (is_human_gated's cheap path — see humanGateReason) and the
 	// Agent-Eval fixture / parent-gate skips (parent_is_eval_fixture, parent_awaits_human).
-	if why := humanGateReason(task); why != "" {
+	if why := s.humanGateReason(task); why != "" {
 		return false, why, nil
 	}
 	if why := needsSourceReason(task); why != "" {
@@ -472,7 +552,7 @@ func (s *backlogPromotionAdvisoryService) journalLift(
 	}
 	ws, err := s.projectWorkspaceOf(ctx, task.ProjectID, wsCache)
 	if err != nil {
-		log.Printf("[lift-blockers-shadow] task %s: %v", task.ID, err)
+		slog.Warn("lift blockers shadow: resolve workspace failed", "task_id", task.ID, "error", err)
 		return
 	}
 	changes, _ := json.Marshal(map[string]interface{}{"mode": "shadow", "would": "promote_to_todo", "reason": reason})
@@ -482,7 +562,7 @@ func (s *backlogPromotionAdvisoryService) journalLift(
 		Changes: changes, CreatedAt: timeNow(),
 	}
 	if err := s.activityRepo.Create(ctx, entry); err != nil {
-		log.Printf("[lift-blockers-shadow] task %s: %v", task.ID, err)
+		slog.Warn("lift blockers shadow: create activity log failed", "task_id", task.ID, "error", err)
 	}
 }
 

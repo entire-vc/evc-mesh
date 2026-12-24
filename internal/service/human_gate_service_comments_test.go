@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -12,12 +13,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/actorctx"
 )
 
 // (analysis): the gate flickered because fiddler
 // comments posted under the author's key counted as a withdrawal, and a marker
-// after Pavel's "ок" re-armed the gate silently.
+// after owner's "ок" re-armed the gate silently.
 
 func TestIsServiceComment(t *testing.T) {
 	for _, b := range []string{
@@ -27,10 +29,18 @@ func TestIsServiceComment(t *testing.T) {
 		"**no-stall** проверка",
 		"🔀 **fleet-balancer сменил исполнителя**",
 		"[intake-sweep] вернул карточку",
+		"<!-- alert-member:b2584cbf20b1:resolved -->",
+		"<!-- alert-member:b2584cbf20b1:resolved -->\nCorrelated symptom recovered; root remains with its owner.",
+		"  \n<!-- ALERT-MEMBER:b2584cbf20b1:firing -->",
 	} {
 		assert.True(t, isServiceComment(b), b)
 	}
-	for _, b := range []string{"Отзываю запрос: ответ больше не нужен.", "", "fiddler упомянут в тексте"} {
+	for _, b := range []string{
+		"Отзываю запрос: ответ больше не нужен.", "", "fiddler упомянут в тексте",
+		"resolved",
+		"The symptom resolved; still blocked on the source reference.",
+		"Context mentions <!-- alert-member:b2584cbf20b1:resolved -->; this is my own text.",
+	} {
 		assert.False(t, isServiceComment(b), b)
 	}
 }
@@ -92,7 +102,7 @@ func (env triageTestEnv) repeatAskNotices() []domain.Comment {
 	return out
 }
 
-// Path 2: a marker after Pavel's answer is not armed and quotes the answer.
+// Path 2: a marker after owner's answer is not armed and quotes the answer.
 func TestEnforceBlockingTriage_MarkerAfterHumanAnswer_NotArmed(t *testing.T) {
 	env := setupTriageEnv(t, true)
 	taskID := env.seedTask(env.inProgressID)
@@ -103,7 +113,7 @@ func TestEnforceBlockingTriage_MarkerAfterHumanAnswer_NotArmed(t *testing.T) {
 	ctx := actorctx.WithActor(context.Background(), askerID, domain.ActorTypeAgent)
 	require.NoError(t, env.svc.Create(ctx, &domain.Comment{
 		TaskID: taskID, AuthorID: askerID, AuthorType: domain.ActorTypeAgent,
-		Body: "Текст абзаца готов.\n\n❓ **Blocking @pavel**: утвердить текст?",
+		Body: "Текст абзаца готов.\n\n❓ **Blocking @owner**: утвердить текст?",
 	}))
 
 	assert.Empty(t, env.taskMover.humanGateCalls(), "no arm after an answer")
@@ -117,11 +127,11 @@ func TestEnforceBlockingTriage_MarkerAfterHumanAnswer_NotArmed(t *testing.T) {
 func TestEnforceBlockingTriage_MarkerAfterAnswer_WithSupersedes_Arms(t *testing.T) {
 	for name, mk := range map[string]func() *domain.Comment{
 		"body line": func() *domain.Comment {
-			return &domain.Comment{Body: "❓ **Blocking @pavel**: новый предмет — цена.\nsupersedes: ответ «да - ок» не покрывает цену"}
+			return &domain.Comment{Body: "❓ **Blocking @owner**: новый предмет — цена.\nsupersedes: ответ «да - ок» не покрывает цену"}
 		},
 		"metadata": func() *domain.Comment {
 			m, _ := json.Marshal(map[string]string{"supersedes": "цена не входила в ответ"})
-			return &domain.Comment{Body: "❓ **Blocking @pavel**: новый предмет — цена.", Metadata: m}
+			return &domain.Comment{Body: "❓ **Blocking @owner**: новый предмет — цена.", Metadata: m}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -155,7 +165,7 @@ func TestEnforceBlockingTriage_MarkerWithNoAnswerYet_Arms(t *testing.T) {
 	ctx := actorctx.WithActor(context.Background(), askerID, domain.ActorTypeAgent)
 	require.NoError(t, env.svc.Create(ctx, &domain.Comment{
 		TaskID: taskID, AuthorID: askerID, AuthorType: domain.ActorTypeAgent,
-		Body: "❓ **Blocking @pavel**: ещё раз, ответа не было",
+		Body: "❓ **Blocking @owner**: ещё раз, ответа не было",
 	}))
 	assert.Empty(t, env.repeatAskNotices())
 	assert.NotEmpty(t, env.taskMover.humanGateArmCalls())
@@ -167,7 +177,7 @@ func TestEnforceBlockingTriage_MarkerAfterRecordedDecision_NotArmed(t *testing.T
 	taskID := env.seedTask(env.inProgressID)
 	askerID := uuid.New()
 	env.seedAgentBlockingComment(taskID, askerID)
-	q := "Павел в TG: да, ок"
+	q := "Владелец в TG: да, ок"
 	require.NoError(t, hgdRepo.Create(context.Background(), &domain.HumanGateDecision{
 		TaskID: taskID, CanonicalKey: ptr("privacy-policy"), DecidedBy: uuid.New(), Quote: &q,
 		Provenance: ptr(domain.HumanGateProvenanceDirect), Channel: ptr(domain.HumanGateChannelMesh),
@@ -176,7 +186,7 @@ func TestEnforceBlockingTriage_MarkerAfterRecordedDecision_NotArmed(t *testing.T
 	ctx := actorctx.WithActor(context.Background(), askerID, domain.ActorTypeAgent)
 	require.NoError(t, env.svc.Create(ctx, &domain.Comment{
 		TaskID: taskID, AuthorID: askerID, AuthorType: domain.ActorTypeAgent,
-		Body: "❓ **Blocking @pavel**: утвердить текст?",
+		Body: "❓ **Blocking @owner**: утвердить текст?",
 	}))
 	assert.Empty(t, env.taskMover.humanGateArmCalls())
 	require.Len(t, env.repeatAskNotices(), 1)
@@ -215,7 +225,7 @@ func TestEnforceBlockingTriage_UnrelatedHumanCommentWhileGateUp_StillArms(t *tes
 	ctx := actorctx.WithActor(context.Background(), askerID, domain.ActorTypeAgent)
 	require.NoError(t, env.svc.Create(ctx, &domain.Comment{
 		TaskID: taskID, AuthorID: askerID, AuthorType: domain.ActorTypeAgent,
-		Body: "❓ **Blocking @pavel**: всё ещё нужен выбор A/Б",
+		Body: "❓ **Blocking @owner**: всё ещё нужен выбор A/Б",
 	}))
 	assert.Empty(t, env.repeatAskNotices())
 	assert.NotEmpty(t, env.taskMover.humanGateArmCalls())
@@ -241,8 +251,104 @@ func TestEnforceBlockingTriage_DirectReplyWhileGateUp_NotArmed(t *testing.T) {
 	ctx := actorctx.WithActor(context.Background(), askerID, domain.ActorTypeAgent)
 	require.NoError(t, env.svc.Create(ctx, &domain.Comment{
 		TaskID: taskID, AuthorID: askerID, AuthorType: domain.ActorTypeAgent,
-		Body: "❓ **Blocking @pavel**: подтвердить A?",
+		Body: "❓ **Blocking @owner**: подтвердить A?",
 	}))
 	assert.Empty(t, env.taskMover.humanGateArmCalls())
 	require.Len(t, env.repeatAskNotices(), 1)
+}
+
+type errHGDListRepo struct {
+	repository.HumanGateDecisionRepository
+	err error
+}
+
+func (r *errHGDListRepo) ListByTask(context.Context, uuid.UUID) ([]domain.HumanGateDecision, error) {
+	return nil, r.err
+}
+
+func TestHumanGateServiceComments_ErrorLoggingPaths(t *testing.T) {
+	ctx := context.Background()
+	env := setupTriageEnv(t, true)
+	taskID := env.seedGatedTask(env.inProgressID)
+	task := env.taskRepo.items[taskID]
+	markerAt := frozenTime.Add(-2 * time.Hour)
+	env.commentRepo.items[uuid.New()] = &domain.Comment{
+		ID: uuid.New(), TaskID: taskID, AuthorID: uuid.New(), AuthorType: domain.ActorTypeAgent,
+		Body: "Blocking @owner: initial ask", CreatedAt: markerAt,
+	}
+	cur := &domain.Comment{ID: uuid.New(), TaskID: taskID, AuthorID: uuid.New(), AuthorType: domain.ActorTypeAgent, Body: "Blocking @owner: repeat"}
+
+	// 1. ListByTask fails during repeat-ask check.
+	env.commentRepo.listByTaskErr = errors.New("comment list boom")
+	assert.Nil(t, env.svc.findAnswerSincePriorMarker(ctx, task, cur))
+
+	// 2. hgdRepo.ListByTask fails during repeat-ask check.
+	env.commentRepo.listByTaskErr = nil
+	env.svc.hgdRepo = &errHGDListRepo{err: errors.New("hgd list boom")}
+	assert.Nil(t, env.svc.findAnswerSincePriorMarker(ctx, task, cur))
+
+	// 3. postRepeatAskNotice fails to create system comment.
+	env.commentRepo.errToReturn = errors.New("repeat notice boom")
+	env.svc.postRepeatAskNotice(ctx, task, &priorAnswer{at: frozenTime, quote: "approved"})
+}
+
+type fakeMarkerReclassifier struct {
+	*MockTaskRepository
+	ids        []uuid.UUID
+	reclassErr error
+	deadline   *time.Time
+}
+
+func (r *fakeMarkerReclassifier) ListMarkerArmedHardGateIDs(_ context.Context, after uuid.UUID, _ int) ([]uuid.UUID, error) {
+	if after != uuid.Nil {
+		return nil, nil
+	}
+	return r.ids, nil
+}
+
+func (r *fakeMarkerReclassifier) ReclassifyHumanGateSoft(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string, string) (*time.Time, bool, error) {
+	if r.reclassErr != nil {
+		return nil, false, r.reclassErr
+	}
+	return r.deadline, true, nil
+}
+
+func TestReclassifyMarkerGate_ErrorAndReplaceLoggingPaths(t *testing.T) {
+	ctx := context.Background()
+	env := setupTriageEnv(t, true)
+	author := uuid.New()
+	markerBody := "Blocking @owner: pick a style? (default: compact)"
+	reason := gateReasonFromMarker(markerBody, "owner")
+	oldDef := "old-default"
+	taskID := env.seedTask(env.inProgressID)
+	env.taskRepo.items[taskID].HumanGate = true
+	env.taskRepo.items[taskID].HumanGateClass = domain.HumanGateClassHard
+	env.taskRepo.items[taskID].GateAuthor = &author
+	env.taskRepo.items[taskID].GateReason = &reason
+	env.taskRepo.items[taskID].RecommendedDefault = &oldDef
+
+	cid := uuid.New()
+	env.commentRepo.items[cid] = &domain.Comment{
+		ID: cid, TaskID: taskID, AuthorID: author, AuthorType: domain.ActorTypeAgent,
+		Body: markerBody, CreatedAt: frozenTime,
+	}
+
+	reclassRepo := &fakeMarkerReclassifier{
+		MockTaskRepository: env.taskRepo,
+		ids:                []uuid.UUID{taskID},
+		reclassErr:         errors.New("reclassify boom"),
+	}
+	env.svc.taskRepo = reclassRepo
+	n, err := env.svc.ReconcileMarkerGateClasses(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 0, n)
+
+	// Reclassify succeeds, StoredDefault differs from ask default, and commentRepo.Create fails.
+	dl := frozenTime.Add(24 * time.Hour)
+	reclassRepo.reclassErr = nil
+	reclassRepo.deadline = &dl
+	env.commentRepo.createFailFor = func(*domain.Comment) bool { return true }
+	n, err = env.svc.ReconcileMarkerGateClasses(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
 }

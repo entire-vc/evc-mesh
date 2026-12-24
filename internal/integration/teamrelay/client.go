@@ -4,9 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -17,24 +18,16 @@ import (
 	"github.com/entire-vc/evc-mesh/internal/domain"
 	"github.com/entire-vc/evc-mesh/internal/extensions"
 	teamrelayext "github.com/entire-vc/evc-mesh/internal/extensions/team-relay"
+	"github.com/entire-vc/evc-mesh/internal/netutil"
 	"github.com/entire-vc/evc-mesh/internal/repository"
 )
 
-// relayHTTPClient is a package-level HTTP client shared across transport calls.
-// 30 s timeout; relay is local/private so this is generous.
-var relayHTTPClient = &http.Client{Timeout: 30 * time.Second}
+// relayHTTPClient and probeHTTPClient enforce SSRF dial guards and refuse HTTP redirects.
+var relayHTTPClient = netutil.NewSafeHTTPClientFromEnv(30 * time.Second)
 
-// probeHTTPClient is the confirm-probe client. Unlike relayHTTPClient it never
-// follows redirects: an auth wall that bounces anonymous requests 302 →
-// login-page-200 must fail the 2xx check instead of passing it by landing on
-// the login page. The transport client keeps the default redirect policy — sync
-// calls may legitimately rely on it (trailing-slash/https redirects on the base URL).
-var probeHTTPClient = &http.Client{
-	Timeout: 30 * time.Second,
-	CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-		return http.ErrUseLastResponse
-	},
-}
+// probeHTTPClient is the confirm-probe client. It enforces the same SSRF guard
+// and redirect refusal: an auth wall returning 302 fails the 2xx check.
+var probeHTTPClient = netutil.NewSafeHTTPClientFromEnv(30 * time.Second)
 
 // syncUploadResponse is the success body returned by POST /v1/web/shares/{id}/sync-upload.
 type syncUploadResponse struct {
@@ -104,7 +97,7 @@ func (c *client) Publish(ctx context.Context, taskID uuid.UUID, artifactName str
 
 	var settings domain.TeamRelaySettings
 	if uErr := json.Unmarshal(pi.Settings, &settings); uErr != nil {
-		log.Printf("teamrelay: bad settings for project %s: %v", task.ProjectID, uErr)
+		slog.Warn("teamrelay bad settings for project", "project_id", task.ProjectID, "error", uErr)
 		return "", "", nil
 	}
 
@@ -129,7 +122,7 @@ func (c *client) Publish(ctx context.Context, taskID uuid.UUID, artifactName str
 		return "", "", fmt.Errorf("teamrelay: resolve connection: %w", resolveErr)
 	}
 	if !enabled || !connection.TransportEnabled {
-		log.Printf("teamrelay: would publish to relay: %s (transport disabled)", filePath)
+		slog.Info("teamrelay would publish to relay (transport disabled)", "path", filePath)
 		return "", "", nil
 	}
 
@@ -189,7 +182,7 @@ func confirmPublishedWebURL(ctx context.Context, webURL string) bool {
 		}
 		select {
 		case <-ctx.Done():
-			log.Printf("teamrelay: confirm probe cancelled for %s: %v", webURL, ctx.Err())
+			slog.Warn("teamrelay confirm probe cancelled", "web_url", webURL, "error", ctx.Err())
 			return false
 		case <-time.After(confirmProbeBackoff * time.Duration(attempt)):
 		}
@@ -200,15 +193,19 @@ func confirmPublishedWebURL(ctx context.Context, webURL string) bool {
 // Only the final attempt logs its failure — retries are expected while the web
 // side catches up with the just-accepted upload.
 func confirmProbeOnce(ctx context.Context, webURL string, finalAttempt bool) bool {
+	if _, err := netutil.ValidateHTTPURL(webURL); err != nil {
+		slog.Warn("teamrelay invalid confirm web_url", "web_url", webURL, "error", err)
+		return false
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, webURL, http.NoBody)
 	if err != nil {
-		log.Printf("teamrelay: cannot build confirm request for %s: %v", webURL, err)
+		slog.Warn("teamrelay cannot build confirm request", "web_url", webURL, "error", err)
 		return false
 	}
 	resp, err := probeHTTPClient.Do(req)
 	if err != nil {
 		if finalAttempt {
-			log.Printf("teamrelay: confirm fetch failed for %s: %v — treating as unpublished", webURL, err)
+			slog.Warn("teamrelay confirm fetch failed, treating as unpublished", "web_url", webURL, "error", err)
 		}
 		return false
 	}
@@ -217,11 +214,29 @@ func confirmProbeOnce(ctx context.Context, webURL string, finalAttempt bool) boo
 	_, _ = io.CopyN(io.Discard, resp.Body, 4096)
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		if finalAttempt {
-			log.Printf("teamrelay: %s answered %d to an anonymous request — publication not confirmed, tr_public_url will not be written", webURL, resp.StatusCode)
+			slog.Warn("teamrelay anonymous confirm probe rejected, tr_public_url will not be written", "web_url", webURL, "status", resp.StatusCode)
 		}
 		return false
 	}
 	return true
+}
+
+// validateHTTPBaseURL trims surrounding whitespace and trailing slashes after
+// checking raw against netutil.ValidateHTTPURL (before trimming, so trailing
+// control characters are still rejected).
+func validateHTTPBaseURL(raw, emptyMsg, invalidPrefix string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New(emptyMsg)
+	}
+	if _, err := netutil.ValidateHTTPURL(raw); err != nil {
+		return "", fmt.Errorf("%s: %w", invalidPrefix, err)
+	}
+	return strings.TrimRight(trimmed, "/"), nil
+}
+
+func validateRelayBaseURL(raw string) (string, error) {
+	return validateHTTPBaseURL(raw, "teamrelay: relay URL not configured", "teamrelay: invalid relay URL")
 }
 
 // webShareResponse is the body returned by GET /v1/web/shares/{slug}.
@@ -235,11 +250,12 @@ type webShareResponse struct {
 // ListShareFiles calls GET /v1/web/shares/{shareSlug} and returns the file list.
 // Returns nil slice (not error) when the share is not found (caller maps to 404).
 func ListShareFiles(ctx context.Context, baseURL, shareSlug, agentKey string) ([]domain.RelayFileItem, error) {
-	if baseURL == "" {
-		return nil, fmt.Errorf("teamrelay: relay_url is not configured")
+	cleanBase, err := validateHTTPBaseURL(baseURL, "teamrelay: relay_url is not configured", "teamrelay: invalid relay_url")
+	if err != nil {
+		return nil, err
 	}
 
-	endpoint := fmt.Sprintf("%s/v1/web/shares/%s", baseURL, url.PathEscape(shareSlug))
+	endpoint := fmt.Sprintf("%s/v1/web/shares/%s", cleanBase, url.PathEscape(shareSlug))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
 	if err != nil {
 		return nil, fmt.Errorf("teamrelay: build list request: %w", err)
@@ -284,20 +300,25 @@ func ListShareFiles(ctx context.Context, baseURL, shareSlug, agentKey string) ([
 //	200 → {sync_url, web_url, path}  — relay writes source=sync-artifact + bumps web_content_updated_at
 //	401/403 → key revoked; log + return nil (no retry — key is static)
 func transport(ctx context.Context, baseURL, shareIdentifier, filePath string, content []byte, contentType, agentKey string) (string, error) {
-	if baseURL == "" {
-		log.Printf("teamrelay: relay_url is not configured — cannot upload %s", filePath)
+	if strings.TrimSpace(baseURL) == "" {
+		slog.Warn("teamrelay relay_url is not configured, cannot upload", "path", filePath)
 		return "", nil
+	}
+	cleanBase, err := validateHTTPBaseURL(baseURL, "teamrelay: relay_url is not configured", "teamrelay: invalid relay_url")
+	if err != nil {
+		slog.Warn("teamrelay invalid relay_url", "relay_url", baseURL, "error", err)
+		return "", err
 	}
 
 	endpoint := fmt.Sprintf("%s/v1/web/shares/%s/sync-upload?path=%s",
-		baseURL,
+		cleanBase,
 		url.PathEscape(shareIdentifier),
 		url.QueryEscape(filePath),
 	)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(content))
 	if err != nil {
-		log.Printf("teamrelay: failed to build request for %s: %v", filePath, err)
+		slog.Error("teamrelay failed to build upload request", "path", filePath, "error", err)
 		return "", err
 	}
 	req.Header.Set("Content-Type", contentType)
@@ -305,7 +326,7 @@ func transport(ctx context.Context, baseURL, shareIdentifier, filePath string, c
 
 	resp, err := relayHTTPClient.Do(req)
 	if err != nil {
-		log.Printf("teamrelay: HTTP error uploading %s: %v", filePath, err)
+		slog.Error("teamrelay HTTP error uploading", "path", filePath, "error", err)
 		return "", err
 	}
 	defer resp.Body.Close()
@@ -315,20 +336,20 @@ func transport(ctx context.Context, baseURL, shareIdentifier, filePath string, c
 	case http.StatusOK:
 		var result syncUploadResponse
 		if jsonErr := json.Unmarshal(body, &result); jsonErr != nil {
-			log.Printf("teamrelay: sync-upload parse error for %s: %v (body: %s)", filePath, jsonErr, body)
+			slog.Error("teamrelay sync-upload parse error", "path", filePath, "error", jsonErr, "body", string(body))
 			return "", fmt.Errorf("teamrelay: failed to parse sync-upload response: %w", jsonErr)
 		}
 		if result.Path == "" {
-			log.Printf("teamrelay: sync-upload returned empty path for %s — relay may have rejected the upload (body: %s)", filePath, body)
+			slog.Warn("teamrelay sync-upload returned empty path", "path", filePath, "body", string(body))
 			return "", fmt.Errorf("teamrelay: sync-upload returned unexpected response (empty path): %s", body)
 		}
-		log.Printf("teamrelay: sync-uploaded %s → relay path=%s", filePath, result.Path)
+		slog.Info("teamrelay sync-uploaded", "path", filePath, "relay_path", result.Path)
 		return result.WebURL, nil
 	case http.StatusUnauthorized, http.StatusForbidden:
-		log.Printf("teamrelay: agent key rejected by relay (status %d) for share %s — integration key may be revoked", resp.StatusCode, shareIdentifier)
+		slog.Warn("teamrelay agent key rejected by relay, integration key may be revoked", "status", resp.StatusCode, "share", shareIdentifier)
 		return "", nil
 	default:
-		log.Printf("teamrelay: unexpected relay status %d uploading %s: %s", resp.StatusCode, filePath, body)
+		slog.Error("teamrelay unexpected relay status uploading", "status", resp.StatusCode, "path", filePath, "body", string(body))
 		return "", fmt.Errorf("relay sync-upload returned status %d", resp.StatusCode)
 	}
 }

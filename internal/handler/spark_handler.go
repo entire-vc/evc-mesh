@@ -22,6 +22,7 @@ type SparkHandler struct {
 	resolver     SparkURLResolver
 	agentService service.AgentService
 	memberRepo   repository.WorkspaceMemberRepository
+	wsRepo       repository.WorkspaceRepository
 }
 
 // SparkURLResolver answers which Spark catalog URL governs a workspace right
@@ -33,18 +34,26 @@ type SparkURLResolver interface {
 
 // NewSparkHandler creates a new SparkHandler.
 //
-// memberRepo is what Install and requireWorkspaceAccess check their caller
-// against. The Spark routes are the only ones in the authenticated group
-// exempt from RequireWorkspaceMemberScoped — their :agent_id is a Spark
-// catalog id, not a local agents.id, so no workspace can be resolved from
-// the path — which leaves every method that accepts a workspace_id (in the
-// body for Install, in the query for the read endpoints) to check it itself.
+// memberRepo (and optionally wsRepo via WithWorkspaceRepo) is what Install and
+// requireWorkspaceAccess check their caller against. The Spark routes are the
+// only ones in the authenticated group exempt from RequireWorkspaceMemberScoped
+// — their :agent_id is a Spark catalog id, not a local agents.id, so no
+// workspace can be resolved from the path — which leaves every method that
+// accepts a workspace_id (in the body for Install, in the query for the read
+// endpoints) to check it itself.
 func NewSparkHandler(resolver SparkURLResolver, agentService service.AgentService, memberRepo repository.WorkspaceMemberRepository) *SparkHandler {
 	return &SparkHandler{
 		resolver:     resolver,
 		agentService: agentService,
 		memberRepo:   memberRepo,
 	}
+}
+
+// WithWorkspaceRepo wires the workspace repository used as the founding-owner
+// fallback when a workspace owner lacks an explicit workspace_members row.
+func (h *SparkHandler) WithWorkspaceRepo(wsRepo repository.WorkspaceRepository) *SparkHandler {
+	h.wsRepo = wsRepo
+	return h
 }
 
 // clientFor resolves the Spark base URL governing workspaceID right now
@@ -92,11 +101,9 @@ func (h *SparkHandler) clientFor(c echo.Context, workspaceID uuid.UUID) (client 
 //     since agents.workspace_id hard-binds one agent key to one workspace;
 //     there is no "agent that is a member of several workspaces" the way a
 //     user can be, so this needs no extra lookup;
-//   - a user must hold a workspace_members row for wsID (mirrors
-//     NotificationHandler.requireWorkspaceMember / MemoryHandler.workspaceAllowed
-//     — same rule, same caveat: a founding owner with no explicit membership
-//     row is not covered by this check, a pre-existing gap this reuses rather
-//     than re-litigates).
+//   - a user must hold a workspace_members row for wsID or be the workspace's
+//     recorded founding owner (Workspace.OwnerID) when no explicit membership
+//     row exists.
 func (h *SparkHandler) requireWorkspaceAccess(c echo.Context, wsID uuid.UUID) bool {
 	if mw.IsAgent(c) {
 		ownWS, err := mw.GetWorkspaceID(c)
@@ -105,15 +112,24 @@ func (h *SparkHandler) requireWorkspaceAccess(c echo.Context, wsID uuid.UUID) bo
 		}
 		return ownWS == wsID
 	}
-	if h.memberRepo == nil {
-		return false
-	}
 	userID, err := mw.GetUserID(c)
 	if err != nil {
 		return false
 	}
-	_, err = h.memberRepo.GetRole(c.Request().Context(), wsID, userID)
-	return err == nil
+	if h.memberRepo != nil {
+		if _, err := h.memberRepo.GetRole(c.Request().Context(), wsID, userID); err == nil {
+			return true
+		}
+	}
+	return h.userOwnsWorkspace(c.Request().Context(), wsID, userID)
+}
+
+func (h *SparkHandler) userOwnsWorkspace(ctx context.Context, wsID, userID uuid.UUID) bool {
+	if h.wsRepo == nil {
+		return false
+	}
+	ws, err := h.wsRepo.GetByID(ctx, wsID)
+	return err == nil && ws != nil && ws.OwnerID == userID
 }
 
 // parseOptionalWorkspaceID reads an optional workspace_id query parameter.
@@ -355,15 +371,23 @@ func (h *SparkHandler) requireRegisterAgent(c echo.Context, wsID uuid.UUID) (boo
 	if mw.IsAgent(c) {
 		return true, c.JSON(http.StatusForbidden, apierror.Forbidden("agents cannot perform this action"))
 	}
-	if h.memberRepo == nil {
+	if h.memberRepo == nil && h.wsRepo == nil {
 		return true, c.JSON(http.StatusForbidden, apierror.Forbidden("workspace access denied"))
 	}
 	userID, err := mw.GetUserID(c)
 	if err != nil {
 		return true, c.JSON(http.StatusForbidden, apierror.Forbidden("user context required"))
 	}
-	role, err := h.memberRepo.GetRole(c.Request().Context(), wsID, userID)
-	if err != nil {
+	var role string
+	var roleErr error
+	if h.memberRepo != nil {
+		role, roleErr = h.memberRepo.GetRole(c.Request().Context(), wsID, userID)
+	}
+	if (h.memberRepo == nil || roleErr != nil) && h.userOwnsWorkspace(c.Request().Context(), wsID, userID) {
+		role = domain.RoleOwner
+		roleErr = nil
+	}
+	if roleErr != nil || role == "" {
 		return true, c.JSON(http.StatusForbidden, apierror.Forbidden("not a workspace member"))
 	}
 	if !mw.RoleHasPermission(role, mw.PermRegisterAgent) {

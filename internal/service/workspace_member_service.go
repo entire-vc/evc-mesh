@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -34,7 +34,7 @@ type workspaceMemberService struct {
 	userRepo          repository.UserRepository
 	projectMemberRepo repository.ProjectMemberRepository
 	activityRepo      repository.ActivityLogRepository
-	// agentRepo backs generateUniqueUsername's agent-slug skip
+	// agentRepo backs generateUniqueUsername's agent-slug skip (task fee35355)
 	// — optional, nil in tests that don't exercise it, in which case candidates
 	// are only checked against other usernames, same as before.
 	agentRepo repository.AgentRepository
@@ -345,9 +345,9 @@ func usernameBaseFromEmail(email string) string {
 
 // generateUniqueUsername returns a username derived from the email that is not
 // already taken (case-insensitive, global) AND does not collide with an
-// existing agent's slug in workspaceID (an internal ticket — this is the "заведение
+// existing agent's slug in workspaceID (task fee35355 — this is the "заведение
 // пользователя" entry point that used to have no such check at all, silently
-// creating exactly the ambiguous-@-mention state an internal ticket had to cope
+// creating exactly the ambiguous-@-mention state task f4f47938 had to cope
 // with after the fact). On collision it appends an incrementing numeric
 // suffix, mirroring the migration backfill; an agent-slug collision is treated
 // the same way as a username-taken collision — just another reason to try the
@@ -612,7 +612,7 @@ func briefOf(u *domain.User) domain.UserBrief {
 // logMemberActivity writes an activity log entry. Failures are logged but not propagated.
 func (s *workspaceMemberService) logMemberActivity(ctx context.Context, workspaceID, entityID uuid.UUID, action string, changes map[string]interface{}) {
 	if err := s.recordMemberActivity(ctx, workspaceID, entityID, action, changes); err != nil {
-		log.Printf("[activity] WARNING: failed to log %s: %v", action, err)
+		slog.Warn("activity log failed", "entity_type", "workspace_member", "action", action, "error", err)
 	}
 }
 

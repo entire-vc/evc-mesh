@@ -115,7 +115,7 @@ export function workspaceLogoContainerParts({
  *
  * Deliberately NOT `WORKSPACE_LOGO_TINTED_BOX` / `_FOREGROUND`. Reusing the
  * workspace logo's brand-teal pair here (via `workspaceLogoContainerParts`)
- * is the defect Pavel rejected on an internal ticket (2026-09-08): with 13 real
+ * is the defect rejected on an internal ticket (2026-09-08): with 13 real
  * projects, every resting tile turned the same teal as the workspace mark
  * above them, and the mark stopped reading as an anchor — "было все ок"
  * pointed straight back at the pre-an internal ticket look, where project tiles had

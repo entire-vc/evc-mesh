@@ -24,7 +24,7 @@ import { apiErrorMessage } from "@/lib/api-error";
  *
  * This is where "Open in new tab" and "Preview" land since the Team Relay
  * detour was removed: `metadata.tr_public_url` used to win over
- * everything and sent the reader to docs.entire.vc, where a private share
+ * everything and sent the reader to docs.example.invalid, where a private share
  * answers 401 and a public one shows Team Relay's chrome instead of ours.
  * The bytes are ours — the artifact lives in our storage — so Mesh renders
  * them itself, under the reader's own session, and TR's page stops being the

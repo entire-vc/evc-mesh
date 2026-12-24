@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/entire-vc/evc-mesh/internal/netutil"
 )
 
 const searchTestShareID = "4f0c2a8e-6b1d-4c3e-9a57-0d2e8b7c1f36"
@@ -17,6 +19,7 @@ const searchTestShareID = "4f0c2a8e-6b1d-4c3e-9a57-0d2e8b7c1f36"
 // ---------------------------------------------------------------------------
 
 func TestSearchDocsByShareID_ListsDocsByPathSkippingFolders(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	var gotPath, gotKey string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
@@ -42,6 +45,7 @@ func TestSearchDocsByShareID_ListsDocsByPathSkippingFolders(t *testing.T) {
 }
 
 func TestSearchDocsByShareID_FiltersByQueryAndLimit(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"files":{"Plan-1.md":{"type":"doc"},"plan-2.md":{"type":"doc"},"other.md":{"type":"doc"}}}`))
 	}))
@@ -56,6 +60,7 @@ func TestSearchDocsByShareID_FiltersByQueryAndLimit(t *testing.T) {
 }
 
 func TestSearchDocsByShareID_EmptyShareIsAnEmptyList(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"files":{}}`))
 	}))
@@ -69,6 +74,7 @@ func TestSearchDocsByShareID_EmptyShareIsAnEmptyList(t *testing.T) {
 }
 
 func TestSearchDocsByShareID_ClassifiesRefusals(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	cases := []struct {
 		status int
 		body   string
@@ -90,6 +96,7 @@ func TestSearchDocsByShareID_ClassifiesRefusals(t *testing.T) {
 }
 
 func TestSearchDocsByShareID_BadJSONIsAnError(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`not json`))
 	}))
@@ -102,6 +109,7 @@ func TestSearchDocsByShareID_BadJSONIsAnError(t *testing.T) {
 }
 
 func TestSearchDocsByShareID_Unreachable(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	base := srv.URL
 	srv.Close()
@@ -130,6 +138,7 @@ func TestSearchDocsByShareID_BadRelayURLFailsToBuildRequest(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestSearchDocs_ListsPublishedShareBySlug(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	var gotPath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
@@ -147,6 +156,7 @@ func TestSearchDocs_ListsPublishedShareBySlug(t *testing.T) {
 }
 
 func TestSearchDocs_RelayErrorAndBadJSON(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	refused := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 	}))

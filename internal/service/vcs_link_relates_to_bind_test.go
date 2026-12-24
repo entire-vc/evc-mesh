@@ -19,7 +19,7 @@ import (
 // the binding "this is the card's work" and must clear the mark; before the
 // fix the metadata merge kept it and the gate never read the link.
 
-const mentionMRURL = "https://git.example.org/entire-vc/evc-mesh-runner/-/merge_requests/500"
+const mentionMRURL = "https://git.example.invalid/entire-vc/evc-mesh-runner/-/merge_requests/500"
 
 func seedMention(repo *fakeVCSLinkRepo, status domain.VCSLinkStatus) *domain.VCSLink {
 	l := &domain.VCSLink{

@@ -146,7 +146,7 @@ func TestTaskWaitValidate_TypedKinds(t *testing.T) {
 		"pipeline unknown provider": {pipeline(WaitUntilGreen, func(w *TaskWait) { w.Provider = str("bitbucket") }), "gitlab or github"},
 		"GitHub run, bare repo":     {pipeline(WaitUntilGreen, func(w *TaskWait) { w.Provider, w.ProjectPath = str("github"), str("repo") }), "owner/repo"},
 		"GitHub run, nested path":   {pipeline(WaitUntilGreen, func(w *TaskWait) { w.Provider, w.ProjectPath = str("github"), str("a/b/c") }), "owner/repo"},
-		"human question too long": {TaskWait{TaskID: task, Kind: TaskWaitHuman, HumanGateRef: str("comment:x"), Addressee: str("alex"),
+		"human question too long": {TaskWait{TaskID: task, Kind: TaskWaitHuman, HumanGateRef: str("comment:x"), Addressee: str("owner"),
 			Question: str(strings.Repeat("я", MaxHumanQuestionLen+1))}, "longer than 2000"},
 	}
 	bad["manual on another card"] = struct {
@@ -188,7 +188,7 @@ func TestTaskWaitValidate_TypedKinds(t *testing.T) {
 	})
 
 	t.Run("a human question of exactly 2000 runes is accepted", func(t *testing.T) {
-		w := TaskWait{TaskID: task, Kind: TaskWaitHuman, HumanGateRef: str("comment:x"), Addressee: str("alex"),
+		w := TaskWait{TaskID: task, Kind: TaskWaitHuman, HumanGateRef: str("comment:x"), Addressee: str("owner"),
 			Question: str(strings.Repeat("я", MaxHumanQuestionLen))}
 		assert.NoError(t, w.Validate(now))
 	})

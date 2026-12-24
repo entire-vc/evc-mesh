@@ -3,7 +3,7 @@ package reconciler
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -24,7 +24,7 @@ const (
 	highImportance   = float32(0.8)
 
 	// LinkerSimhashMaxBits is the content simhash distance at which the linker
-	// grants its +0.3 "same text" signal. On the linker corpus (50 unrelated
+	// grants its +0.3 "same text" signal. On the #37d7268f corpus (50 unrelated
 	// ru/en texts, 1225 pairs) 4 pairs (0.33%) fall within it and every 1–2 word
 	// edit does (worst 8); TestLinkerSimhashMaxBits_Corpus pins both. The
 	// post-deploy repair of supersedes decided on the old hash uses the same
@@ -107,11 +107,11 @@ func New(memRepo repository.MemoryRepository, edgeRepo repository.MemoryEdgeRepo
 // Plugs into the existing 6h scheduler in cmd/api/main.go.
 func (r *MemoryReconciler) Run(ctx context.Context) error {
 	if err := r.runMonitor(ctx); err != nil {
-		log.Printf("reconciler: monitor phase error: %v", err)
+		slog.Error("reconciler monitor phase error", "error", err)
 	}
 	if !embedding.IsNoop(r.embedder) {
 		if err := r.runLinker(ctx); err != nil {
-			log.Printf("reconciler: linker phase error: %v", err)
+			slog.Error("reconciler linker phase error", "error", err)
 		}
 	}
 	return nil
@@ -136,7 +136,7 @@ func (r *MemoryReconciler) runMonitor(ctx context.Context) error {
 		return fmt.Errorf("expire valid_until: %w", err)
 	}
 	if n > 0 {
-		log.Printf("reconciler: expired %d memories (valid_until passed)", n)
+		slog.Info("reconciler expired memories", "count", n)
 	}
 
 	n, err = r.memRepo.MarkStaleByAge(ctx, r.epoch, r.staleAfter)
@@ -144,7 +144,7 @@ func (r *MemoryReconciler) runMonitor(ctx context.Context) error {
 		return fmt.Errorf("mark stale by age: %w", err)
 	}
 	if n > 0 {
-		log.Printf("reconciler: marked %d memories as stale (age > %v)", n, r.staleAfter)
+		slog.Info("reconciler marked memories stale", "count", n, "stale_after", r.staleAfter)
 	}
 	return nil
 }
@@ -180,7 +180,7 @@ type ReviewTriageStats struct {
 //
 // Per review_needed memory M, in order:
 //  1. A newer memory sharing the same key, or the same content_simhash AND the same
-//     content (an equal 64-bit hash alone is not a duplicate), in a settled
+//     content (an equal 64-bit hash alone is not a duplicate, #37d7268f), in a settled
 //     status (active/stale) → M is superseded by it (reuses the same supersede() path
 //     runLinker's decision engine uses, at confidence 1.0 — this is a direct match, not
 //     a probabilistic one).
@@ -207,12 +207,16 @@ func (r *MemoryReconciler) runReviewTriage(ctx context.Context) (ReviewTriageSta
 	for _, mem := range mems {
 		if err := r.triageOne(ctx, mem, &stats); err != nil {
 			stats.Errored++
-			log.Printf("reconciler: review-triage error memory_id=%s: %v", mem.ID, err)
+			slog.Error("reconciler review-triage error", "memory_id", mem.ID, "error", err)
 		}
 	}
 
-	log.Printf("reconciler: review-triage considered=%d superseded=%d stale=%d active=%d errored=%d",
-		stats.Considered, stats.Superseded, stats.Stale, stats.Active, stats.Errored)
+	slog.Info("reconciler review-triage complete",
+		"considered", stats.Considered,
+		"superseded", stats.Superseded,
+		"stale", stats.Stale,
+		"active", stats.Active,
+		"errored", stats.Errored)
 	return stats, nil
 }
 
@@ -291,7 +295,7 @@ func (r *MemoryReconciler) runLinker(ctx context.Context) error {
 			continue
 		}
 		if err := r.processMemory(ctx, mem, vecs[i]); err != nil {
-			log.Printf("reconciler: process memory %s: %v", mem.ID, err)
+			slog.Error("reconciler process memory error", "memory_id", mem.ID, "error", err)
 		}
 	}
 	return nil
@@ -320,7 +324,7 @@ func (r *MemoryReconciler) processMemory(ctx context.Context, mem domain.Memory,
 			continue
 		}
 		if err := r.decide(ctx, mem, c.Memory, c.Score); err != nil {
-			log.Printf("reconciler: decide pair (%s, %s): %v", mem.ID, c.ID, err)
+			slog.Error("reconciler decide pair error", "memory_id", mem.ID, "candidate_id", c.ID, "error", err)
 		}
 	}
 	return nil
@@ -365,7 +369,7 @@ func (r *MemoryReconciler) supersede(ctx context.Context, older, newer domain.Me
 	if err := r.edgeRepo.UpsertEdge(ctx, edge); err != nil {
 		return fmt.Errorf("upsert supersedes edge: %w", err)
 	}
-	log.Printf("reconciler: superseded memory_id=%s by %s (confidence=%.2f)", older.ID, newer.ID, confidence)
+	slog.Info("reconciler superseded memory", "memory_id", older.ID, "superseded_by", newer.ID, "confidence", confidence)
 	return nil
 }
 
@@ -377,7 +381,7 @@ func (r *MemoryReconciler) markReviewNeeded(ctx context.Context, mem domain.Memo
 	if err := r.memRepo.SetMemoryStatus(ctx, mem.ID, domain.MemoryStatusReviewNeeded, nil); err != nil {
 		return fmt.Errorf("set review_needed status: %w", err)
 	}
-	log.Printf("reconciler: review_needed memory_id=%s (below auto-act threshold)", mem.ID)
+	slog.Info("reconciler marked memory review_needed (below auto-act threshold)", "memory_id", mem.ID)
 	return nil
 }
 

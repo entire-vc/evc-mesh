@@ -4,10 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"regexp"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -41,8 +42,16 @@ func (in *Installer) catalogRows(ctx context.Context) ([]domain.InstalledExtensi
 // target: yanked versions only vanish from the Updates tab, nothing is switched off.
 // A scoped (pinned) install has no target: the default catalogue's latest is
 // never offered to it, even when its id is listed there.
+// CodePrivateAdmissionPinned refuses public catalog update/adoption on a row
+// pinned to a private bootstrap admission.
+const CodePrivateAdmissionPinned = "extension_private_admission_pinned"
+
+type privateOperationReader interface {
+	ActivePrivateOperation(ctx context.Context, extensionID string) (*domain.PrivateOperationInfo, error)
+}
+
 func (in *Installer) updateTarget(cat *Catalog, row *domain.InstalledExtension) *Entry {
-	if IsScoped(row) {
+	if IsScoped(row) || row.HasPrivateAdmissionPin() {
 		return nil
 	}
 	e, ok := cat.Entry(row.ExtensionID)
@@ -53,6 +62,10 @@ func (in *Installer) updateTarget(cat *Catalog, row *domain.InstalledExtension) 
 }
 
 func catalogUpdateUsable(cat *Catalog, row *domain.InstalledExtension, e *Entry) bool {
+	return catalogReleaseUsable(cat, e) && semverNewer(e.Latest.Version, row.Version)
+}
+
+func catalogReleaseUsable(cat *Catalog, e *Entry) bool {
 	if e.Runtime == "builtin" {
 		return false
 	}
@@ -63,10 +76,7 @@ func catalogUpdateUsable(cat *Catalog, row *domain.InstalledExtension, e *Entry)
 	if _, hit := cat.Blocks(e.ID, e.Latest.Version); hit {
 		return false
 	}
-	if !repoinstall.MeshAPICompatible(e.Latest.MeshAPI, extensions.ExtensionsAPIVersion) || !semverNewer(e.Latest.Version, row.Version) {
-		return false
-	}
-	return true
+	return repoinstall.MeshAPICompatibleHere(e.Latest.MeshAPI)
 }
 
 // Updates is the catalog half of the Updates tab: one row per catalog install.
@@ -83,23 +93,32 @@ func (in *Installer) Updates(ctx context.Context) ([]repoinstall.UpdateInfo, err
 		info := repoinstall.UpdateInfo{
 			ExtensionID: row.ExtensionID, Name: cur.Name, CurrentVersion: row.Version, CurrentCommit: row.CommitSHA,
 			NewCapabilities: []string{}, PreviousVersion: row.PreviousVersion, CatalogScope: row.CatalogScope,
+			Pending: row.PrivatePending, CurrentProvenance: row.PrivateProvenance,
 		}
-		// can_rollback is the answer of the same checks Rollback runs, so it is
-		// true only when the endpoint would proceed (a legacy previous_version
-		// has no snapshot and never qualifies).
-		if _, perr := in.rollbackPlan(ctx, row); perr == nil {
+		if row.HasPrivateAdmissionPin() {
+			if reader, ok := in.Store.(privateOperationReader); ok {
+				if pop, perr := reader.ActivePrivateOperation(ctx, row.ExtensionID); perr == nil && pop != nil {
+					info.PrivateOperation = pop
+				}
+			}
+		} else if _, perr := in.rollbackPlan(ctx, row); perr == nil {
+			// can_rollback is the answer of the same checks Rollback runs, so it is
+			// true only when the endpoint would proceed (a legacy previous_version
+			// has no snapshot and never qualifies).
 			info.CanRollback = true
-		}
-		if cerr != nil {
-			info.Error = "catalog is not available"
-			out = append(out, info)
-			continue
 		}
 		reported, running, rerr := in.runnerFloor(ctx, row)
 		if rerr != nil {
-			log.Printf("[extensions] reported runner versions: %v", rerr)
+			slog.Warn("extension reported runner versions lookup failed", "error", rerr)
 		}
 		info.ReportedVersions = reported
+		if cerr != nil {
+			if !row.HasPrivateAdmissionPin() {
+				info.Error = "catalog is not available"
+			}
+			out = append(out, info)
+			continue
+		}
 		if e := in.updateTarget(cat, row); e != nil && (running == "" || semverNewer(e.Latest.Version, running)) {
 			info.UpdateAvailable = true
 			info.LatestVersion, info.LatestCommit = e.Latest.Version, e.Latest.CommitSHA
@@ -132,29 +151,132 @@ var targetCommitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // UpdateTarget pins a manual catalog update to a release in the verified copy.
 // It shares the consent, artifact verification and guarded write used by Update.
 func (in *Installer) UpdateTarget(ctx context.Context, actor *uuid.UUID, id, consentSHA, version, expectedCommitSHA string) (*repoinstall.UpdateResult, error) {
-	if !targetVersionPattern.MatchString(version) || !targetCommitPattern.MatchString(expectedCommitSHA) {
-		return nil, apierror.BadRequest("target_version and expected_target_commit_sha must be a version and full commit SHA")
+	sel, err := defaultUpdateSelection(version, expectedCommitSHA)
+	if err != nil {
+		return nil, err
 	}
-	return in.update(ctx, actor, id, consentSHA, false, updateSelection{version: version, commit: expectedCommitSHA, scope: ScopeDefault})
+	return in.update(ctx, actor, id, consentSHA, false, sel)
+}
+
+func defaultUpdateSelection(version, expectedCommitSHA string) (updateSelection, error) {
+	if !targetVersionPattern.MatchString(version) || !targetCommitPattern.MatchString(expectedCommitSHA) {
+		return updateSelection{}, apierror.BadRequest("target_version and expected_target_commit_sha must be a version and full commit SHA")
+	}
+	return updateSelection{version: version, commit: expectedCommitSHA, scope: ScopeDefault}, nil
+}
+
+// SelectedTarget describes a pinned default-catalogue update from the canonical
+// installed row, after checking that the signed release is still offered.
+type SelectedTarget struct {
+	ExtensionID     string   `json:"extension_id"`
+	CurrentVersion  string   `json:"current_version"`
+	CurrentCommit   string   `json:"current_commit"`
+	Pending         bool     `json:"pending"`
+	Version         string   `json:"version"`
+	CommitSHA       string   `json:"commit_sha"`
+	ArtifactSHA256  string   `json:"artifact_sha256"`
+	MetadataStep    string   `json:"metadata_step"`
+	NeedsConsent    bool     `json:"needs_consent"`
+	NewCapabilities []string `json:"new_capabilities"`
+}
+
+// PreviewUpdateTarget checks admission without fetching the artifact or changing
+// the installed row. A current release is checked against both signed sources
+// before it can be reported as already installed.
+func (in *Installer) PreviewUpdateTarget(ctx context.Context, id, version, expectedCommitSHA string) (*SelectedTarget, error) {
+	sel, err := defaultUpdateSelection(version, expectedCommitSHA)
+	if err != nil {
+		return nil, err
+	}
+	row, err := in.catalogUpdateRow(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if row.HasPrivateAdmissionPin() {
+		return nil, privateAdmissionPinned()
+	}
+	cat, err := in.verifiedUpdateCatalog()
+	if err != nil {
+		return nil, err
+	}
+	e, err := selectedUpdateTarget(cat, row, sel, true)
+	if err != nil {
+		return nil, err
+	}
+	rel := e.Latest
+	step, added := "already", []string{}
+	if rel.Version != row.Version {
+		reported, running, floorErr := in.runnerFloor(ctx, row)
+		if floorErr != nil {
+			return nil, floorErr
+		}
+		if _, err := runnerUpdateAdoption(sel, reported, running, rel.Version); err != nil {
+			return nil, err
+		}
+		step, added = "post", updateCapabilities(row, rel)
+	}
+	if err := in.releaseOffered(ctx, id, rel); err != nil {
+		return nil, err
+	}
+	return &SelectedTarget{
+		ExtensionID: id, CurrentVersion: row.Version, CurrentCommit: row.CommitSHA, Pending: row.PrivatePending,
+		Version: rel.Version, CommitSHA: rel.CommitSHA, ArtifactSHA256: *rel.ArtifactSHA256,
+		MetadataStep: step, NeedsConsent: len(added) > 0, NewCapabilities: added,
+	}, nil
+}
+
+func (in *Installer) catalogUpdateRow(ctx context.Context, id string) (*domain.InstalledExtension, error) {
+	row, err := in.Store.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil || row.Source != domain.ExtensionSourceCatalog {
+		return nil, apierror.NotFound("catalog extension")
+	}
+	return row, nil
+}
+
+func (in *Installer) verifiedUpdateCatalog() (*Catalog, error) {
+	cat, err := in.Catalog.Current()
+	if err != nil {
+		return nil, apiErr(http.StatusServiceUnavailable, CodeSparkDown, "the catalog has not been verified yet")
+	}
+	return cat, nil
+}
+
+func privateAdmissionPinned() error {
+	return apiErr(http.StatusConflict, CodePrivateAdmissionPinned, "extension is pinned by a private admission; public catalog update or adoption is refused")
+}
+
+func updateCapabilities(row *domain.InstalledExtension, rel Release) []string {
+	cur, _ := extensions.ParseManifest(row.Manifest)
+	return repoinstall.NewCapabilities(repoinstall.Capabilities(cur), rel.Flatten())
 }
 
 // selectedUpdateTarget never changes the cached entry. Every record naming the
 // selected version must describe the same release, even when the pin matches one.
-func selectedUpdateTarget(cat *Catalog, row *domain.InstalledExtension, version, expectedCommitSHA string) (*Entry, error) {
+func selectedUpdateTarget(cat *Catalog, row *domain.InstalledExtension, sel updateSelection, allowInstalled bool) (*Entry, error) {
 	e, ok := cat.Entry(row.ExtensionID)
 	if !ok {
 		return nil, apiErr(http.StatusConflict, CodeReleaseRevoked, "extension is not in the verified catalog")
 	}
-	selected, err := releaseByVersion(e, version)
+	selected, err := releaseByVersion(e, sel.version)
 	if err != nil {
 		return nil, err
 	}
-	if selected.CommitSHA != expectedCommitSHA {
+	if selected.CommitSHA != sel.commit {
 		return nil, apierror.Conflict("expected_target_commit_sha does not match the verified release")
 	}
 	entryCopy := *e
 	entryCopy.Latest = *selected
-	if row.Blocked || !catalogUpdateUsable(cat, row, &entryCopy) {
+	if row.Blocked || !catalogReleaseUsable(cat, &entryCopy) {
+		return nil, apierror.Conflict("the selected catalog release is not an eligible upgrade")
+	}
+	if allowInstalled && selected.Version == row.Version {
+		if row.CommitSHA != selected.CommitSHA || !strings.EqualFold(row.ArtifactSHA256, *selected.ArtifactSHA256) {
+			return nil, apierror.Conflict("the installed release does not match the verified commit and artifact digest")
+		}
+	} else if !semverNewer(selected.Version, row.Version) {
 		return nil, apierror.Conflict("the selected catalog release is not an eligible upgrade")
 	}
 	return &entryCopy, nil
@@ -226,14 +348,18 @@ func checkedCapabilities(r Release) (map[string]any, error) {
 // explicit selection decides its next scope: an exact receipt keeps it pinned
 // (at the new version), a default-catalogue version unpins it.
 func (in *Installer) update(ctx context.Context, actor *uuid.UUID, id, consentSHA string, auto bool, sel updateSelection) (*repoinstall.UpdateResult, error) {
-	row, err := in.Store.Get(ctx, id)
+	row, err := in.catalogUpdateRow(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	if row == nil || row.Source != domain.ExtensionSourceCatalog {
-		return nil, apierror.NotFound("catalog extension")
-	}
 	res := &repoinstall.UpdateResult{ExtensionID: id, Version: row.Version, CommitSHA: row.CommitSHA, NewCapabilities: []string{}}
+	if row.HasPrivateAdmissionPin() {
+		if auto {
+			res.Outcome = repoinstall.OutcomeUpToDate
+			return res, nil
+		}
+		return nil, privateAdmissionPinned()
+	}
 	var e *Entry
 	nextScope := row.CatalogScope
 	if sel.scope == ScopeScoped {
@@ -242,13 +368,13 @@ func (in *Installer) update(ctx context.Context, actor *uuid.UUID, id, consentSH
 		}
 		nextScope = ScopeScoped
 	} else {
-		cat, cerr := in.Catalog.Current()
+		cat, cerr := in.verifiedUpdateCatalog()
 		if cerr != nil {
-			return nil, apiErr(http.StatusServiceUnavailable, CodeSparkDown, "the catalog has not been verified yet")
+			return nil, cerr
 		}
 		e = in.updateTarget(cat, row)
 		if sel.version != "" {
-			if e, err = selectedUpdateTarget(cat, row, sel.version, sel.commit); err != nil {
+			if e, err = selectedUpdateTarget(cat, row, sel, false); err != nil {
 				return nil, err
 			}
 			nextScope = ScopeDefault
@@ -266,16 +392,13 @@ func (in *Installer) update(ctx context.Context, actor *uuid.UUID, id, consentSH
 	if rerr != nil {
 		return nil, rerr
 	}
-	adopt := false
-	if running != "" && !semverNewer(e.Latest.Version, running) {
+	adopt, err := runnerUpdateAdoption(sel, reported, running, e.Latest.Version)
+	if err != nil {
 		if auto {
 			res.Outcome = repoinstall.OutcomeUpToDate
 			return res, nil
 		}
-		if !runnerAdoptable(sel, reported, e.Latest.Version) {
-			return nil, runnerAhead("updating", e.Latest.Version, running)
-		}
-		adopt = true
+		return nil, err
 	}
 	// The Runner is installed separately from the catalog row; moving the row
 	// moves the desired controller version out from under a pinned runtime.
@@ -293,8 +416,7 @@ func (in *Installer) update(ctx context.Context, actor *uuid.UUID, id, consentSH
 		}
 	}
 	res.Version, res.CommitSHA = e.Latest.Version, e.Latest.CommitSHA
-	cur, _ := extensions.ParseManifest(row.Manifest)
-	res.NewCapabilities = repoinstall.NewCapabilities(repoinstall.Capabilities(cur), e.Latest.Flatten())
+	res.NewCapabilities = updateCapabilities(row, e.Latest)
 	if len(res.NewCapabilities) > 0 && consentSHA != e.Latest.CommitSHA {
 		res.Outcome = repoinstall.OutcomePendingConsent
 		return res, nil
@@ -320,7 +442,7 @@ func (in *Installer) update(ctx context.Context, actor *uuid.UUID, id, consentSH
 			SetBlocked(ctx context.Context, extensionID string, blocked bool, reason string) (bool, error)
 		}); ok {
 			if _, berr := bs.SetBlocked(ctx, id, false, ""); berr != nil {
-				log.Printf("[extensions] unblock %s after exact update: %v", id, berr)
+				slog.Warn("extension unblock after exact update failed", "extension_id", id, "error", berr)
 			}
 		}
 	}
@@ -338,7 +460,7 @@ func (in *Installer) update(ctx context.Context, actor *uuid.UUID, id, consentSH
 		}
 		details, _ := json.Marshal(d)
 		if jerr := in.Journal.AppendJournal(ctx, &domain.InstanceExtensionJournalEntry{ActorID: actor, ExtensionID: id, Action: domain.InstanceJournalUpdated, Details: details}); jerr != nil {
-			log.Printf("[extensions] journal updated %s: %v", id, jerr)
+			slog.Warn("extension update journal append failed", "extension_id", id, "error", jerr)
 		}
 	}
 	if in.OnChange != nil {
@@ -346,6 +468,16 @@ func (in *Installer) update(ctx context.Context, actor *uuid.UUID, id, consentSH
 	}
 	res.Outcome = outcome
 	return res, nil
+}
+
+func runnerUpdateAdoption(sel updateSelection, reported []string, running, target string) (bool, error) {
+	if running == "" || semverNewer(target, running) {
+		return false, nil
+	}
+	if runnerAdoptable(sel, reported, target) {
+		return true, nil
+	}
+	return false, runnerAhead("updating", target, running)
 }
 
 // runnerAdoptable is whether an explicit update to target, which is no newer

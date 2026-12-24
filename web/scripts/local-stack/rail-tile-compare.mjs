@@ -17,7 +17,7 @@ const { cn } = await import(path.join(WEB, "src/lib/cn.ts"));
 const recipes = await import(path.join(WEB, "src/components/layout/rail-icon-classes.ts"));
 
 // three recipes: pre-MR!899 original (bare letter, transparent at rest),
-// MR!899 v2 (teal fill, the one Pavel rejected), and the new fix (live).
+// MR!899 v2 (teal fill, the rejected version), and the new fix (live).
 function preMR899Parts(isActive) {
   return [
     "flex h-8 w-8 items-center justify-center rounded-lg text-sidebar-foreground hover:bg-sidebar-accent",
@@ -39,7 +39,7 @@ function mr899v2Parts(isActive) {
 
 const RECIPES = [
   { label: "pre-MR!899 («было все ок»)", fn: preMR899Parts },
-  { label: "MR!899 v2 (Pavel отверг 20:26)", fn: mr899v2Parts },
+  { label: "MR!899 v2 (rejected 20:26)", fn: mr899v2Parts },
   { label: "новый фикс", fn: recipes.projectRailIconParts },
 ];
 

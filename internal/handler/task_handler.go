@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"regexp"
@@ -449,7 +449,7 @@ func (h *TaskHandler) attachHumanGateInfo(ctx context.Context, task *domain.Task
 	}
 	info, err := h.commentService.GetHumanGateOwner(ctx, task.ID)
 	if err != nil {
-		log.Printf("[human-gate] WARNING: GetHumanGateOwner for task %s failed: %v", task.ID, err)
+		slog.Warn("GetHumanGateOwner failed", "task_id", task.ID, "error", err)
 		return
 	}
 	task.HumanGateInfo = info
@@ -464,7 +464,7 @@ func (h *TaskHandler) attachStatusCategory(ctx context.Context, task *domain.Tas
 	}
 	st, err := h.taskService.GetStatusByID(ctx, task.StatusID)
 	if err != nil || st == nil {
-		log.Printf("[task-get] WARNING: status lookup for task %s (status %s) failed: %v", task.ID, task.StatusID, err)
+		slog.Warn("task status lookup failed", "task_id", task.ID, "status_id", task.StatusID, "error", err)
 		return
 	}
 	task.StatusCategory = st.Category
@@ -479,12 +479,12 @@ func (h *TaskHandler) attachStatusCategory(ctx context.Context, task *domain.Tas
 // alternative. An agent that reads human_gate_info.clearable_by_owner=true,
 // tries the obvious endpoint, and is told only that it needs to be a user
 // concludes — reasonably, and wrongly — that the gate has no agent-reachable
-// exit at all. That conclusion was reached and acted on repeatedly: Beth twice
+// exit at all. That conclusion was reached and acted on repeatedly: Bill twice
 // told Wade to "clear it yourself" on an internal ticket (17 days stalled), a third
 // agent repeated the same instruction, and the escalation that finally landed
-// reported to Alex as fact that "an agent cannot clear the gate
-// under any circumstances". The prod audit trail says otherwise: withdrawal
-// released 66 gates and Alex-comment 57, i.e. the agent-reachable exit is the
+// reported to the workspace owner as fact that "an agent cannot clear the gate
+// under any circumstances". The audit trail says otherwise: withdrawal
+// released 66 gates and human-comment 57, i.e. the agent-reachable exit is the
 // BUSIER of the two. Every one of those wrong conclusions is consistent with a
 // refusal that names no door.
 //
@@ -510,7 +510,7 @@ func (h *TaskHandler) gateClearRefusal(ctx context.Context, task *domain.Task, a
 	}
 	info, err := h.commentService.GetHumanGateOwner(ctx, task.ID)
 	if err != nil || info == nil {
-		log.Printf("[human-gate] WARNING: refusal hint for task %s fell back to generic: %v", task.ID, err)
+		slog.Warn("human gate refusal hint fell back to generic", "task_id", task.ID, "error", err)
 		return generic
 	}
 
@@ -754,7 +754,7 @@ func enforceListSizeCeiling(page *pagination.Page[domain.Task]) {
 // description of every task in a todo feed for phrases like "после merge" /
 // "blocked on #". Serve that list without descriptions and the gate does not
 // error — it silently matches nothing, and tasks that should park in backlog get
-// auto-triaged into Alex's queue instead. Opt-in keeps the byte win where it is
+// auto-triaged into the workspace owner's queue instead. Opt-in keeps the byte win where it is
 // worth having (one caller, the board) and keeps every reader that has been
 // relying on this field for months working unchanged.
 func includeDescriptionRequested(c echo.Context) bool {
@@ -786,7 +786,7 @@ func (h *TaskHandler) Update(c echo.Context) error {
 			"error_code": "status_change_via_patch_rejected",
 			"message": "status_id/status_slug/status cannot be changed via PATCH /tasks/:id " +
 				"(this endpoint used to silently ignore them and still answer 200 — task " +
-				"an internal ticket). Use POST /tasks/:id/move with status_id instead; resolve a " +
+				"#64b74e58). Use POST /tasks/:id/move with status_id instead; resolve a " +
 				"slug to status_id first via GET /projects/:proj_id/statuses, or use the " +
 				"move_task tool, which resolves slugs for you.",
 		})
@@ -878,6 +878,9 @@ func (h *TaskHandler) Update(c echo.Context) error {
 			if actorType != domain.ActorTypeUser {
 				return c.JSON(http.StatusForbidden,
 					apierror.Forbidden(h.gateClearRefusal(c.Request().Context(), task, actorID)))
+			}
+			if !actorctx.CanAnswerHumanGate(c.Request().Context()) {
+				return c.JSON(http.StatusForbidden, apierror.Forbidden("personal API token lacks the human_gate:answer scope"))
 			}
 		}
 		// Arming is not an agent's to do here: PATCH skips the
@@ -1499,9 +1502,11 @@ func (h *TaskHandler) Checkout(c echo.Context) error {
 				holderName = conflict.CheckedOutBy.String()
 			}
 			remaining := time.Until(conflict.ExpiresAt)
-			// %q: the name is stored agent data and may contain newlines.
-			log.Printf("WARN checkout 409: task=%s holder=%s (%q) expires_at=%s",
-				taskID, conflict.CheckedOutBy, holderName, conflict.ExpiresAt.Format(time.RFC3339))
+			slog.Warn("checkout 409",
+				"task_id", taskID,
+				"holder", conflict.CheckedOutBy,
+				"holder_name", holderName,
+				"expires_at", conflict.ExpiresAt.Format(time.RFC3339))
 			expiresInSeconds := int(remaining.Seconds())
 			if expiresInSeconds < 0 {
 				expiresInSeconds = 0
@@ -1845,7 +1850,7 @@ func handleError(c echo.Context, err error) error {
 	}
 	var evidenceErr *service.ReviewEvidenceError
 	if errors.As(err, &evidenceErr) {
-		msg := "Task cannot be moved to review without evidence. Add at least one of: a PR/VCS link (use add_dependency or the vcs field), an artifact upload, or a comment with command output/proof (see §1c). To flag a human blocker, add a ❓ Blocking @alex comment first, then retry move→review."
+		msg := "Task cannot be moved to review without evidence. Add at least one of: a PR/VCS link (use add_dependency or the vcs field), an artifact upload, or a comment with command output/proof (per workspace workflow policy). To flag a human blocker, add a ❓ Blocking @<owner> comment first, then retry move→review."
 		if evidenceErr.Strict {
 			// Under strict mode the loose message is actively misleading: it
 			// says "a comment with proof" while the gate is counting URLs, so a
@@ -1854,8 +1859,8 @@ func handleError(c echo.Context, err error) error {
 			msg = "Task cannot be moved to review without evidence (this project runs mid_pipeline.review_evidence_strict). " +
 				"A comment on its own is no longer enough. Add at least one of: a PR/VCS link (add_dependency or the vcs field); " +
 				"an artifact upload; a passing dod_check (PATCH /tasks/:id/dod-check); or a comment containing a URL to the proof " +
-				"— the pipeline, MR, deployed page or log a reviewer can open (see §1c). " +
-				"To flag a human blocker, add a ❓ Blocking @alex comment first, then retry move→review."
+				"— the pipeline, MR, deployed page or log a reviewer can open (per workspace workflow policy). " +
+				"To flag a human blocker, add a ❓ Blocking @<owner> comment first, then retry move→review."
 		}
 		return c.JSON(http.StatusUnprocessableEntity, map[string]any{
 			"code":       "review_evidence_required",
@@ -2127,7 +2132,7 @@ func handleError(c echo.Context, err error) error {
 
 	// ADR-0004 Decision 4: 410, not a silent fallback to page 1 or to the
 	// requested offset against the new state — a plausible-looking 200 here
-	// is exactly the defect class an internal ticket exists to close.
+	// is exactly the defect class ad22bfda exists to close.
 	var listRevErr *service.ListRevisionStaleError
 	if errors.As(err, &listRevErr) {
 		return c.JSON(http.StatusGone, map[string]interface{}{
@@ -2135,7 +2140,7 @@ func handleError(c echo.Context, err error) error {
 			"error_code": "list_revision_stale",
 			"code":       "list_revision_stale",
 			"message": fmt.Sprintf(
-				"task_list_revision changed since this cursor was issued (had %d, now %d); restart pagination from page 1",
+				"task_list_revision changed since this cursor was issued (had %d, now %d); retry from page=1 without list_revision",
 				listRevErr.Requested, listRevErr.Current),
 			"requested_revision": listRevErr.Requested,
 			"current_revision":   listRevErr.Current,
@@ -2181,7 +2186,7 @@ func handleError(c echo.Context, err error) error {
 		}
 	}
 
-	log.Printf("ERROR %s %s: %v", c.Request().Method, c.Request().URL.Path, err)
+	slog.Error("request failed", "method", c.Request().Method, "path", c.Request().URL.Path, "error", err)
 	return c.JSON(http.StatusInternalServerError, apierror.InternalError(""))
 }
 

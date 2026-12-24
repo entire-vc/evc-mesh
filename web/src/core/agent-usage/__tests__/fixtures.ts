@@ -20,14 +20,14 @@ export const quotaFixture = (): QuotaResponse => ({
   series: [{ key: "claude/bob-team", label: "claude/bob-team", values: [0.8, 0.97] }],
   rows: [
     { account: "claude/bob-team", now: 0.97, peak: 0.99, hours_at_limit: 2, status: "available", reset_at: "2026-11-20T00:00:00Z" },
-    { account: "kimi/alex", now: null, status: "unknown", reason: "No weekly window; monthly 33%" },
+    { account: "kimi/owner", now: null, status: "unknown", reason: "No weekly window; monthly 33%" },
   ],
 });
 
 const prodRow = (key: string, value: number | null, turns = 4): UsageRow => ({ key, label: key, value, turns, turns_unknown: value === null ? turns : 0, tokens_in: 1000, tokens_out: 100, cache_read: 0, cache_write: 0 });
 
 /**
- * Usage as prod sends it (19.11): eight models; up to `top` of them in the server's own order (by its key,
+ * Usage as prod sends it (19.11, #2a0c9f56): eight models; up to `top` of them in the server's own order (by its key,
  * not by cost), the rest folded into `__other__` / "Other" with no count.
  */
 export function prodUsageFixture(top = 5): UsageResponse {
@@ -49,9 +49,9 @@ export function prodQuotaFixture(): QuotaResponse {
   d.series = [{ key: "claude/bob-team", label: "claude/bob-team", values: [0.5, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.09] }];
   d.rows = [
     { account: "claude/bob-team", window_raw: "7d", now: 0.09, status: "available", observed_at: "2026-11-19T22:46:33Z" },
-    { account: "kimi/alex", window_raw: null, now: null, status: null as unknown as string, reason: { code: "no_window", text: "no week window: 5h — 9%, month — 13%", other_windows: [{ window: "5h", window_raw: "5h", now: 0.0885, status: "available" }, { window: "month", window_raw: "month", now: 0.1271, status: "available" }] } },
+    { account: "kimi/owner", window_raw: null, now: null, status: null as unknown as string, reason: { code: "no_window", text: "no week window: 5h — 9%, month — 13%", other_windows: [{ window: "5h", window_raw: "5h", now: 0.0885, status: "available" }, { window: "month", window_raw: "month", now: 0.1271, status: "available" }] } },
     { account: "anthropic-api/bob", now: null, status: null as unknown as string, reason: { code: "no_window", text: "no week window: budget — 18%", other_windows: [{ window: "budget", window_raw: "budget", now: 0.1816, status: "available" }] } },
-    { account: "claude/alex", window_raw: "7d", now: null, status: "unknown", reason: { code: "no_data", text: "source provided no data (unknown)", other_windows: [{ window: "5h", window_raw: "5h", now: null, status: "unknown" }] } },
+    { account: "claude/owner", window_raw: "7d", now: null, status: "unknown", reason: { code: "no_data", text: "source provided no data (unknown)", other_windows: [{ window: "5h", window_raw: "5h", now: null, status: "unknown" }] } },
     { account: "glm/odd", now: null, status: "unknown", reason: { code: "stale", text: "observation is 3 days old" } },
     { account: "codex/none", now: null, status: null as unknown as string, reason: { code: "no_window", text: "no week window", other_windows: [{ window: "5h", now: null, status: "unknown" }] } },
   ];

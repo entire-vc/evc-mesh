@@ -15,7 +15,7 @@
   ],
   "icon": "icon.svg",
   "license": "Apache-2.0",
-  "repository": "https://gitlab.example.invalid/entire-vc/evc-mesh",
+  "repository": "https://github.com/entire-vc/evc-mesh",
   "homepage": "https://mesh.example.invalid/docs/extensions/gitlab",
   "levels": {
     "instance": true,

@@ -608,7 +608,7 @@ dependency edge of this card. Reporting the same sha and env again is safe: the 
 
 **Reading a link's delivery state.** `delivery.states` gives four separate facts:
 `merged`, `reviewed` (independent SHIP bound to the current head), `installed` (deploy of
-the merged sha in production) and `accepted` (owner's acceptance result, counted only when its `sha` equals the merged sha, or the current head before merge; a receipt without `sha` stays `unknown`). Values: `yes` / `no`,
+the merged sha on prod) and `accepted` (owner's acceptance result, counted only when its `sha` equals the merged sha, or the current head before merge; a receipt without `sha` stays `unknown`). Values: `yes` / `no`,
 `passed` / `failed` (acceptance), `unknown` (no evidence recorded: not "no", not "yes"),
 `stale` (evidence is for another commit than the merged one / the current head; a prod deploy of another sha is `stale`, a deploy recorded only outside prod is `no`) and `na`
 (does not apply, e.g. merge on a commit link). The link's `is_shipped`
@@ -651,7 +651,7 @@ Add a comment to a task.
 | `body` | string | **Yes** | -- | Comment body (markdown supported) |
 | `is_internal` | boolean | No | `false` | Mark as internal (agent-only visible) |
 | `parent_comment_id` | string | No | -- | Parent comment ID for threading |
-| `metadata` | object | No | -- | Additional metadata as key-value pairs. `{"informational": true}` on a comment written on an ALREADY done/cancelled task suppresses the server's own follow-up-card mechanism — use it for a plain acknowledgement that needs no action; omit it for anything that names a problem or asks a question (an unflagged comment still opens a follow-up as today). A `❓ Blocking @alex` marker in the same comment always overrides the flag |
+| `metadata` | object | No | -- | Additional metadata as key-value pairs. `{"informational": true}` on a comment written on an ALREADY done/cancelled task suppresses the server's own follow-up-card mechanism — use it for a plain acknowledgement that needs no action; omit it for anything that names a problem or asks a question (an unflagged comment still opens a follow-up as today). A `❓ Blocking @owner` marker in the same comment always overrides the flag |
 
 **Example request:**
 ```json
@@ -1361,7 +1361,7 @@ records `get_project_knowledge` returns.
     "project_id": "550e8400-...",
     "key": "canonical-deploy-target",
     "category": "deploy",
-    "value": "mesh-api runs under systemd in production-host, not docker. `systemctl restart mesh-api`.",
+    "value": "mesh-api runs under systemd on prod-host, not docker. `systemctl restart mesh-api`.",
     "tags": ["kind:canonical"]
   }
 }
@@ -1424,7 +1424,7 @@ records targeted at you or at all agents.
 
 #### 35. `record_owner_decision`
 
-Formerly `pavel_decision`. The old name is still served only when the operator sets
+A legacy decision tool alias is still served only when the operator sets
 `MESH_MCP_LEGACY_TOOL_ALIASES=1`, so existing callers keep working; it is not listed by the
 published server.
 
@@ -2382,18 +2382,13 @@ Extend the TTL of an active checkout. Use this when a task takes longer than exp
 
 #### 67. `set_human_gate`
 
-Arm the human gate on a task: freeze it and record **who** is waiting, **what** was asked, and **what happens if nobody answers**. Use this instead of hand-writing a blocking comment — the marker still works, but this path records the whole ask on the task itself, so no reader has to re-derive it from comment text.
+Arm the human gate on a task: freeze it and record **who** is waiting, **what** was asked, and **what happens if nobody answers**. Use this instead of hand-writing a `❓ Blocking @owner` comment — the marker still works, but this path records the whole ask on the task itself, so no reader has to re-derive it from comment text.
 
 `gate_author` is deliberately **not** a parameter: the server takes it from the authenticated identity, so the answer to "who is waiting" cannot be attributed to somebody else.
 
 The four predicate answers are required, each with one line of justification. The server **refuses the arm** when your own answers say nobody needs to be asked — if you hold the credential, the action is reversible, and nothing a customer sees or pays changes right now, capture a rollback anchor and just do it. If the blocker is another card, the server tells you to use `add_dependency` instead.
 
-`copy_tier` is optional in general but required for copy-approval questions.
-Use tier `"A"` for external company communications or text carrying legal,
-pricing or product promises; use tier `"B"` for interface copy. The configured
-approval policy determines whether an authorized reviewer must decide. A request
-that does not require human approval must use the normal task workflow rather
-than arming an unnecessary human gate.
+`copy_tier` (task 1.17a, §1r.A) is optional in general, but required — and checked before anything else — when `reason` reads like a copy-approval question (a label, a page's prose, a message users read). Answer three questions: (1) is this the company's voice going **out**, or a caption inside the interface? (2) would someone who never opened this screen **notice** the change? (3) does the text carry a **promise** — legal, price, product? Any "yes" → tier `"A"` (external/legal/marketing copy, a promise) and the owner decides, same as any other ask above. All "no" → tier `"B"` (a field caption, menu item, system/validation message, section name, an existing dictionary string) — the server **refuses the arm outright**: ship it yourself, tag the task `copy:b`, and quote the exact string in your closing comment so the owner sees it in the weekly digest.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
@@ -2417,7 +2412,7 @@ than arming an unnecessary human gate.
 {
   "error": "Unprocessable Entity",
   "field": "predicate",
-  "message": "cannot arm human_gate: this interface-copy change does not require a human gate under the configured approval policy."
+  "message": "cannot arm human_gate: predicate тир B (подписи полей, пункты меню, системные и валидационные сообщения, названия разделов, отдельные строки существующего словаря) шипит лид продукта — отгружай сам, поставь карточке метку `copy:b` и процитируй строку в закрывающем комментарии: владелец увидит правку в недельной сводке и поправит follow-up-карточкой (§1r.A)"
 }
 ```
 

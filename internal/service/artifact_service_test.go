@@ -547,7 +547,7 @@ func TestArtifactService_GetDownloadURL_Disposition(t *testing.T) {
 // TestArtifactService_GetDownloadURL_HTMLNeverInlines is the regression test for
 // b2f7ba41: the artifact bucket is proxied through our own origin, so serving
 // text/html without Content-Disposition: attachment lets it execute as a page
-// on mesh.entire.host with the reader's session. inline=true must not bypass
+// on mesh.example.invalid with the reader's session. inline=true must not bypass
 // that for any type outside the explicit safe-list, no matter what the caller
 // requests — this asserts the negative (still forced to attachment) so the
 // test would have failed against the pre-fix code, which honoured inline

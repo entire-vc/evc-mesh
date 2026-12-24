@@ -4,8 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -51,6 +53,9 @@ var (
 	// Opaque ids and observed values: one token, no path separators, spaces or
 	// quoting, so an environment value, path or address cannot ride along.
 	executionTokenPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:+-]{0,99}$`)
+	// Selected route generation is opaque decimal evidence, never a float or
+	// the server-issued execution generation. Bound each original segment.
+	executionRouteGenerationPattern = regexp.MustCompile(`^\d{1,16}(\.\d{1,16})?$`)
 )
 
 // ValidExecutionToken reports whether value is an acceptable opaque id or
@@ -75,15 +80,88 @@ type ExecutionInstance struct {
 }
 
 // ExecutionResolvedRoute is what the Runner's local resolver selected for one
-// attempt: immutable evidence, never a replacement for the configured policy.
+// turn: launch evidence, never a replacement for configured policy or an
+// adapter's observation. A resumed turn replaces the entire route.
 type ExecutionResolvedRoute struct {
-	Source     string  `json:"source"`
-	Revision   int64   `json:"revision"`
-	Digest     *string `json:"digest,omitempty"`
-	ProfileRef *string `json:"profile_ref,omitempty"`
-	Harness    *string `json:"harness,omitempty"`
-	Model      *string `json:"model,omitempty"`
-	Effort     *string `json:"effort,omitempty"`
+	Source          string  `json:"source"`
+	Revision        int64   `json:"revision"`
+	Digest          *string `json:"digest,omitempty"`
+	ProfileRef      *string `json:"profile_ref,omitempty"`
+	Harness         *string `json:"harness,omitempty"`
+	Model           *string `json:"model,omitempty"`
+	Effort          *string `json:"effort,omitempty"`
+	Provider        *string `json:"provider,omitempty"`
+	AccountRef      *string `json:"account_ref,omitempty"`
+	RouteGeneration *string `json:"route_generation,omitempty"`
+}
+
+var executionAccountNamespacePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+
+func configuredAccountRefs(envKey string) (vals []string, configured bool) {
+	raw, ok := os.LookupEnv(envKey)
+	if !ok || strings.TrimSpace(raw) == "" {
+		return nil, false
+	}
+	for _, part := range strings.Split(raw, ",") {
+		if v := strings.TrimSpace(part); v != "" {
+			vals = append(vals, v)
+		}
+	}
+	return vals, len(vals) > 0
+}
+
+func resolveAccountProvider(accountRef string) (string, bool) {
+	anthropicRefs, anthropicSet := configuredAccountRefs("MESH_RUNTIME_ANTHROPIC_ACCOUNT_REF")
+	googleRefs, googleSet := configuredAccountRefs("MESH_RUNTIME_GOOGLE_ACCOUNT_REF")
+	if anthropicSet || googleSet {
+		if !anthropicSet {
+			anthropicRefs = []string{"anthropic/default"}
+		}
+		if !googleSet {
+			googleRefs = []string{"google/gemini"}
+		}
+		if slices.Contains(anthropicRefs, accountRef) {
+			return "anthropic", true
+		}
+		if slices.Contains(googleRefs, accountRef) {
+			return "google", true
+		}
+		return "", false
+	}
+	switch accountRef {
+	case "anthropic/default":
+		return "anthropic", true
+	case "google/default":
+		return "google", true
+	}
+	ns, target, ok := strings.Cut(accountRef, "/")
+	if !ok || !executionAccountNamespacePattern.MatchString(ns) {
+		return "", false
+	}
+	switch target {
+	case "claude":
+		return "anthropic", true
+	case "gemini":
+		return "google", true
+	default:
+		return "", false
+	}
+}
+
+func (r ExecutionResolvedRoute) validIdentity() bool {
+	if r.Provider != nil && *r.Provider != "anthropic" && *r.Provider != "google" {
+		return false
+	}
+	if r.AccountRef != nil {
+		provider, ok := resolveAccountProvider(*r.AccountRef)
+		if !ok {
+			return false
+		}
+		if r.Provider != nil && *r.Provider != provider {
+			return false
+		}
+	}
+	return r.RouteGeneration == nil || (executionRouteGenerationPattern.MatchString(*r.RouteGeneration) && strings.ContainsAny(*r.RouteGeneration, "123456789"))
 }
 
 // ExecutionObserved is the adapter's confirmation for the current turn.
@@ -195,7 +273,7 @@ func (a ExecutionAttemptReport) validate(now time.Time, controllerRef, instanceI
 	}
 	rr := a.ResolvedRoute
 	if !ValidExecutionToken(rr.Source) || rr.Revision < 0 || !validOptionalToken(rr.Digest) || !validOptionalToken(rr.ProfileRef) ||
-		!validOptionalToken(rr.Harness) || !validOptionalToken(rr.Model) || !validOptionalToken(rr.Effort) {
+		!validOptionalToken(rr.Harness) || !validOptionalToken(rr.Model) || !validOptionalToken(rr.Effort) || !rr.validIdentity() {
 		return bad
 	}
 	o := a.Observed

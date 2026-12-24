@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"log/slog"
 	"net/url"
 	"path"
@@ -241,6 +240,25 @@ func (s *vcsLinkService) Create(ctx context.Context, input domain.CreateVCSLinkI
 		CreatedAt:  time.Now(),
 	}
 
+	if input.Fence != nil || input.Receipt != nil {
+		store, ok := s.repo.(interface {
+			WriteLink(context.Context, domain.VCSLinkWrite) (*domain.VCSLinkWriteResult, error)
+		})
+		if !ok {
+			return nil, false, apierror.InternalError("guarded VCS link writes are unavailable")
+		}
+		write := domain.VCSLinkWrite{Link: link, Upsert: liveVerified || explicitStatus, Fence: input.Fence, Receipt: input.Receipt}
+		if mention != nil && !write.Upsert {
+			write.BindTo = &mention.ID
+			link.Metadata = bindMentionMetadata(ctx, nil, time.Now())
+		}
+		result, err := store.WriteLink(ctx, write)
+		if err != nil {
+			return nil, false, wrapVCSLinkRepoErr(err)
+		}
+		return result.Link, result.Created, nil
+	}
+
 	if liveVerified {
 		// GitLab itself reported a terminal state. Upsert (not Create) because
 		// only Upsert stamps status_synced_at, the "confirmed at" mark the
@@ -263,7 +281,7 @@ func (s *vcsLinkService) Create(ctx context.Context, input domain.CreateVCSLinkI
 		// created before status tracking existed. Upsert so this succeeds
 		// whether or not the link already exists, instead of failing on
 		// (task_id, provider, link_type, external_id) uniqueness — the
-		// exact wall that made an internal ticket's rows permanently uncorrectable.
+		// exact wall that made a3bdf4ad's rows permanently uncorrectable.
 		// A caller that does NOT pass status keeps the plain-Create path
 		// below unchanged: an accidental duplicate add still fails loudly
 		// instead of silently resetting an existing 'merged' row to 'open'.
@@ -378,7 +396,7 @@ func (s *vcsLinkService) liveGitLabLinkStatus(ctx context.Context, taskID uuid.U
 	defer cancel()
 	state, err := checker.GetMergeRequestState(checkCtx, projectPath, iid)
 	if err != nil {
-		log.Printf("[vcs-link] live gitlab state for new link %s!%d (task=%s) unavailable, storing open: %v", projectPath, iid, taskID, err)
+		slog.Warn("vcs link: live gitlab state unavailable for new link, storing open", "project", projectPath, "iid", iid, "task_id", taskID, "error", err)
 		return "", false
 	}
 	switch {
@@ -488,7 +506,7 @@ func (s *vcsLinkService) PatchMetadata(ctx context.Context, taskID, linkID uuid.
 	}
 	if _, deployed := out[domain.VCSLinkMetaDeployed]; deployed && s.depResolver != nil {
 		if rerr := s.depResolver.CheckDependencyResolution(ctx, taskID); rerr != nil {
-			log.Printf("[vcs-link] WARNING: dependency resolution after deploy on task %s failed: %v", taskID, rerr)
+			slog.Warn("vcs link: dependency resolution after deploy failed", "task_id", taskID, "error", rerr)
 		}
 	}
 	return link, nil
@@ -643,7 +661,7 @@ func (s *vcsLinkService) PatchShipSHAByURL(ctx context.Context, workspaceID uuid
 	out := make([]domain.VCSLink, 0, len(links))
 	for _, l := range links {
 		if l.ShipSHA() == shipSHA {
-			// Retried publish (glab-merge after code review): nothing to write.
+			// Retried publish (glab-merge after codex-review): nothing to write.
 			out = append(out, l)
 			continue
 		}
@@ -682,8 +700,14 @@ func (s *vcsLinkService) HandleGitHubPullRequestEvent(ctx context.Context, ev Gi
 	taskID, matched, outcome, candidates := s.resolveTaskRef(ctx, ev.WorkspaceID, sources...)
 	viaMention := taskID != uuid.Nil
 	if taskID != uuid.Nil {
-		log.Printf("[vcs-webhook] pr=%s#%d resolved task=%s via=%s src=%s raw=%q",
-			ev.Repository, ev.PRNumber, taskID, matched.Kind, matched.Source, truncate(matched.Raw, 60))
+		slog.Info("vcs webhook: pr resolved",
+			"repo", ev.Repository,
+			"pr", ev.PRNumber,
+			"task_id", taskID,
+			"via", matched.Kind,
+			"src", matched.Source,
+			"raw", truncate(matched.Raw, 60),
+		)
 		// A stored link naming a DIFFERENT task is the fingerprint of an
 		// earlier mislink: the payload is legible now, so whatever is on file
 		// was written when it was not. Upsert keys on task_id, so the old row
@@ -693,8 +717,13 @@ func (s *vcsLinkService) HandleGitHubPullRequestEvent(ctx context.Context, ev Gi
 		if stale, err := s.repo.ListByExternalID(ctx, domain.VCSProviderGitHub, domain.VCSLinkTypePR, strconv.Itoa(ev.PRNumber)); err == nil {
 			for _, l := range filterLinksByURL(stale, ev.PRHTMLURL) {
 				if l.TaskID != taskID {
-					log.Printf("[vcs-webhook] pr=%s#%d stored link points at task=%s but payload names task=%s; leaving the stale row for review (link_id=%s)",
-						ev.Repository, ev.PRNumber, l.TaskID, taskID, l.ID)
+					slog.Warn("vcs webhook: stored pr link points at different task, leaving stale row for review",
+						"repo", ev.Repository,
+						"pr", ev.PRNumber,
+						"stored_task_id", l.TaskID,
+						"payload_task_id", taskID,
+						"link_id", l.ID,
+					)
 				}
 			}
 		}
@@ -705,7 +734,7 @@ func (s *vcsLinkService) HandleGitHubPullRequestEvent(ctx context.Context, ev Gi
 		// later deliveries should keep updating that link. An AMBIGUOUS payload
 		// is the opposite situation: the fresh read disagreed with itself, and
 		// reusing history would make every redelivery re-confirm whatever was
-		// stored first. That is not hypothetical — a PR attached itself to
+		// stored first. That is not hypothetical — PR #433 attached itself to
 		// the task its body quoted as an example, and because each subsequent
 		// delivery took this fallback, the refusal added one commit earlier
 		// could never undo it. A link that can only be corrected by hand is a
@@ -741,17 +770,25 @@ func (s *vcsLinkService) HandleGitHubPullRequestEvent(ctx context.Context, ev Gi
 			// Say what was looked at, not just that nothing was found: for six
 			// weeks this branch was taken 444 times and left no trace at all,
 			// so "200 and silence" was indistinguishable from a healthy webhook.
-			log.Printf("[vcs-webhook] pr=%s#%d no_task_ref: candidates=%d title=%q body=%q branch=%q",
-				ev.Repository, ev.PRNumber, len(ExtractTaskRefs(sources...)),
-				truncate(ev.PRTitle, 80), truncate(ev.PRBody, 160), truncate(ev.PRBranch, 60))
+			slog.Info("vcs webhook: pr no_task_ref",
+				"repo", ev.Repository,
+				"pr", ev.PRNumber,
+				"candidates", len(ExtractTaskRefs(sources...)),
+				"title", truncate(ev.PRTitle, 80),
+				"body", truncate(ev.PRBody, 160),
+				"branch", truncate(ev.PRBranch, 60),
+			)
 			return PRHandleResult{Reason: "no_task_ref"}, nil
 		case len(links) == 1:
 			taskID = links[0].TaskID
 		default:
 			// Multiple historical links; ListByExternalID orders by created_at
 			// DESC so the first row is the newest association.
-			log.Printf("[vcs-webhook] PR #%d has %d historical task links; using newest task_id=%s",
-				ev.PRNumber, len(links), links[0].TaskID)
+			slog.Info("vcs webhook: PR has multiple historical task links, using newest",
+				"pr", ev.PRNumber,
+				"links", len(links),
+				"task_id", links[0].TaskID,
+			)
 			taskID = links[0].TaskID
 		}
 	}
@@ -845,13 +882,24 @@ func (s *vcsLinkService) HandleGitLabMergeRequestEvent(ctx context.Context, ev G
 	// primary card. Only then may the same MR's other existing links be refreshed.
 	primaryUnambiguous := viaMention
 	if taskID != uuid.Nil {
-		log.Printf("[vcs-webhook] mr=%s!%d resolved task=%s via=%s src=%s raw=%q",
-			ev.ProjectPath, ev.MRIID, taskID, matched.Kind, matched.Source, truncate(matched.Raw, 60))
+		slog.Info("vcs webhook: mr resolved",
+			"project", ev.ProjectPath,
+			"iid", ev.MRIID,
+			"task_id", taskID,
+			"via", matched.Kind,
+			"src", matched.Source,
+			"raw", truncate(matched.Raw, 60),
+		)
 		if stale, err := s.repo.ListByExternalID(ctx, domain.VCSProviderGitLab, domain.VCSLinkTypePR, strconv.Itoa(ev.MRIID)); err == nil {
 			for _, l := range filterLinksByURL(stale, ev.MRURL) {
 				if l.TaskID != taskID {
-					log.Printf("[vcs-webhook] mr=%s!%d stored link points at task=%s but payload names task=%s; leaving the stale row for review (link_id=%s)",
-						ev.ProjectPath, ev.MRIID, l.TaskID, taskID, l.ID)
+					slog.Warn("vcs webhook: stored mr link points at different task, leaving stale row for review",
+						"project", ev.ProjectPath,
+						"iid", ev.MRIID,
+						"stored_task_id", l.TaskID,
+						"payload_task_id", taskID,
+						"link_id", l.ID,
+					)
 				}
 			}
 		}
@@ -859,11 +907,11 @@ func (s *vcsLinkService) HandleGitLabMergeRequestEvent(ctx context.Context, ev G
 	if taskID == uuid.Nil && outcome == refAmbiguous {
 		// See the identical guard in HandleGitHubPullRequestEvent: an
 		// ambiguous payload must not fall back to whatever was stored for a
-		// prior delivery of the same MR — that reuse is what let a PR
+		// prior delivery of the same MR — that reuse is what let PR #433
 		// stick to the wrong task irreversibly. It may only refresh the status
 		// of links that already name this exact MR on a mentioned task.
 		synced, err := s.syncExistingLinksOnAmbiguousRef(ctx, ev.WorkspaceID, domain.VCSProviderGitLab,
-			strconv.Itoa(ev.MRIID), ev.MRURL, candidates, gitlabLinkStatus(ev.MRState), gitLabLinkMetadata(ev.HeadSHA), nil)
+			strconv.Itoa(ev.MRIID), ev.MRURL, candidates, gitlabLinkStatus(ev.MRState), gitLabLinkMetadata(ev.HeadSHA, ""), nil)
 		recordAmbiguousTaskRef(domain.VCSProviderGitLab, fmt.Sprintf("%s!%d", ev.ProjectPath, ev.MRIID), ev.MRURL, len(candidates), synced)
 		if err != nil {
 			return PRHandleResult{Reason: "ambiguous_task_ref"}, err
@@ -884,9 +932,14 @@ func (s *vcsLinkService) HandleGitLabMergeRequestEvent(ctx context.Context, ev G
 		links = s.filterLinksInWorkspace(ctx, ev.WorkspaceID, filterLinksByURL(links, ev.MRURL))
 		switch {
 		case len(links) == 0:
-			log.Printf("[vcs-webhook] mr=%s!%d no_task_ref: candidates=%d title=%q body=%q branch=%q",
-				ev.ProjectPath, ev.MRIID, len(ExtractTaskRefs(sources...)),
-				truncate(ev.MRTitle, 80), truncate(ev.MRBody, 160), truncate(ev.MRBranch, 60))
+			slog.Info("vcs webhook: mr no_task_ref",
+				"project", ev.ProjectPath,
+				"iid", ev.MRIID,
+				"candidates", len(ExtractTaskRefs(sources...)),
+				"title", truncate(ev.MRTitle, 80),
+				"body", truncate(ev.MRBody, 160),
+				"branch", truncate(ev.MRBranch, 60),
+			)
 			return PRHandleResult{Reason: "no_task_ref"}, nil
 		case len(links) == 1:
 			taskID = links[0].TaskID
@@ -894,8 +947,11 @@ func (s *vcsLinkService) HandleGitLabMergeRequestEvent(ctx context.Context, ev G
 		default:
 			// Multiple historical links; ListByExternalID orders by created_at
 			// DESC so the first row is the newest association.
-			log.Printf("[vcs-webhook] MR !%d has %d historical task links; using newest task_id=%s",
-				ev.MRIID, len(links), links[0].TaskID)
+			slog.Info("vcs webhook: MR has multiple historical task links, using newest",
+				"iid", ev.MRIID,
+				"links", len(links),
+				"task_id", links[0].TaskID,
+			)
 			taskID = links[0].TaskID
 		}
 	}
@@ -913,9 +969,17 @@ func (s *vcsLinkService) HandleGitLabMergeRequestEvent(ctx context.Context, ev G
 	if !foreign {
 		bind = s.bindStrength(ctx, taskID, matched, ev.MRURL)
 	}
-	linkType, linkMeta := domain.VCSLinkTypePR, bind.metadata(gitLabLinkMetadata(ev.HeadSHA))
+	var mergeSHA string
+	if primaryUnambiguous && bind.bound {
+		mergeSHA = s.gitLabWebhookMergeSHA(ctx, ev, taskID)
+	}
+	primaryMergeSHA := mergeSHA
+	if bind.reviewSubject {
+		primaryMergeSHA = ""
+	}
+	linkType, linkMeta := domain.VCSLinkTypePR, bind.metadata(gitLabLinkMetadata(ev.HeadSHA, primaryMergeSHA))
 	if foreign {
-		linkType, linkMeta = domain.VCSLinkTypeReference, referenceOnlyMetadata(gitLabLinkMetadata(ev.HeadSHA))
+		linkType, linkMeta = domain.VCSLinkTypeReference, referenceOnlyMetadata(gitLabLinkMetadata(ev.HeadSHA, ""))
 	}
 
 	// 3. Upsert the link so subsequent webhooks update the same row.
@@ -939,7 +1003,7 @@ func (s *vcsLinkService) HandleGitLabMergeRequestEvent(ctx context.Context, ev G
 	// the backfill sweeper, never the delivery time.
 	if linkStatus == domain.VCSLinkStatusMerged && link.MergedAt == nil {
 		if _, err := s.fillMergedAt(ctx, *link); err != nil {
-			log.Printf("[vcs-webhook] mr=%s!%d merged_at read failed: %v", ev.ProjectPath, ev.MRIID, err)
+			slog.Warn("vcs webhook: mr merged_at read failed", "project", ev.ProjectPath, "iid", ev.MRIID, "error", err)
 		}
 	}
 
@@ -947,7 +1011,7 @@ func (s *vcsLinkService) HandleGitLabMergeRequestEvent(ctx context.Context, ev G
 	//     before the terminal-state early return below, so an open MR's new head
 	//     reaches them too; it never creates a link or moves a card.
 	if primaryUnambiguous {
-		s.syncSecondaryLinks(ctx, ev, taskID, linkStatus)
+		s.syncSecondaryLinks(ctx, ev, taskID, linkStatus, mergeSHA)
 	}
 
 	// 4. Transitions only happen once the MR reaches a terminal state.
@@ -982,7 +1046,23 @@ func (s *vcsLinkService) HandleGitLabMergeRequestEvent(ctx context.Context, ev G
 	return res, err
 }
 
-// syncSecondaryLinks copies the delivery's status and head commit onto links of
+// gitLabWebhookMergeSHA accepts commit evidence only from the verified,
+// terminal MR event for this project and IID. A verified legacy secret is
+// unscoped, so the primary task must still identify a workspace.
+func (s *vcsLinkService) gitLabWebhookMergeSHA(ctx context.Context, ev GitLabWebhookEvent, primary uuid.UUID) string {
+	_, actorType := actorctx.FromContext(ctx)
+	if actorType != domain.ActorTypeSystem || ev.MRState != "merged" ||
+		!domain.IsFullCommitSHA(ev.MergeSHA) || ev.MRIID <= 0 ||
+		!mrURLNamesProject(ev.MRURL, ev.ProjectPath, strconv.Itoa(ev.MRIID)) {
+		return ""
+	}
+	if ev.WorkspaceID == uuid.Nil && s.workspaceOfTask(ctx, primary) == uuid.Nil {
+		return ""
+	}
+	return ev.MergeSHA
+}
+
+// syncSecondaryLinks copies the delivery's status, head and any trusted merge SHA onto links of
 // OTHER cards that already name exactly this MR: same provider, external id and
 // full URL, and the URL must really be ev.ProjectPath's !iid (an empty or
 // disagreeing project/URL matches nothing). The workspace is the delivering
@@ -991,7 +1071,7 @@ func (s *vcsLinkService) HandleGitLabMergeRequestEvent(ctx context.Context, ev G
 // through Upsert on the stored row, so other metadata (ship_sha, CI, binding)
 // survives, no link is created and no card moves. Failures are logged and never
 // fail the delivery: the primary has already been written.
-func (s *vcsLinkService) syncSecondaryLinks(ctx context.Context, ev GitLabWebhookEvent, primary uuid.UUID, status domain.VCSLinkStatus) {
+func (s *vcsLinkService) syncSecondaryLinks(ctx context.Context, ev GitLabWebhookEvent, primary uuid.UUID, status domain.VCSLinkStatus, mergeSHA string) {
 	iid := strconv.Itoa(ev.MRIID)
 	if !mrURLNamesProject(ev.MRURL, ev.ProjectPath, iid) {
 		slog.Warn("vcs webhook secondary sync skipped: url does not match project", "project", ev.ProjectPath, "url", ev.MRURL, "iid", iid)
@@ -1009,23 +1089,29 @@ func (s *vcsLinkService) syncSecondaryLinks(ctx context.Context, ev GitLabWebhoo
 	}
 	links, err := s.repo.ListByExternalID(ctx, domain.VCSProviderGitLab, domain.VCSLinkTypePR, iid)
 	if err != nil {
-		log.Printf("[vcs-webhook] mr=%s!%d secondary sync list: %v", ev.ProjectPath, ev.MRIID, err)
+		slog.Warn("vcs webhook: secondary sync list failed", "project", ev.ProjectPath, "iid", ev.MRIID, "error", err)
 		return
 	}
-	patch := gitLabLinkMetadata(ev.HeadSHA)
+	headPatch := gitLabLinkMetadata(ev.HeadSHA, "")
+	mergePatch := gitLabLinkMetadata(ev.HeadSHA, mergeSHA)
 	wantHead := strings.TrimSpace(ev.HeadSHA)
 	for _, l := range s.filterLinksInWorkspace(ctx, workspaceID, filterLinksByURL(links, ev.MRURL)) {
 		if l.TaskID == primary || l.Provider != domain.VCSProviderGitLab || l.ExternalID != iid {
 			continue
 		}
-		if l.Status == status && vcsLinkHeadSHA(l) == wantHead {
+		hasMergeEvidence := mergeSHA != "" && gitlabLinkIsDelivery(l)
+		if l.Status == status && l.HeadSHA() == wantHead &&
+			(!hasMergeEvidence || l.Delivery().MergedSHA == mergeSHA) {
 			continue
 		}
 		l := l
 		l.Status = status
-		l.Metadata = patch
+		l.Metadata = headPatch
+		if hasMergeEvidence {
+			l.Metadata = mergePatch
+		}
 		if _, err := s.repo.Upsert(ctx, &l); err != nil {
-			log.Printf("[vcs-webhook] mr=%s!%d secondary sync upsert task=%s: %v", ev.ProjectPath, ev.MRIID, l.TaskID, err)
+			slog.Warn("vcs webhook: secondary sync upsert failed", "project", ev.ProjectPath, "iid", ev.MRIID, "task_id", l.TaskID, "error", err)
 		}
 	}
 }
@@ -1058,16 +1144,6 @@ func mrURLNamesProject(rawURL, projectPath, iid string) bool {
 		return false
 	}
 	return strings.TrimRight(u.Path, "/") == "/"+projectPath+"/-/merge_requests/"+iid
-}
-
-// vcsLinkHeadSHA is the head_sha stored in a link's metadata ("" when absent).
-func vcsLinkHeadSHA(l domain.VCSLink) string {
-	var m map[string]any
-	if json.Unmarshal(l.Metadata, &m) != nil {
-		return ""
-	}
-	v, _ := m[domain.VCSLinkMetaHeadSHA].(string)
-	return strings.TrimSpace(v)
 }
 
 // githubLinkStatus maps a pull_request delivery to the status its link stores.
@@ -1171,7 +1247,7 @@ func (s *vcsLinkService) syncMergedGitHubEvidence(ctx context.Context, ev GitHub
 	}
 	links, err := s.repo.ListByTask(ctx, taskID)
 	if err != nil {
-		log.Printf("[vcs-webhook] pr=%s#%d list links for github sync: %v", ev.Repository, ev.PRNumber, err)
+		slog.Warn("vcs webhook: list links for github sync failed", "repo", ev.Repository, "pr", ev.PRNumber, "error", err)
 		return
 	}
 	_, _ = syncGitHubLinks(ctx, s.repo, src, filterLinksByURL(links, ev.PRHTMLURL), true)
@@ -1190,7 +1266,7 @@ func (s *vcsLinkService) syncMergedPipeline(ctx context.Context, ev GitLabWebhoo
 	}
 	hp, found, err := src.GetMergeRequestHeadPipeline(ctx, ev.ProjectPath, ev.MRIID)
 	if err != nil {
-		log.Printf("[vcs-webhook] mr=%s!%d head pipeline sync failed: %v", ev.ProjectPath, ev.MRIID, err)
+		slog.Warn("vcs webhook: mr head pipeline sync failed", "project", ev.ProjectPath, "iid", ev.MRIID, "error", err)
 		return
 	}
 	if !found {
@@ -1200,7 +1276,7 @@ func (s *vcsLinkService) syncMergedPipeline(ctx context.Context, ev GitLabWebhoo
 		PipelineID: hp.ID, Status: hp.Status, SHA: hp.SHA, MRIID: ev.MRIID,
 		MRURL: ev.MRURL, ProjectPath: ev.ProjectPath, WorkspaceID: ev.WorkspaceID,
 	}); err != nil {
-		log.Printf("[vcs-webhook] mr=%s!%d store head pipeline: %v", ev.ProjectPath, ev.MRIID, err)
+		slog.Warn("vcs webhook: store head pipeline failed", "project", ev.ProjectPath, "iid", ev.MRIID, "error", err)
 	}
 }
 
@@ -1213,7 +1289,7 @@ func (s *vcsLinkService) HandleGitLabPipelineEvent(ctx context.Context, ev GitLa
 	}
 	status, ok := domain.NormalizePipelineStatus(ev.Status)
 	if !ok {
-		log.Printf("[vcs-webhook] mr=%s!%d pipeline=%d unknown pipeline status %q", ev.ProjectPath, ev.MRIID, ev.PipelineID, ev.Status)
+		slog.Warn("vcs webhook: unknown pipeline status", "project", ev.ProjectPath, "iid", ev.MRIID, "pipeline_id", ev.PipelineID, "status", ev.Status)
 		return PipelineHandleResult{Reason: "unknown_status"}, nil
 	}
 	links, err := s.repo.ListByExternalID(ctx, domain.VCSProviderGitLab, domain.VCSLinkTypePR, strconv.Itoa(ev.MRIID))
@@ -1260,7 +1336,7 @@ func (s *vcsLinkService) closeReviewSubjects(ctx context.Context, workspaceID uu
 	}
 	links, err := s.repo.ListByExternalID(ctx, provider, domain.VCSLinkTypePR, externalID)
 	if err != nil {
-		log.Printf("[vcs-webhook] review-subjects list %s: %v", refLabel, err)
+		slog.Warn("vcs webhook: review-subjects list failed", "ref", refLabel, "error", err)
 		return
 	}
 	want := domain.NormalizeVCSURL(rawURL)
@@ -1275,19 +1351,19 @@ func (s *vcsLinkService) closeReviewSubjects(ctx context.Context, workspaceID uu
 			l.Status = domain.VCSLinkStatusClosed
 		}
 		if _, err := s.repo.Upsert(ctx, &l); err != nil {
-			log.Printf("[vcs-webhook] review-subject upsert task=%s: %v", l.TaskID, err)
+			slog.Warn("vcs webhook: review-subject upsert failed", "task_id", l.TaskID, "error", err)
 			continue
 		}
 		if !merged {
 			body := fmt.Sprintf("🤖 Auto: %s closed without merge — the review card stays open.", refLabel)
 			if cerr := s.postSystemComment(ctx, l.TaskID, body, source); cerr != nil {
-				log.Printf("[vcs-webhook] post comment failed task=%s: %v", l.TaskID, cerr)
+				slog.Warn("vcs webhook: post comment failed", "task_id", l.TaskID, "error", cerr)
 			}
 			continue
 		}
 		task, err := s.taskRepo.GetByID(ctx, l.TaskID)
 		if err != nil || task == nil {
-			log.Printf("[vcs-webhook] review-subject get task=%s: %v", l.TaskID, err)
+			slog.Warn("vcs webhook: review-subject get task failed", "task_id", l.TaskID, "error", err)
 			continue
 		}
 		cur, err := s.statusRepo.GetByID(ctx, task.StatusID)
@@ -1300,13 +1376,13 @@ func (s *vcsLinkService) closeReviewSubjects(ctx context.Context, workspaceID uu
 		// the reference does not. Unknown own links → fail closed.
 		own, err := s.ownDeliveryLink(ctx, l.TaskID)
 		if err != nil {
-			log.Printf("[vcs-webhook] review-subject list own links task=%s: %v", l.TaskID, err)
+			slog.Warn("vcs webhook: review-subject list own links failed", "task_id", l.TaskID, "error", err)
 			continue
 		}
 		if own != nil {
 			body := fmt.Sprintf("🤖 Auto: reference %s merged (commit %#q); this card owns its own MR/PR %s — status unchanged.", refLabel, mergeRefLabel, own.URL)
 			if cerr := s.postSystemComment(ctx, l.TaskID, body, source); cerr != nil {
-				log.Printf("[vcs-webhook] post comment failed task=%s: %v", l.TaskID, cerr)
+				slog.Warn("vcs webhook: post comment failed", "task_id", l.TaskID, "error", cerr)
 			}
 			continue
 		}
@@ -1315,22 +1391,22 @@ func (s *vcsLinkService) closeReviewSubjects(ctx context.Context, workspaceID uu
 		if _, why := autoDoneBlockedReason(task); why != "" {
 			body := fmt.Sprintf("🤖 Auto: %s merged (commit %#q). Review card NOT moved to done: %s.", refLabel, mergeRefLabel, why)
 			if cerr := s.postSystemComment(ctx, l.TaskID, body, source); cerr != nil {
-				log.Printf("[vcs-webhook] post comment failed task=%s: %v", l.TaskID, cerr)
+				slog.Warn("vcs webhook: post comment failed", "task_id", l.TaskID, "error", cerr)
 			}
 			continue
 		}
 		done, err := s.resolveStatusBySlug(ctx, task.ProjectID, "done")
 		if err != nil || done == nil {
-			log.Printf("[vcs-webhook] review-subject no done status task=%s: %v", l.TaskID, err)
+			slog.Warn("vcs webhook: review-subject no done status", "task_id", l.TaskID, "error", err)
 			continue
 		}
 		if err := s.taskSvc.MoveTask(ctx, l.TaskID, MoveTaskInput{StatusID: &done.ID}); err != nil {
-			log.Printf("[vcs-webhook] review-subject move task=%s: %v", l.TaskID, err)
+			slog.Warn("vcs webhook: review-subject move task failed", "task_id", l.TaskID, "error", err)
 			continue
 		}
 		body := fmt.Sprintf("🤖 Auto: %s merged (commit %#q) — the reviewed change is in, review card closed.", refLabel, mergeRefLabel)
 		if cerr := s.postSystemComment(ctx, l.TaskID, body, source); cerr != nil {
-			log.Printf("[vcs-webhook] post comment failed task=%s: %v", l.TaskID, cerr)
+			slog.Warn("vcs webhook: post comment failed", "task_id", l.TaskID, "error", cerr)
 		}
 	}
 }
@@ -1355,7 +1431,7 @@ func (s *vcsLinkService) ownDeliveryLink(ctx context.Context, taskID uuid.UUID) 
 // has resolved a task and upserted its link: post a comment and stop for a
 // close-without-merge; wait for sibling PR/MR links to also go terminal;
 // otherwise move the task in_progress→review or review→done. refLabel
-// (e.g. "a PR" / "a review") and mergeRefLabel (a short commit label) are
+// (e.g. "PR #42" / "MR !17") and mergeRefLabel (a short commit label) are
 // already formatted for the auto-comment text — this function does not
 // know or care which provider it's being called for. source tags the
 // posted comment's metadata ("github-webhook" / "gitlab-webhook") so a
@@ -1365,7 +1441,7 @@ func (s *vcsLinkService) applyPRTransitionPolicy(ctx context.Context, taskID uui
 	if !merged {
 		body := fmt.Sprintf("🤖 Auto: %s closed without merge — no status change.", refLabel)
 		if cerr := s.postSystemComment(ctx, taskID, body, source); cerr != nil {
-			log.Printf("[vcs-webhook] post comment failed task=%s: %v", taskID, cerr)
+			slog.Warn("vcs webhook: post comment failed", "task_id", taskID, "error", cerr)
 		}
 		return PRHandleResult{TaskID: taskID, Reason: "closed_without_merge"}, nil
 	}
@@ -1390,7 +1466,7 @@ func (s *vcsLinkService) applyPRTransitionPolicy(ctx context.Context, taskID uui
 	if pendingCount > 0 {
 		body := fmt.Sprintf("🤖 Auto: %s merged. Awaiting %d more PR(s) before status transition.", refLabel, pendingCount)
 		if cerr := s.postSystemComment(ctx, taskID, body, source); cerr != nil {
-			log.Printf("[vcs-webhook] post comment failed task=%s: %v", taskID, cerr)
+			slog.Warn("vcs webhook: post comment failed", "task_id", taskID, "error", cerr)
 		}
 		return PRHandleResult{TaskID: taskID, Reason: "awaiting_other_prs"}, nil
 	}
@@ -1420,7 +1496,7 @@ func (s *vcsLinkService) applyPRTransitionPolicy(ctx context.Context, taskID uui
 		if match := postMergeACMatch(task); match != "" {
 			body := fmt.Sprintf("🤖 Auto: %s merged (commit %#q). Acceptance needs a post-merge check (%q) — task stays in %#q until the assignee runs it.", refLabel, mergeRefLabel, match, currentStatus.Slug)
 			if cerr := s.postSystemComment(ctx, taskID, body, source); cerr != nil {
-				log.Printf("[vcs-webhook] post comment failed task=%s: %v", taskID, cerr)
+				slog.Warn("vcs webhook: post comment failed", "task_id", taskID, "error", cerr)
 			}
 			return PRHandleResult{TaskID: taskID, OldStatus: currentStatus.Slug, Reason: "post_merge_ac_pending"}, nil
 		}
@@ -1432,7 +1508,7 @@ func (s *vcsLinkService) applyPRTransitionPolicy(ctx context.Context, taskID uui
 		if kind := controllerHolds(task); kind != "" {
 			body := fmt.Sprintf("🤖 Auto: %s merged (commit %#q). Task stays in %#q: its runner holds it (%s) and the assignee decides the next status.", refLabel, mergeRefLabel, currentStatus.Slug, kind)
 			if cerr := s.postSystemComment(ctx, taskID, body, source); cerr != nil {
-				log.Printf("[vcs-webhook] post comment failed task=%s: %v", taskID, cerr)
+				slog.Warn("vcs webhook: post comment failed", "task_id", taskID, "error", cerr)
 			}
 			return PRHandleResult{TaskID: taskID, OldStatus: currentStatus.Slug, Reason: "held_by_controller"}, nil
 		}
@@ -1445,7 +1521,7 @@ func (s *vcsLinkService) applyPRTransitionPolicy(ctx context.Context, taskID uui
 		if reason, why := autoDoneBlockedReason(task); reason != "" {
 			body := fmt.Sprintf("🤖 Auto: %s merged (commit %#q). Task NOT moved to done: %s.", refLabel, mergeRefLabel, why)
 			if cerr := s.postSystemComment(ctx, taskID, body, source); cerr != nil {
-				log.Printf("[vcs-webhook] post comment failed task=%s: %v", taskID, cerr)
+				slog.Warn("vcs webhook: post comment failed", "task_id", taskID, "error", cerr)
 			}
 			return PRHandleResult{TaskID: taskID, OldStatus: currentStatus.Slug, Reason: reason}, nil
 		}
@@ -1453,18 +1529,18 @@ func (s *vcsLinkService) applyPRTransitionPolicy(ctx context.Context, taskID uui
 		// sits in review with its reviewer or author; a merge there is not the
 		// acceptance when the AC asks for a run after it, and a runner that holds
 		// the card is woken by the merge and closes it after that run. Closing it
-		// here put a card into done three times without acceptance.
+		// here put a card into done three times without acceptance (#ae690a4a).
 		if match := postMergeACMatch(task); match != "" {
 			body := fmt.Sprintf("🤖 Auto: %s merged (commit %#q). Task NOT moved to done: acceptance needs a post-merge check (%q), so it stays in %#q until the assignee runs it and closes the card.", refLabel, mergeRefLabel, match, currentStatus.Slug)
 			if cerr := s.postSystemComment(ctx, taskID, body, source); cerr != nil {
-				log.Printf("[vcs-webhook] post comment failed task=%s: %v", taskID, cerr)
+				slog.Warn("vcs webhook: post comment failed", "task_id", taskID, "error", cerr)
 			}
 			return PRHandleResult{TaskID: taskID, OldStatus: currentStatus.Slug, Reason: "post_merge_ac_pending"}, nil
 		}
 		if kind := controllerHolds(task); kind != "" {
 			body := fmt.Sprintf("🤖 Auto: %s merged (commit %#q). Task NOT moved to done: it stays in %#q, held by controller (%s); the merge wakes its runner and the assignee decides the next status.", refLabel, mergeRefLabel, currentStatus.Slug, kind)
 			if cerr := s.postSystemComment(ctx, taskID, body, source); cerr != nil {
-				log.Printf("[vcs-webhook] post comment failed task=%s: %v", taskID, cerr)
+				slog.Warn("vcs webhook: post comment failed", "task_id", taskID, "error", cerr)
 			}
 			return PRHandleResult{TaskID: taskID, OldStatus: currentStatus.Slug, Reason: "held_by_controller"}, nil
 		}
@@ -1472,7 +1548,7 @@ func (s *vcsLinkService) applyPRTransitionPolicy(ctx context.Context, taskID uui
 	default:
 		body := fmt.Sprintf("🤖 Auto: %s merged. Task in %#q; no auto-transition.", refLabel, currentStatus.Slug)
 		if cerr := s.postSystemComment(ctx, taskID, body, source); cerr != nil {
-			log.Printf("[vcs-webhook] post comment failed task=%s: %v", taskID, cerr)
+			slog.Warn("vcs webhook: post comment failed", "task_id", taskID, "error", cerr)
 		}
 		return PRHandleResult{TaskID: taskID, OldStatus: currentStatus.Slug, Reason: "source_status_not_eligible"}, nil
 	}
@@ -1491,7 +1567,7 @@ func (s *vcsLinkService) applyPRTransitionPolicy(ctx context.Context, taskID uui
 
 	body := fmt.Sprintf("🤖 Auto: %s merged (commit %#q) → moved to %s.", refLabel, mergeRefLabel, targetSlug)
 	if cerr := s.postSystemComment(ctx, taskID, body, source); cerr != nil {
-		log.Printf("[vcs-webhook] post comment failed task=%s: %v", taskID, cerr)
+		slog.Warn("vcs webhook: post comment failed", "task_id", taskID, "error", cerr)
 	}
 
 	return PRHandleResult{
@@ -1522,6 +1598,8 @@ func controllerHolds(t *domain.Task) string {
 // work (bound: its merge may move the task) or only mentioned by it.
 type prBinding struct {
 	bound bool
+	// reviewSubject identifies an existing binding that carries a review, not delivery.
+	reviewSubject bool
 	// reason names why: linked / project_repo when bound; body_only /
 	// foreign_repo / repo_unknown / probe_failed when only mentioned.
 	reason string
@@ -1566,7 +1644,7 @@ func (s *vcsLinkService) bindStrength(ctx context.Context, taskID uuid.UUID, ref
 					continue
 				}
 				if !l.IsRelatesTo() {
-					return prBinding{bound: true, reason: "linked"}
+					return prBinding{bound: true, reason: "linked", reviewSubject: l.IsReviewSubject()}
 				}
 				wasMention = true
 			}
@@ -1588,7 +1666,7 @@ func (s *vcsLinkService) bindStrength(ctx context.Context, taskID uuid.UUID, ref
 	}
 	found, err := s.repo.ProjectHasPRLinkToRepo(ctx, task.ProjectID, key)
 	if err != nil {
-		log.Printf("[vcs-webhook] project repo probe task=%s url=%s: %v", taskID, rawURL, err)
+		slog.Warn("vcs webhook: project repo probe failed", "task_id", taskID, "url", rawURL, "error", err)
 		return mention("probe_failed")
 	}
 	if found {
@@ -1615,11 +1693,11 @@ func vcsRepoKey(raw string) string {
 // the link is already stored as relates_to, the task never moves, and a merge
 // leaves one line saying so.
 func (s *vcsLinkService) noteMention(ctx context.Context, taskID uuid.UUID, merged bool, refLabel, why, source string) PRHandleResult {
-	log.Printf("[vcs-webhook] %s task=%s mentioned only (%s); no status change", refLabel, taskID, why)
+	slog.Info("vcs webhook: mentioned only, no status change", "ref", refLabel, "task_id", taskID, "reason", why)
 	if merged {
 		body := fmt.Sprintf("🤖 Auto: %s merged — mentioned only, no status change.", refLabel)
 		if cerr := s.postSystemComment(ctx, taskID, body, source); cerr != nil {
-			log.Printf("[vcs-webhook] post comment failed task=%s: %v", taskID, cerr)
+			slog.Warn("vcs webhook: post comment failed", "task_id", taskID, "error", cerr)
 		}
 	}
 	return PRHandleResult{TaskID: taskID, Reason: "mentioned_only"}
@@ -1724,7 +1802,7 @@ func (s *vcsLinkService) resolveTaskRef(ctx context.Context, workspaceID uuid.UU
 
 	for _, ref := range ExtractTaskRefs(sources...) {
 		if checked >= maxRefCandidates {
-			log.Printf("[vcs-webhook] stopped after %d candidate refs; payload names too many ids", maxRefCandidates)
+			slog.Warn("vcs webhook: stopped candidate scan, payload names too many ids", "max_candidates", maxRefCandidates)
 			break
 		}
 		checked++
@@ -1765,15 +1843,14 @@ func (s *vcsLinkService) resolveTaskRef(ctx context.Context, workspaceID uuid.UU
 	for _, h := range hits {
 		ids = append(ids, h.id.String()+"("+string(h.ref.Kind)+"/"+h.ref.Source+")")
 	}
-	log.Printf("[vcs-webhook] ambiguous payload names %d distinct tasks, linking none: %s",
-		len(hits), strings.Join(ids, " "))
+	slog.Warn("vcs webhook: ambiguous payload names multiple distinct tasks, linking none", "tasks", len(hits), "candidates", strings.Join(ids, " "))
 	return uuid.Nil, TaskRef{}, refAmbiguous, candidates
 }
 
 // lookupRef turns one candidate into a task id, reporting whether it named a
 // task that exists AND belongs to workspaceID (uuid.Nil skips the workspace
 // check entirely — see WebhookSecret's doc comment for when that's the
-// deliberate unscoped case vs. §an internal ticket's bug). A task that exists but
+// deliberate unscoped case vs. §839b9897's bug). A task that exists but
 // belongs to a different workspace is reported exactly like a task that
 // doesn't exist at all — the caller (resolveTaskRef) must not be able to
 // tell "wrong workspace" apart from "no such task", the same way it already
@@ -1789,7 +1866,7 @@ func (s *vcsLinkService) lookupRef(ctx context.Context, workspaceID uuid.UUID, r
 		}
 		t, err := s.taskRepo.GetByID(ctx, ref.Full)
 		if err != nil {
-			log.Printf("[vcs-webhook] lookup task=%s (%s) failed: %v", ref.Full, ref.Kind, err)
+			slog.Warn("vcs webhook: lookup task failed", "task_id", ref.Full, "kind", ref.Kind, "error", err)
 			return uuid.Nil, false
 		}
 		if t == nil {
@@ -1809,7 +1886,7 @@ func (s *vcsLinkService) lookupRef(ctx context.Context, workspaceID uuid.UUID, r
 		// silently resolve to whichever row sorted first.
 		t, err := s.taskRepo.GetByShortID(ctx, ref.Short)
 		if err != nil {
-			log.Printf("[vcs-webhook] short id %q (%s) unresolved: %v", ref.Short, ref.Kind, err)
+			slog.Warn("vcs webhook: short id unresolved", "short_id", ref.Short, "kind", ref.Kind, "error", err)
 			return uuid.Nil, false
 		}
 		if t == nil {
@@ -1840,12 +1917,12 @@ func (s *vcsLinkService) projectInWorkspace(ctx context.Context, projectID, work
 		return true
 	}
 	if s.projectRepo == nil {
-		log.Printf("[vcs-webhook] workspace scope check refused: no projectRepo wired (project=%s workspace=%s)", projectID, workspaceID)
+		slog.Warn("vcs webhook: workspace scope check refused, no projectRepo wired", "project_id", projectID, "workspace_id", workspaceID)
 		return false
 	}
 	proj, err := s.projectRepo.GetByID(ctx, projectID)
 	if err != nil {
-		log.Printf("[vcs-webhook] workspace scope check failed for project=%s: %v — refusing", projectID, err)
+		slog.Warn("vcs webhook: workspace scope check failed, refusing", "project_id", projectID, "error", err)
 		return false
 	}
 	if proj == nil {
@@ -1952,14 +2029,15 @@ func shortSHA(s string) string {
 	return s
 }
 
-// gitLabLinkMetadata is the metadata patch a MR webhook writes: always a
-// head_sha key. A payload without a head commit writes "" so a previously
-// stored head can never be mistaken for the current one (the gate treats an
-// empty head as unproven). Upsert merges the patch into the stored metadata,
-// so ship_sha and other keys survive every sync.
-func gitLabLinkMetadata(headSHA string) []byte {
-	headSHA = strings.TrimSpace(headSHA)
-	b, _ := json.Marshal(map[string]string{domain.VCSLinkMetaHeadSHA: headSHA}) // a string map cannot fail to marshal
+// gitLabLinkMetadata always updates head_sha, including to "" when the
+// current head is unknown. Omitting an unproven merged_sha preserves any
+// earlier merge receipt when Upsert merges the patch.
+func gitLabLinkMetadata(headSHA, mergeSHA string) []byte {
+	meta := map[string]string{domain.VCSLinkMetaHeadSHA: strings.TrimSpace(headSHA)}
+	if mergeSHA != "" {
+		meta[domain.VCSLinkMetaMergedSHA] = mergeSHA
+	}
+	b, _ := json.Marshal(meta) // a string map cannot fail to marshal
 	return b
 }
 

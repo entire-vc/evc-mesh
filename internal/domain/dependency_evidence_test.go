@@ -73,6 +73,45 @@ func TestVerifyDependencyEvidence(t *testing.T) {
 	}
 }
 
+func TestVerifyDependencyEvidence_MergeDeploy(t *testing.T) {
+	const head, merge, previous, unrelated = "aaaa111", "bbbb222", "cccc333", "dddd444"
+	dep := TaskDependency{DependencyType: DependencyTypeBlocks, Condition: DependencyConditionDeployed}
+	link := func(status VCSLinkStatus, mergedSHA, deployedSHA string) VCSLink {
+		l := evPRLink(map[string]any{
+			"head_sha": head, "merged_sha": mergedSHA,
+			"deployed": map[string]any{"sha": deployedSHA, "environment": "prod"},
+		})
+		l.Status = status
+		return l
+	}
+	deployed := link(VCSLinkStatusMerged, merge, merge)
+	sibling := link(VCSLinkStatusOpen, "", "")
+	for _, tt := range []struct {
+		name, sha, env string
+		links          []VCSLink
+		want           EvidenceStatus
+	}{
+		{"merge SHA with open sibling", merge, "prod", []VCSLink{sibling, deployed}, EvidenceTrusted},
+		{"source HEAD when the merge SHA was deployed", head, "prod", []VCSLink{deployed}, EvidenceInvalid},
+		{"previous HEAD receipt", previous, "prod", []VCSLink{link(VCSLinkStatusMerged, merge, previous)}, EvidenceInvalid},
+		{"receipt from another MR", unrelated, "prod", []VCSLink{deployed}, EvidenceInvalid},
+		{"unrelated stored deploy SHA", unrelated, "prod", []VCSLink{link(VCSLinkStatusMerged, merge, unrelated)}, EvidenceInvalid},
+		{"merge SHA on an open MR", merge, "prod", []VCSLink{link(VCSLinkStatusOpen, merge, merge)}, EvidenceInvalid},
+		{"deploy from another environment", merge, "staging", []VCSLink{deployed}, EvidenceInvalid},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			claim := EvidenceClaim{URL: "https://example.com/receipt", Criterion: "deployed", HeadSHA: tt.sha, Environment: tt.env}
+			got := VerifyDependencyEvidence(dep, claim, tt.links, true)
+			assert.Equal(t, tt.want, got.Status, got.Reason)
+			if tt.want == EvidenceTrusted {
+				assert.Equal(t, &deployed.ID, got.LinkID)
+				assert.Equal(t, merge, got.HeadSHA)
+				assert.Equal(t, VCSEnvProd, got.Environment)
+			}
+		})
+	}
+}
+
 // The stored claim environment is the canonical one, so the drift
 // trigger compares it with the link's stored "prod" and does not revoke it.
 func TestVerifyDependencyEvidence_ProductionClaimStoredAsProd(t *testing.T) {

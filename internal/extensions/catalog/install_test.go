@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -114,6 +116,96 @@ type installFixture struct {
 	changes  int
 	manifest []byte
 	detail   map[string]any
+
+	// Spark's exact-receipt route on the catalog client's base URL. A release
+	// is offered (200, signed with priv) while detail lists it installable and
+	// not yanked, as Spark answers both from the same release record; the
+	// receipt carries the commit and digest the default catalogue (or, for an
+	// older release, the stored rollback snapshot) holds for it.
+	priv ed25519.PrivateKey
+	// receiptStatus forces Spark's answer for a version (e.g. 502).
+	receiptStatus map[string]int
+	// receiptMutate, when set, edits the entry a served receipt binds.
+	receiptMutate func(e *Entry)
+	hitMu         sync.Mutex
+	hits          map[string]int
+}
+
+func (f *installFixture) hit(k string) int {
+	f.hitMu.Lock()
+	defer f.hitMu.Unlock()
+	return f.hits[k]
+}
+
+func (f *installFixture) count(k string) {
+	f.hitMu.Lock()
+	f.hits[k]++
+	f.hitMu.Unlock()
+}
+
+// offered is the release Spark's exact receipt binds for id@version, or false
+// when Spark answers 404 (not listed, not installable or yanked).
+func (f *installFixture) offered(id, version string) (Entry, bool) {
+	cat := f.inst.Catalog.current
+	if cat == nil || len(cat.Extensions) == 0 || cat.Extensions[0].ID != id {
+		return Entry{}, false
+	}
+	listed := false
+	rels, _ := f.detail["releases"].([]any)
+	for _, r := range rels {
+		m, _ := r.(map[string]any)
+		inst, _ := m["installable"].(bool)
+		yanked, _ := m["yanked"].(bool)
+		if m["version"] == version && inst && !yanked {
+			listed = true
+		}
+	}
+	if !listed {
+		return Entry{}, false
+	}
+	e := cat.Extensions[0]
+	for _, r := range append([]Release{e.Latest}, e.Releases...) {
+		if r.Version == version {
+			e.Latest, e.Releases = r, []Release{r}
+			return e, true
+		}
+	}
+	if snap := f.store.snaps[id]; snap != nil && snap.Version == version {
+		d := snap.ArtifactSHA256
+		r := Release{Version: version, MeshAPI: e.Latest.MeshAPI, CommitSHA: snap.CommitSHA, ArtifactSHA256: &d}
+		e.Latest, e.Releases = r, []Release{r}
+		return e, true
+	}
+	return Entry{}, false
+}
+
+// serveReceipt is Spark's catalog.json?scope=scoped&slug=&version=&mesh_api=.
+func (f *installFixture) serveReceipt(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	if q.Get("scope") != ScopeScoped {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	f.count("receipt")
+	id, v := q.Get("slug"), q.Get("version")
+	if st := f.receiptStatus[v]; st != 0 {
+		w.WriteHeader(st)
+		return
+	}
+	e, ok := f.offered(id, v)
+	if !ok {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	if f.receiptMutate != nil {
+		f.receiptMutate(&e)
+	}
+	body, err := json.Marshal(Catalog{Schema: 1, GeneratedAt: "2026-11-25T00:00:00Z", Extensions: []Entry{e}, Blocklist: []Block{},
+		Selection: &Selection{Scope: ScopeScoped, Slug: id, Version: v}})
+	require.NoError(f.t, err)
+	w.Header().Set(SignatureHeader, sign(f.priv, string(body)))
+	w.Header().Set("ETag", ETagOf(body))
+	_, _ = w.Write(body)
 }
 
 func newInstallFixture(t *testing.T, mutate func(e *Entry, cat *Catalog)) *installFixture {
@@ -136,15 +228,26 @@ func newInstallFixtureAs(t *testing.T, extID string, mutate func(e *Entry, cat *
 	}
 	id, ver := mf["id"].(string), mf["version"].(string)
 
-	f := &installFixture{t: t, artifact: tarGz(t, map[string][]byte{"mesh-extension.json": raw, "README.md": []byte("x")}), store: &installMem{rows: map[string]*domain.InstalledExtension{}}, journal: &memJournal{}}
+	f := &installFixture{t: t, artifact: tarGz(t, map[string][]byte{"mesh-extension.json": raw, "README.md": []byte("x")}), store: &installMem{rows: map[string]*domain.InstalledExtension{}}, journal: &memJournal{},
+		receiptStatus: map[string]int{}, hits: map[string]int{}}
+	pub, priv := keypair(t)
+	f.priv = priv
 	sum := sha256.Sum256(f.artifact)
 	digest := hex.EncodeToString(sum[:])
 	detail := map[string]any{"id": id, "releases": []any{map[string]any{"version": ver, "manifest": mf, "installable": true, "status": "published", "yanked": false}}}
 
 	f.detail = detail
+	// mock: external boundary — Spark's public HTTP API.
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/v1/mesh-extensions/"+id, func(w http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(w).Encode(f.detail) })
-	mux.HandleFunc("/api/v1/mesh-extensions/"+id+"/releases/"+ver+"/artifact", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(f.artifact) })
+	mux.HandleFunc(catalogPath, f.serveReceipt)
+	mux.HandleFunc("/api/v1/mesh-extensions/"+id, func(w http.ResponseWriter, _ *http.Request) {
+		f.count("detail")
+		_ = json.NewEncoder(w).Encode(f.detail)
+	})
+	mux.HandleFunc("/api/v1/mesh-extensions/"+id+"/releases/"+ver+"/artifact", func(w http.ResponseWriter, _ *http.Request) {
+		f.count("artifact")
+		_, _ = w.Write(f.artifact)
+	})
 	mux.HandleFunc("/api/v1/mesh-extensions/"+id+"/installs", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			atomic.AddInt32(&f.pings, 1)
@@ -163,7 +266,8 @@ func newInstallFixtureAs(t *testing.T, extID string, mutate func(e *Entry, cat *
 	if mutate != nil {
 		mutate(&cat.Extensions[0], cat)
 	}
-	c := NewClient(func() string { return srv.URL }, nil)
+	key := base64Key(pub)
+	c := NewClient(func() string { return srv.URL }, func() string { return key })
 	c.current = cat
 	f.inst = &Installer{Catalog: c, SparkURL: func() string { return srv.URL }, Store: f.store, Journal: f.journal,
 		OnChange: func(context.Context) { f.changes++ }}
@@ -174,6 +278,7 @@ func (f *installFixture) id() string { return f.inst.Catalog.current.Extensions[
 
 func TestInstall_FromCatalog(t *testing.T) {
 	f := newInstallFixture(t, nil)
+	f.inst.CounterOn = func() bool { return true }
 	row, err := f.inst.Install(context.Background(), uuid.New(), f.id())
 	require.NoError(t, err)
 	assert.Equal(t, domain.ExtensionSourceCatalog, row.Source)
@@ -183,6 +288,24 @@ func TestInstall_FromCatalog(t *testing.T) {
 	assert.Equal(t, 1, f.changes)
 	assert.Equal(t, []string{f.id() + ":installed"}, f.journal.actions)
 	assert.Eventually(t, func() bool { return atomic.LoadInt32(&f.pings) == 1 }, time.Second, 10*time.Millisecond, "anonymous install ping")
+}
+
+func TestInstall_CounterDefaultsOffAndOptsInViaEnv(t *testing.T) {
+	t.Run("default nil CounterOn stays off", func(t *testing.T) {
+		t.Setenv("MESH_EXTENSION_INSTALL_COUNTER", "")
+		f := newInstallFixture(t, nil)
+		_, err := f.inst.Install(context.Background(), uuid.New(), f.id())
+		require.NoError(t, err)
+		time.Sleep(100 * time.Millisecond)
+		assert.Zero(t, atomic.LoadInt32(&f.pings))
+	})
+	t.Run("env opt-in enables counter when CounterOn is nil", func(t *testing.T) {
+		t.Setenv("MESH_EXTENSION_INSTALL_COUNTER", "true")
+		f := newInstallFixture(t, nil)
+		_, err := f.inst.Install(context.Background(), uuid.New(), f.id())
+		require.NoError(t, err)
+		assert.Eventually(t, func() bool { return atomic.LoadInt32(&f.pings) == 1 }, time.Second, 10*time.Millisecond)
+	})
 }
 
 // Red control: bytes that do not hash to the signed digest install nothing.
@@ -252,7 +375,8 @@ func (f *installFixture) installedAt(version string, withCaps bool) {
 	}
 	raw, err := json.Marshal(mf)
 	require.NoError(f.t, err)
-	f.store.rows[f.id()] = &domain.InstalledExtension{ExtensionID: f.id(), Version: version, Manifest: raw, Source: domain.ExtensionSourceCatalog, CommitSHA: "old"}
+	f.store.rows[f.id()] = &domain.InstalledExtension{ExtensionID: f.id(), Version: version, Manifest: raw, Source: domain.ExtensionSourceCatalog, CommitSHA: "old",
+		ArtifactSHA256: "old-digest"}
 }
 
 func TestUpdates_OnCatalogData(t *testing.T) {

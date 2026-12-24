@@ -6,7 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -14,9 +14,14 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
 	"github.com/entire-vc/evc-mesh/internal/repository"
+	"github.com/entire-vc/evc-mesh/internal/telemetry"
 	"github.com/entire-vc/evc-mesh/pkg/pagination"
 )
 
@@ -56,17 +61,17 @@ func New(ctx context.Context, cfg EventBusConfig, repo repository.EventBusMessag
 		nats.ReconnectWait(2*time.Second),
 		nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
 			if err != nil {
-				log.Printf("[eventbus] NATS disconnected: %v", err)
+				slog.Warn("eventbus NATS disconnected", "error", err)
 			}
 		}),
 		nats.ReconnectHandler(func(_ *nats.Conn) {
-			log.Println("[eventbus] NATS reconnected")
+			slog.Info("eventbus NATS reconnected")
 		}),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to NATS at %s: %w", cfg.NATSUrl, err)
 	}
-	log.Printf("[eventbus] Connected to NATS at %s", cfg.NATSUrl)
+	slog.Info("eventbus connected to NATS", "url", cfg.NATSUrl)
 
 	// Create JetStream context.
 	js, err := jetstream.New(nc)
@@ -88,12 +93,13 @@ func New(ctx context.Context, cfg EventBusConfig, repo repository.EventBusMessag
 		Password: cfg.RedisPassword,
 		DB:       cfg.RedisDB,
 	})
+	telemetry.InstrumentRedis(rdb, cfg.OTel)
 
 	if err := rdb.Ping(ctx).Err(); err != nil {
 		nc.Close()
 		return nil, fmt.Errorf("failed to connect to Redis at %s: %w", cfg.RedisAddr, err)
 	}
-	log.Printf("[eventbus] Connected to Redis at %s", cfg.RedisAddr)
+	slog.Info("eventbus connected to Redis", "addr", cfg.RedisAddr)
 
 	return &EventBus{
 		nc:     nc,
@@ -115,7 +121,7 @@ func (eb *EventBus) PublishEvent(ctx context.Context, msg *domain.EventBusMessag
 		return err
 	}
 	if err := eb.repo.Create(ctx, msg); err != nil {
-		log.Printf("[eventbus] WARNING: failed to persist event %s to PostgreSQL: %v", msg.ID, err)
+		slog.WarnContext(ctx, "eventbus failed to persist event to PostgreSQL", "event_id", msg.ID, "error", err)
 	}
 	return nil
 }
@@ -125,7 +131,7 @@ func (eb *EventBus) PublishEvent(ctx context.Context, msg *domain.EventBusMessag
 // the stream's duplicate window. It does not touch Redis or the events table:
 // an extension delivery is not a workspace event.
 func (eb *EventBus) PublishExtensionEvent(ctx context.Context, subject string, data []byte, msgID string) error {
-	if _, err := eb.js.Publish(ctx, subject, data, jetstream.WithMsgID(msgID)); err != nil {
+	if _, _, err := eb.publishJetStream(ctx, subject, data, msgID); err != nil {
 		return fmt.Errorf("failed to publish to NATS subject %s: %w", subject, err)
 	}
 	return nil
@@ -153,7 +159,7 @@ func (eb *EventBus) publishTransport(ctx context.Context, msg *domain.EventBusMe
 	// that dropped the WS fan-out whenever JetStream misbehaved.
 	redisChannel := fmt.Sprintf("ws:%s", workspaceSlug)
 	if pubErr := eb.rdb.Publish(ctx, redisChannel, data).Err(); pubErr != nil {
-		log.Printf("[eventbus] WARNING: failed to broadcast event %s to Redis channel %s: %v", msg.ID, redisChannel, pubErr)
+		slog.WarnContext(ctx, "eventbus failed to broadcast event to Redis", "event_id", msg.ID, "channel", redisChannel, "error", pubErr)
 	}
 
 	// 3. Publish to NATS JetStream with dedup ID (durable delivery for agent
@@ -161,15 +167,68 @@ func (eb *EventBus) publishTransport(ctx context.Context, msg *domain.EventBusMe
 	// back to a direct PostgreSQL write — but it no longer un-does the
 	// Redis broadcast that already happened above.
 	subject := BuildSubject(workspaceSlug, projectSlug, string(msg.EventType))
-	ack, err := eb.js.Publish(ctx, subject, data,
-		jetstream.WithMsgID(msg.ID.String()),
-	)
+	ack, spanCtx, err := eb.publishJetStream(ctx, subject, data, msg.ID.String())
 	if err != nil {
 		return fmt.Errorf("failed to publish to NATS subject %s: %w", subject, err)
 	}
-	log.Printf("[eventbus] Published event %s to %s (seq=%d)", msg.ID, subject, ack.Sequence)
+	slog.InfoContext(spanCtx, "eventbus published event", "event_id", msg.ID, "subject", subject, "seq", ack.Sequence)
 
 	return nil
+}
+
+// natsHeaderCarrier adapts case-sensitive nats.Header to propagation.TextMapCarrier
+// so W3C traceparent/tracestate/baggage keys keep their canonical lowercase names.
+type natsHeaderCarrier nats.Header
+
+func (c natsHeaderCarrier) Get(key string) string {
+	return nats.Header(c).Get(key)
+}
+
+func (c natsHeaderCarrier) Set(key, val string) {
+	nats.Header(c).Set(key, val)
+}
+
+func (c natsHeaderCarrier) Keys() []string {
+	keys := make([]string, 0, len(c))
+	for k := range c {
+		keys = append(keys, k)
+	}
+	return keys
+}
+
+func (eb *EventBus) publishJetStream(ctx context.Context, subject string, data []byte, msgID string) (*jetstream.PubAck, context.Context, error) {
+	spanCtx, span := otel.Tracer("github.com/entire-vc/evc-mesh/internal/eventbus").Start(
+		ctx,
+		"publish "+subject,
+		trace.WithSpanKind(trace.SpanKindProducer),
+		trace.WithAttributes(
+			semconv.MessagingSystemNameKey.String("nats"),
+			semconv.MessagingDestinationName(subject),
+			semconv.MessagingMessageID(msgID),
+			semconv.MessagingOperationName("publish"),
+		),
+	)
+	defer span.End()
+
+	if !span.SpanContext().IsValid() {
+		ack, err := eb.js.Publish(ctx, subject, data, jetstream.WithMsgID(msgID))
+		return ack, ctx, err
+	}
+
+	natsMsg := &nats.Msg{
+		Subject: subject,
+		Data:    data,
+		Header:  make(nats.Header),
+	}
+	otel.GetTextMapPropagator().Inject(spanCtx, natsHeaderCarrier(natsMsg.Header))
+
+	ack, err := eb.js.PublishMsg(spanCtx, natsMsg, jetstream.WithMsgID(msgID))
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return nil, spanCtx, err
+	}
+	return ack, spanCtx, nil
 }
 
 // PublishCommittedEvent delivers an outbox message with its original ID. The
@@ -223,7 +282,7 @@ func (eb *EventBus) Subscribe(ctx context.Context, agentID uuid.UUID, filterSubj
 		return nil, fmt.Errorf("failed to create consumer %s: %w", consumerName, err)
 	}
 
-	log.Printf("[eventbus] Created durable consumer %s (filter=%s)", consumerName, filterSubject)
+	slog.Info("eventbus created durable consumer", "consumer", consumerName, "filter", filterSubject)
 	return consumer, nil
 }
 
@@ -244,13 +303,13 @@ func (eb *EventBus) Start() {
 		eb.runCleanup(ctx)
 	}()
 
-	log.Println("[eventbus] Background workers started")
+	slog.Info("eventbus background workers started")
 }
 
 // Close gracefully shuts down the event bus, stopping background workers
 // and closing NATS and Redis connections.
 func (eb *EventBus) Close() error {
-	log.Println("[eventbus] Shutting down...")
+	slog.Info("eventbus shutting down")
 
 	if eb.cancelFn != nil {
 		eb.cancelFn()
@@ -259,7 +318,7 @@ func (eb *EventBus) Close() error {
 
 	if eb.rdb != nil {
 		if err := eb.rdb.Close(); err != nil {
-			log.Printf("[eventbus] Error closing Redis: %v", err)
+			slog.Warn("eventbus error closing Redis", "error", err)
 		}
 	}
 
@@ -267,6 +326,6 @@ func (eb *EventBus) Close() error {
 		eb.nc.Close()
 	}
 
-	log.Println("[eventbus] Shutdown complete")
+	slog.Info("eventbus shutdown complete")
 	return nil
 }

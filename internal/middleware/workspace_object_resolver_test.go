@@ -51,9 +51,6 @@ func TestWorkspaceRLS_ResolvesFlatObjectParams(t *testing.T) {
 			mock.ExpectQuery("SELECT").
 				WithArgs(objectID).
 				WillReturnRows(sqlmock.NewRows([]string{"workspace_id"}).AddRow(objectWS))
-			mock.ExpectQuery("set_config").
-				WithArgs(objectWS.String()).
-				WillReturnRows(sqlmock.NewRows([]string{"set_config"}).AddRow(objectWS.String()))
 
 			e := echo.New()
 			c := e.NewContext(httptest.NewRequest(http.MethodGet, "/", http.NoBody), httptest.NewRecorder())
@@ -177,9 +174,6 @@ func TestWorkspaceRLS_TaskShortIDResolves(t *testing.T) {
 	mock.ExpectQuery("FROM tasks").
 		WithArgs("a1b2c3%").
 		WillReturnRows(sqlmock.NewRows([]string{"workspace_id"}).AddRow(wsID))
-	mock.ExpectQuery("set_config").
-		WithArgs(wsID.String()).
-		WillReturnRows(sqlmock.NewRows([]string{"set_config"}).AddRow(wsID.String()))
 
 	e := echo.New()
 	c := e.NewContext(httptest.NewRequest(http.MethodGet, "/", http.NoBody), httptest.NewRecorder())
@@ -204,9 +198,6 @@ func TestWorkspaceRLS_ShortParamResolves(t *testing.T) {
 	mock.ExpectQuery("FROM tasks").
 		WithArgs("beef01%").
 		WillReturnRows(sqlmock.NewRows([]string{"workspace_id"}).AddRow(wsID))
-	mock.ExpectQuery("set_config").
-		WithArgs(wsID.String()).
-		WillReturnRows(sqlmock.NewRows([]string{"set_config"}).AddRow(wsID.String()))
 
 	e := echo.New()
 	c := e.NewContext(httptest.NewRequest(http.MethodGet, "/", http.NoBody), httptest.NewRecorder())
@@ -256,9 +247,6 @@ func TestWorkspaceRLS_TaskIDFullUUIDResolves(t *testing.T) {
 	mock.ExpectQuery("FROM tasks t JOIN projects p").
 		WithArgs(taskID).
 		WillReturnRows(sqlmock.NewRows([]string{"workspace_id"}).AddRow(wsID))
-	mock.ExpectQuery("set_config").
-		WithArgs(wsID.String()).
-		WillReturnRows(sqlmock.NewRows([]string{"set_config"}).AddRow(wsID.String()))
 
 	e := echo.New()
 	c := e.NewContext(httptest.NewRequest(http.MethodGet, "/", http.NoBody), httptest.NewRecorder())

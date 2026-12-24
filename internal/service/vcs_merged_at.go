@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -127,7 +127,7 @@ func (s *vcsLinkService) BackfillMergedAt(ctx context.Context, afterID uuid.UUID
 		}
 		page.Next = l.ID
 		if fErr != nil {
-			log.Printf("[vcs-merged-at] link=%s task=%s url=%q: %v", l.ID, l.TaskID, l.URL, fErr)
+			slog.Warn("vcs merged_at: backfill link failed", "link_id", l.ID, "task_id", l.TaskID, "url", l.URL, "error", fErr)
 		}
 	}
 	if len(links) < limit {

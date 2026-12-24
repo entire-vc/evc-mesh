@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Collapsed-rail screenshots with 13 projects — the density that
-// actually triggered Pavel's rejection of an internal ticket's fix (a single project
+// actually triggered rejection of an internal ticket's fix (a single project
 // tile doesn't show the "every tile looks like the workspace logo" effect).
 // Reuses the authed local-stack the same way screenshot-rail-expanded.mjs
 // does; the caller is expected to have already seeded N projects via a

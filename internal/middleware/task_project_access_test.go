@@ -253,13 +253,26 @@ var notTaskOwnedParams = map[string]bool{
 	"ws_id": true, "proj_id": true,
 	// native-review ids: records of a trusted enrollment, authorized by the enrolled identity in the repository
 	"authority_id": true, "receipt_id": true,
+	// private runner admissions and operations belong to the policy workspace;
+	// the repository checks that scope and the exact configured agent role.
+	"admission_id": true, "operation_id": true,
+	// An observer capability binds two tasks, not one project. :task_id has
+	// the ordinary project guard; the repository checks its exact source or
+	// receiver binding and current native authority. Resolving this id to the
+	// source project would incorrectly require source read from the consumer.
+	"observer_grant_id": true,
+	// Dedicated shared-result objects are authorized transactionally against
+	// their immutable workspace/actor binding, not by source project membership.
+	"export_id": true, "disclosure_id": true, "export_artifact_id": true,
 	// project-owned records reached only under /projects/:proj_id, guarded there
 	"status_id": true, "atr_id": true, "thread_id": true, "attachment_id": true,
+	// AgentChatHandler.ACP checks the project's chat agent allowlist.
+	"acp_agent_id": true,
 	// workspace configuration, identities and runtime
 	"ext_id": true, "agent_id": true, "member_agent_id": true, "user_id": true, "binding_id": true,
 	"webhook_id": true, "int_id": true, "init_id": true, "reservation_id": true,
 	"controller_ref": true, "provenance_artifact_id": true, "secret_id": true, "invite_id": true,
-	"sub_id": true, "runner_id": true, "pref_id": true, "oauth_grant_id": true, "key_id": true,
+	"sub_id": true, "runner_id": true, "pref_id": true, "oauth_grant_id": true, "key_id": true, "token_id": true,
 	"grant_id": true, "command_id": true, "receiver_id": true, "action": true, "scope": true, "id": true,
 	// a row of the calling extension's own event log; the route is extension-actor
 	// only and the service scopes the delivery to that extension's connection

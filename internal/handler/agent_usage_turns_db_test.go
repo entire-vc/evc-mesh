@@ -366,7 +366,7 @@ func TestReportSession_UsageTurn_HourMatchesRebuild_RealPostgres(t *testing.T) {
 	for _, body := range []string{
 		`{"turn_id":"a","model":"claude-sonnet-5-5","tokens_in":100,"tokens_out":10,"estimated_cost":0.1,"cache_read":50,"cache_write":20,"started_at":"2026-11-17T23:59:00Z","ended_at":"2026-11-18T00:00:30Z"}`,
 		`{"turn_id":"b","model":"claude-sonnet-5-5","tokens_in":7,"tokens_out":1,"estimated_cost":0.01}`,
-		`{"turn_id":"c","task_id":"` + f.taskID.String() + `","model":"gpt-6-luna","tokens_in":9,"tokens_out":2,"billing_mode":"api","account_ref":"codex/alex"}`,
+		`{"turn_id":"c","task_id":"` + f.taskID.String() + `","model":"gpt-6-luna","tokens_in":9,"tokens_out":2,"billing_mode":"api","account_ref":"codex/owner"}`,
 	} {
 		code, _ := f.post(t, body)
 		require.Equal(t, http.StatusOK, code, body)
@@ -660,4 +660,146 @@ func TestUsageTurnProviderZaiMigration_RealPostgres(t *testing.T) {
 	_, err = provider.Up(ctx)
 	require.NoError(t, err)
 	assertProvider("zai")
+}
+
+// Migration 20261126100: price rows for the fleet models, cache_write = 0 for
+// Gemini turns that reported cache_read only, google hours rebuilt; down drops
+// only the price rows and keeps the backfill.
+func TestModelPricesFleetMigration_RealPostgres(t *testing.T) {
+	root := reportDB(t)
+	schema := "usage_prices_" + uuid.New().String()[:8]
+	_, err := root.Exec(`CREATE SCHEMA ` + schema)
+	require.NoError(t, err)
+	t.Cleanup(func() { _, e := root.Exec(`DROP SCHEMA ` + schema + ` CASCADE`); require.NoError(t, e) })
+	db := reportDB(t)
+	db.SetMaxOpenConns(1)
+	_, err = db.Exec(`SELECT set_config('search_path', $1, false)`, schema)
+	require.NoError(t, err)
+	_, err = db.Exec(`
+	 CREATE TABLE workspaces (id uuid PRIMARY KEY);
+	 CREATE TABLE agents (id uuid PRIMARY KEY);
+	 CREATE TABLE tasks (id uuid PRIMARY KEY, project_id uuid);
+	 CREATE TABLE agent_sessions (id uuid PRIMARY KEY, workspace_id uuid, agent_id uuid, task_id uuid,
+	  started_at timestamptz, model_used text, tokens_in bigint, tokens_out bigint, estimated_cost numeric,
+	  tokens_in_known boolean, tokens_out_known boolean, cost_known boolean);
+	 INSERT INTO workspaces VALUES ('00000000-0000-0000-0000-000000000001');
+	 INSERT INTO agents VALUES ('00000000-0000-0000-0000-000000000002');`)
+	require.NoError(t, err)
+	files := fstest.MapFS{}
+	for _, name := range []string{
+		"20261119200_agent_usage_turns.sql",
+		"20261119300_agent_usage_session_backfill.sql",
+		"20261119700_agent_usage_provider_zai.sql",
+		"20261119800_model_prices.sql",
+		"20261126100_model_prices_gemini_kimi_zcode.sql",
+	} {
+		body, e := os.ReadFile("../../migrations/" + name)
+		require.NoError(t, e)
+		files[name] = &fstest.MapFile{Data: body}
+	}
+	provider, err := goose.NewProvider(goose.DialectPostgres, db.DB, files, goose.WithDisableGlobalRegistry(true))
+	require.NoError(t, err)
+	ctx := context.Background()
+	_, err = provider.UpTo(ctx, 20261119800)
+	require.NoError(t, err)
+	// 11: Gemini, cache_read without cache_write -> backfilled to 0
+	// 12: Gemini, no cache_read either -> split stays unknown
+	// 13: Gemini, already a full split -> unchanged
+	// 14: kimi with cache_write NULL -> not Gemini, stays NULL
+	_, err = db.Exec(`
+	 INSERT INTO agent_usage_turns
+	  (id,workspace_id,agent_id,source,occurred_at,model,provider,tokens_in,tokens_out,cache_read,cache_write)
+	 VALUES
+	  ('00000000-0000-0000-0000-000000000011','00000000-0000-0000-0000-000000000001',
+	   '00000000-0000-0000-0000-000000000002','turn','2026-11-24T10:05:00Z','gemini-4-neon-high','google',1000,100,400,NULL),
+	  ('00000000-0000-0000-0000-000000000012','00000000-0000-0000-0000-000000000001',
+	   '00000000-0000-0000-0000-000000000002','turn','2026-11-24T10:15:00Z','gemini-4-neon-high','google',50,5,NULL,NULL),
+	  ('00000000-0000-0000-0000-000000000013','00000000-0000-0000-0000-000000000001',
+	   '00000000-0000-0000-0000-000000000002','turn','2026-11-24T10:25:00Z','gemini-4-neon-high','google',200,20,100,0),
+	  ('00000000-0000-0000-0000-000000000014','00000000-0000-0000-0000-000000000001',
+	   '00000000-0000-0000-0000-000000000002','turn','2026-11-24T10:35:00Z','kimi','moonshot',300,30,60,NULL);
+	 SELECT agent_usage_hourly_add(ARRAY(SELECT id FROM agent_usage_turns));`)
+	require.NoError(t, err)
+
+	type hourRow struct {
+		Turns      int64 `db:"turns"`
+		CacheKnown int64 `db:"turns_cache_known"`
+		TokensIn   int64 `db:"tokens_in"`
+		CacheRead  int64 `db:"cache_read"`
+		CacheWrite int64 `db:"cache_write"`
+		NosplitIn  int64 `db:"nosplit_tokens_in"`
+		Rows       int   `db:"rows"`
+	}
+	hour := func(provider string) hourRow {
+		t.Helper()
+		var h hourRow
+		require.NoError(t, db.Get(&h, `SELECT COALESCE(sum(turns),0) AS turns, COALESCE(sum(turns_cache_known),0) AS turns_cache_known,
+		 COALESCE(sum(tokens_in),0) AS tokens_in, COALESCE(sum(cache_read),0) AS cache_read,
+		 COALESCE(sum(cache_write),0) AS cache_write, COALESCE(sum(nosplit_tokens_in),0) AS nosplit_tokens_in, count(*) AS rows
+		 FROM agent_usage_hourly WHERE provider=$1`, provider))
+		return h
+	}
+	cacheWrite := func(id string) *int64 {
+		t.Helper()
+		var v *int64
+		require.NoError(t, db.Get(&v, `SELECT cache_write FROM agent_usage_turns WHERE id=$1`, id))
+		return v
+	}
+	prices := func() map[string]string {
+		t.Helper()
+		var rows []struct {
+			Model string `db:"model"`
+			Rates string `db:"rates"`
+		}
+		require.NoError(t, db.Select(&rows, `SELECT model, concat_ws(' ', provider, input_per_mtok::float8, output_per_mtok::float8,
+		 COALESCE(cache_read_per_mtok::float8::text,'-'), COALESCE(cache_write_per_mtok::float8::text,'-'),
+		 COALESCE(cache_write_1h_per_mtok::float8::text,'-'), valid_from AT TIME ZONE 'UTC') AS rates
+		 FROM model_prices WHERE model IN ('gemini-4-neon-high','gemini-4-hydrogen-medium','kimi','zcode')`))
+		out := map[string]string{}
+		for _, r := range rows {
+			out[r.Model] = r.Rates
+		}
+		return out
+	}
+
+	// Baseline before the migration: only the already split Gemini turn is priceable.
+	before := hour("google")
+	assert.Equal(t, hourRow{Turns: 3, CacheKnown: 1, TokensIn: 1250, CacheRead: 500, CacheWrite: 0, NosplitIn: 1050, Rows: 1}, before)
+	assert.Empty(t, prices())
+	kimiBefore := hour("moonshot")
+
+	wantPrices := map[string]string{
+		"gemini-4-neon-high":       "google 3 15 0.15 0 - 2026-08-20 00:00:00",
+		"gemini-4-hydrogen-medium": "google 1.5 7.5 0.075 0 - 2026-08-20 00:00:00",
+		"kimi":                     "moonshot 2 10 0.2 2 4 2026-08-20 00:00:00",
+		"zcode":                    "zai 1.4 4.4 0.26 - - 2026-08-20 00:00:00",
+	}
+	assertMigrated := func() {
+		t.Helper()
+		assert.Equal(t, wantPrices, prices())
+		require.NotNil(t, cacheWrite("00000000-0000-0000-0000-000000000011"))
+		assert.EqualValues(t, 0, *cacheWrite("00000000-0000-0000-0000-000000000011"))
+		assert.Nil(t, cacheWrite("00000000-0000-0000-0000-000000000012"), "no cache_read: split stays unknown")
+		assert.EqualValues(t, 0, *cacheWrite("00000000-0000-0000-0000-000000000013"))
+		assert.Nil(t, cacheWrite("00000000-0000-0000-0000-000000000014"), "only Gemini turns are backfilled")
+		// The rebuilt google hour now counts turn 11 as split.
+		assert.Equal(t, hourRow{Turns: 3, CacheKnown: 2, TokensIn: 1250, CacheRead: 500, CacheWrite: 0, NosplitIn: 50, Rows: 1}, hour("google"))
+		assert.Equal(t, kimiBefore, hour("moonshot"), "other providers' hours untouched")
+	}
+
+	_, err = provider.UpTo(ctx, 20261126100)
+	require.NoError(t, err)
+	assertMigrated()
+
+	_, err = provider.Down(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, prices(), "down removes the four price rows")
+	assert.EqualValues(t, 0, *cacheWrite("00000000-0000-0000-0000-000000000011"), "down keeps the backfill")
+	var seed int
+	require.NoError(t, db.Get(&seed, `SELECT count(*) FROM model_prices`))
+	assert.Equal(t, 11, seed, "the 20261119800 seed stays")
+
+	_, err = provider.Up(ctx)
+	require.NoError(t, err)
+	assertMigrated()
 }

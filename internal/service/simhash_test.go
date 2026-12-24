@@ -25,7 +25,7 @@ func TestComputeSimhash_NearDups(t *testing.T) {
 }
 
 func TestComputeSimhash_DistinctTexts(t *testing.T) {
-	a := "Pavel decided to use PostgreSQL for the main database"
+	a := "Alice decided to use PostgreSQL for the main database"
 	b := "The new Spark auth flow uses Casdoor OAuth2 redirect"
 	ha := ComputeSimhash(a)
 	hb := ComputeSimhash(b)

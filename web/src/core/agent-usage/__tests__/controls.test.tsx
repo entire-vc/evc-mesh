@@ -34,7 +34,19 @@ describe("statistics settings", () => {
     expect(sent[sent.length - 1]).toMatchObject({ t: "out", g: "agent", s: "project" });
   });
 
-  // at 393 the strip scrolls sideways inside itself, and a chip in it sat past the screen's edge (x=824 of
+  // #f4f6d34e: the compact period select names a custom range "from – to"; a single day stays a single date.
+  it("labels a custom range in the compact period select", () => {
+    const caps = usageFixture().capabilities;
+    const { unmount } = render(<Controls state={{ ...DEFAULT_STATE, p: { from: "2026-11-01", to: "2026-11-20" } }} onChange={() => {}} caps={caps} st={st} />);
+    const custom = () => screen.getAllByRole("option").filter((o) => (o as HTMLOptionElement).value === "custom").map((o) => o.textContent);
+    expect(custom()).toContain("2026-11-01 – 2026-11-20");
+    expect(custom().join("|")).not.toContain("..");
+    unmount();
+    render(<Controls state={{ ...DEFAULT_STATE, p: { from: "2026-11-05", to: "2026-11-05" } }} onChange={() => {}} caps={caps} st={st} />);
+    expect(custom()).toContain("2026-11-05");
+  });
+
+  // #308b2a88: at 393 the strip scrolls sideways inside itself, and a chip in it sat past the screen's edge (x=824 of
   // 393): a single pool's slice read as the whole workspace. Active filters wrap in their own row under the strip.
   describe("narrow: active filters", () => {
     const caps = { ...usageFixture().capabilities, group_by: [...usageFixture().capabilities.group_by, "account" as const] };

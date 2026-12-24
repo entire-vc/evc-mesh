@@ -1,5 +1,8 @@
 # Agent executions: configured route and observed attempts (schema_version 1)
 
+Contract revision **v1.1** adds optional selected-route identity (Mesh Doc
+`runner-execution-observation-v1` §3.1). `schema_version` remains **1**.
+
 Read-only telemetry that sits beside the runtime catalog (`agent-runtime.md`).
 It answers two separate questions for a project-connected Runner:
 
@@ -63,7 +66,7 @@ profiles first, then their quota-edge reserves. `harness`/`model` name a setting
 the profile's own `model` as the catalog has it, placeholder included
 (`model_source: "profile"`).
 `configured.revision` is the *current* server policy; an attempt's
-`resolved_route.revision` is immutable evidence of what that attempt selected, and
+`resolved_route.revision` is evidence of the route selected for the current turn, and
 `policy_matches` says whether the two are the same revision (and digest, if sent).
 
 Each attempt carries `attempt_id`, `controller_ref`, `binding_ref`, `task_id`,
@@ -116,9 +119,42 @@ A read returns at most 100 attempts per project and agent, the newest by receive
 `AttemptReport`: `workspace_id`, `project_id`, `agent_id`, `binding_ref`, `task_id|null`, `controller_ref` (must equal
 the URL), `instance_id`/`generation` (must equal the envelope), `attempt_id`, `turn_id|null`,
 `state` (`starting|running|waiting|stopped|completed|failed`),
-`resolved_route {source, revision, digest?, profile_ref?, harness?, model?, effort?}`,
+`resolved_route {source, revision, digest?, profile_ref?, harness?, model?, effort?, provider?, account_ref?, route_generation?}`,
 `observed {harness|null, model|null, effort|null, source, observed_at}`, optional `provenance {harness?, model?, effort?: {source, observed_at}}`.
 Never accepted: environment, prompt/output, argv, paths, account e-mail, credential refs, tokens, free-form metadata.
+
+### Selected-route identity (v1.1)
+
+POST and GET use the same three independently optional, nullable string fields
+inside `resolved_route`. Missing/null means unknown; empty strings are rejected.
+GET omits unknown fields, so legacy rows keep their previous response shape.
+
+| Field | Non-null values |
+|---|---|
+| `provider` | `anthropic` or `google` |
+| `account_ref` | `anthropic/default` or `google/gemini` |
+| `route_generation` | `^[0-9]{1,16}(\.[0-9]{1,16})?$` with at least one nonzero digit |
+
+When both provider and account are present, only `anthropic` + `anthropic/default`
+and `google` + `google/gemini` match. A known provider or account alone is valid.
+These account aliases are fixed nonsecret labels, not paths or credentials; the
+general opaque-token validator still rejects slash-containing values elsewhere.
+Unknown providers/accounts, incompatible pairs, JSON numbers, signs, exponent
+notation, whitespace, zero-only or oversized generations reject the whole batch
+with 400. Errors do not echo the offending value.
+
+For example, selected Claude route fields are
+`{"provider":"anthropic","account_ref":"anthropic/default","route_generation":"185"}`;
+Gemini uses `{"provider":"google","account_ref":"google/gemini","route_generation":"185.1"}`.
+Generation is preserved as the original string, including leading/trailing zeros;
+it is neither a floating-point number, the envelope generation nor policy revision.
+
+On resume/new turn the entire selected route is replaced. An omitted/null identity
+field clears the old column, including when a legacy publisher resumes reporting.
+These fields describe launch evidence only: they never fill `observed.model` or
+`observed.effort`, change freshness, or affect admission/routing. A new matching
+adapter observation is still required for the current turn. Older attempt rows
+are not rewritten by a different attempt.
 
 ## Freshness
 
@@ -146,6 +182,19 @@ Item `freshness` summarizes without choosing one attempt: `current` > `stale` > 
 `rejected-secret-field` (400) (report requests). `TestAgentExecutionFixture*` decodes every response strictly into the
 server types, so a UI or publisher that follows the fixtures cannot drift from the wire.
 
+v1.1 adds report fixtures `selected-route-claude`, `selected-route-gemini`,
+`rejected-route-account`, `rejected-route-generation`, `rejected-route-pair`, and
+the read fixture `selected-route-resume` (exact route plus unknown observed model/effort).
+`TestExecutionReportRouteIdentity*` checks the value/type boundaries;
+`TestExecutionReportHTTPRouteIdentity*` uses PostgreSQL to check POST → persist → GET,
+resume, legacy clearing, changed replay and atomic rejection with a valid control.
+Run the changed packages against a throwaway stack (on fleet hosts, invoke this
+command through the host's `fleet-check-slot.py` wrapper):
+
+```sh
+make test-pkg PKG="./internal/domain ./internal/handler ./internal/repository/postgres"
+```
+
 Receipt checks (against a saved read):
 
 ```sh
@@ -155,6 +204,13 @@ jq -e 'all(.items[].attempts[]; .observed.model == null or .observed.source != "
 ```
 
 ## Rollback
+
+v1.1 migration `20261202200_execution_selected_route_identity.sql` adds three nullable
+TEXT columns. Roll back the application binary while retaining these columns: older
+code neither selects nor writes them. Its tested Down drops only the added evidence
+columns and preserves existing execution rows (`TestRuntimeExecutionRouteIdentityMigration_UpDownUp`);
+exercise Down only on a throwaway DB, since it discards the new route evidence.
+Deploy/verify this receiver before enabling a publisher that sends the new fields.
 
 Migration `20261031200_runtime_execution_observations.sql` only adds three tables; its Down drops them. The previous
 image never names them, so rolling back the image first and then the migration is safe; `TestRuntimeExecutionMigration_UpDownUp`

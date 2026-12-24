@@ -46,6 +46,7 @@ func MirrorResultKindLabel(labels []string, k ResultKind) []string {
 // the status, the result kind, the label, the closing comment, the outcome,
 // the cancelled wait and the checkout release land together or not at all.
 type TaskFinish struct {
+	Prechange  *PrechangeReviewContract
 	ResultKind ResultKind
 	// Caller is the finishing agent: a checkout held by anyone else refuses
 	// the move, and Caller's active wait on the card is cancelled.

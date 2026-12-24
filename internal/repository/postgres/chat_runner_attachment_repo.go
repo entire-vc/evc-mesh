@@ -7,17 +7,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
+
+	"github.com/entire-vc/evc-mesh/internal/repository"
 )
 
 // ChatTurnAttachment is an attachment of the user message a held turn runs on:
 // what a runner needs to ask object storage for a fresh download link.
-type ChatTurnAttachment struct {
-	ID          uuid.UUID
-	WorkspaceID uuid.UUID
-	FileName    string
-	Mime        string
-	Size        int64
-}
+type ChatTurnAttachment = repository.ChatTurnAttachment
 
 // HeldTurnAttachment returns one attachment of the turn's user message, but only
 // to the runner that holds the turn right now: the turn is in workspaceID, of one

@@ -411,3 +411,86 @@ func TestChatSessionTokenRepo_StopOrderingsAroundIssue(t *testing.T) {
 		assert.ErrorIs(t, f.repo.Issue(ctx, f.token(1, time.Minute), soon()), repository.ErrChatEpochStale)
 	})
 }
+
+// The memory-write audit (ChatAuditRepo.MemoryWrites) gives a revision to the
+// token of its agent issued last before memory_revisions.created_at, which the
+// database's now() stamps. issued_at must come from that same clock: a caller
+// clock ahead of the database lost a session's first write from the audit, one
+// behind it gave the write to a chat of the same agent opened just after it.
+func TestChatSessionTokenRepo_IssuedAtIsTheDatabaseClock(t *testing.T) {
+	for name, skew := range map[string]time.Duration{
+		"caller clock ahead of the database": 2 * time.Second,
+		"caller clock behind the database":   -2 * time.Second,
+		"caller clock as the host has it":    0, // a laptop's docker VM runs ~25ms behind it
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newChatRepoFixture(t)
+			ctx := context.Background()
+			issue := func(sess, thread uuid.UUID) {
+				t.Helper()
+				tok := f.token(1, 5*time.Minute)
+				tok.ChatSessionID, tok.ChatThreadID = sess, thread
+				tok.IssuedAt, tok.ExpiresAt = tok.IssuedAt.Add(skew), tok.ExpiresAt.Add(skew)
+				callerIssuedAt := tok.IssuedAt
+				var dbBefore, dbAfter time.Time
+				require.NoError(t, f.repo.db.Get(&dbBefore, `SELECT clock_timestamp()`))
+				require.NoError(t, f.repo.Issue(ctx, tok, tok.IssuedAt.Add(10*time.Second)))
+				require.NoError(t, f.repo.db.Get(&dbAfter, `SELECT clock_timestamp()`))
+
+				stored, err := f.repo.GetByHash(ctx, tok.TokenHash)
+				require.NoError(t, err)
+				require.NotNil(t, stored)
+				assert.False(t, stored.IssuedAt.Before(dbBefore) || stored.IssuedAt.After(dbAfter),
+					"issued_at %s is the database clock during Issue [%s, %s]", stored.IssuedAt, dbBefore, dbAfter)
+				assert.WithinDuration(t, callerIssuedAt.Add(5*time.Minute), stored.ExpiresAt, time.Microsecond,
+					"expires_at stays on the caller's clock")
+				if skew != 0 {
+					assert.Greater(t, (stored.IssuedAt.Sub(callerIssuedAt)).Abs(), time.Second, "issued_at is not the caller's clock")
+				}
+			}
+
+			issue(f.sess, f.thread)
+			mem := uuid.New()
+			_, err := f.repo.db.Exec(`INSERT INTO memories (id, workspace_id, agent_id, key, content, scope)
+				VALUES ($1, $2, $3, $4, 'x', 'workspace')`, mem, f.workspace, f.agent, "clock-"+mem.String()[:8])
+			require.NoError(t, err)
+			_, err = f.repo.db.Exec(`INSERT INTO memory_revisions (memory_id, version, content, action, actor_agent_id, workspace_id, reason)
+				VALUES ($1, 1, 'x', 'created', $2, $3, 'because')`, mem, f.agent, f.workspace)
+			require.NoError(t, err)
+			otherSess, otherThread := uuid.New(), uuid.New()
+			issue(otherSess, otherThread) // another chat of the same agent, opened after the write
+
+			writes, err := NewChatAuditRepo(f.repo.db).MemoryWrites(ctx, UserRuntimeActor{UserID: f.user}, f.workspace, nil, ChatAuditMemoryMaxLimit)
+			require.NoError(t, err)
+			var got []ChatMemoryWrite
+			for _, w := range writes {
+				if w.MemoryID == mem {
+					got = append(got, w)
+				}
+			}
+			require.Len(t, got, 1, "the write must stay in the audit")
+			assert.Equal(t, f.thread, got[0].ChatThreadID, "attributed to the chat that wrote it")
+			assert.Equal(t, f.sess, got[0].ChatSessionID)
+		})
+	}
+}
+
+// An insert that fails after the checks passed (here: the same token id again)
+// is returned, and the transaction takes the supersede of the earlier token
+// back with it: the live token is not cut off by an issue that never happened.
+func TestChatSessionTokenRepo_FailedInsertRollsTheSupersedeBack(t *testing.T) {
+	f := newChatRepoFixture(t)
+	ctx := context.Background()
+	tok := f.token(1, 5*time.Minute)
+	require.NoError(t, f.repo.Issue(ctx, tok, time.Now().Add(10*time.Second)))
+
+	require.Error(t, f.repo.Issue(ctx, tok, time.Now().Add(10*time.Second)), "a duplicate token id must not be stored")
+
+	live, err := f.repo.GetByHash(ctx, tok.TokenHash)
+	require.NoError(t, err)
+	require.NotNil(t, live)
+	assert.Nil(t, live.RevokedAt, "the refused issue must not leave a supersede deadline behind")
+	var n int
+	require.NoError(t, f.repo.db.Get(&n, `SELECT count(*) FROM chat_session_tokens WHERE chat_session_id = $1`, f.sess))
+	assert.Equal(t, 1, n)
+}

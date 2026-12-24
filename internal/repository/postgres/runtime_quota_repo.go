@@ -155,29 +155,37 @@ func (r *RuntimeRepo) QuotaObservations(ctx context.Context, ws uuid.UUID, ref s
 			return nil, err
 		}
 	}
-	// Observations written under a grant that was since rotated or revoked
-	// no longer describe a trusted reporter: serve none of them.
-	var reporter uuid.UUID
-	if err = sqlx.GetContext(ctx, r.db, &reporter, `SELECT agent_id FROM agent_workspace_grants WHERE id=$1`, controller.ReporterGrantID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return &domain.RuntimeQuotaList{ControllerRef: ref, Observations: []domain.RuntimeQuotaView{}}, nil
-		}
-		return nil, err
-	}
-	fingerprint, err := runtimeGrant(ctx, r.db, domain.RuntimeIdentity{AgentID: reporter, WorkspaceID: ws, GrantID: controller.ReporterGrantID})
+	fingerprint, err := quotaReporterFingerprint(ctx, r.db, ws, controller.ReporterGrantID)
 	if err != nil {
-		var denied *apierror.Error
-		if errors.As(err, &denied) {
-			return &domain.RuntimeQuotaList{ControllerRef: ref, Observations: []domain.RuntimeQuotaView{}}, nil
-		}
 		return nil, err
 	}
-	return r.quotaList(ctx, connection.ID, ref, controller.ReporterGrantID, fingerprint, time.Now())
+	if fingerprint == "" {
+		return &domain.RuntimeQuotaList{ControllerRef: ref, Observations: []domain.RuntimeQuotaView{}}, nil
+	}
+	return quotaList(ctx, r.db, connection.ID, ref, controller.ReporterGrantID, fingerprint, time.Now())
 }
 
-func (r *RuntimeRepo) quotaList(ctx context.Context, integration uuid.UUID, ref string, grant uuid.UUID, fingerprint string, now time.Time) (*domain.RuntimeQuotaList, error) {
+// No fingerprint means observations under this reporter grant are no longer trusted.
+func quotaReporterFingerprint(ctx context.Context, q sqlx.QueryerContext, ws, grant uuid.UUID) (string, error) {
+	var reporter uuid.UUID
+	err := sqlx.GetContext(ctx, q, &reporter, `SELECT agent_id FROM agent_workspace_grants WHERE id=$1`, grant)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	fingerprint, err := runtimeGrant(ctx, q, domain.RuntimeIdentity{AgentID: reporter, WorkspaceID: ws, GrantID: grant})
+	var denied *apierror.Error
+	if errors.As(err, &denied) {
+		return "", nil
+	}
+	return fingerprint, err
+}
+
+func quotaList(ctx context.Context, q sqlx.QueryerContext, integration uuid.UUID, ref string, grant uuid.UUID, fingerprint string, now time.Time) (*domain.RuntimeQuotaList, error) {
 	var rows []runtimeQuotaRow
-	err := sqlx.SelectContext(ctx, r.db, &rows, `SELECT pool_ref,window_ref,provider,unit,used_fraction,remaining,reset_at,observed_at,source,confidence,max_age_seconds,status,error_kind,received_at FROM runtime_quota_observations WHERE integration_id=$1 AND controller_ref=$2 AND reporter_grant_id=$3 AND grant_fingerprint=$4 ORDER BY pool_ref,window_ref`, integration, ref, grant, fingerprint)
+	err := sqlx.SelectContext(ctx, q, &rows, `SELECT pool_ref,window_ref,provider,unit,used_fraction,remaining,reset_at,observed_at,source,confidence,max_age_seconds,status,error_kind,received_at FROM runtime_quota_observations WHERE integration_id=$1 AND controller_ref=$2 AND reporter_grant_id=$3 AND grant_fingerprint=$4 ORDER BY pool_ref,window_ref`, integration, ref, grant, fingerprint)
 	if err != nil {
 		return nil, err
 	}

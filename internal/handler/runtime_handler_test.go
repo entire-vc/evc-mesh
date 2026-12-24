@@ -31,6 +31,7 @@ func TestRuntimeHandlerRefusesMalformedBodiesBeforeRepository(t *testing.T) {
 	e.POST("/workspaces/:ws_id/runtime/artifacts/:provenance_artifact_id/provenance", h.Provenance)
 	e.GET("/workspaces/:ws_id/runtime/capacity", h.Capacity)
 	e.GET("/workspaces/:ws_id/runtime/revisions", h.Revisions)
+	e.GET("/workspaces/:ws_id/runtime/bindings/:binding_id/reservations", h.ListReservations)
 	e.POST("/workspaces/:ws_id/runtime/bindings/:binding_id/reservations", h.AcquireReservation)
 	e.GET("/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id", h.GetReservation)
 	e.POST("/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id/consume", h.ConsumeReservation)
@@ -80,6 +81,14 @@ func TestRuntimeHandlerRefusesMalformedBodiesBeforeRepository(t *testing.T) {
 		{"capacity nil agent", http.MethodGet, "/workspaces/" + ws + "/runtime/capacity?agent_id=" + uuid.Nil.String(), ""},
 		{"acquire invalid workspace", http.MethodPost, "/workspaces/nope/runtime/bindings/b/reservations" + owner, acquire},
 		{"acquire without owner", http.MethodPost, "/workspaces/" + ws + "/runtime/bindings/b/reservations", acquire},
+		{"list invalid workspace", http.MethodGet, "/workspaces/nope/runtime/bindings/b/reservations" + owner, ""},
+		{"list without owner", http.MethodGet, "/workspaces/" + ws + "/runtime/bindings/b/reservations", ""},
+		{"list invalid owner", http.MethodGet, "/workspaces/" + ws + "/runtime/bindings/b/reservations?resource_owner_workspace_id=nope", ""},
+		{"list nil owner", http.MethodGet, "/workspaces/" + ws + "/runtime/bindings/b/reservations?resource_owner_workspace_id=" + uuid.Nil.String(), ""},
+		{"list invalid task_id", http.MethodGet, reservations + "&task_id=nope", ""},
+		{"list empty task_id", http.MethodGet, reservations + "&task_id=", ""},
+		{"list duplicate task_id", http.MethodGet, reservations + "&task_id=" + uuid.New().String() + "&task_id=" + uuid.New().String(), ""},
+		{"list nil task_id", http.MethodGet, reservations + "&task_id=" + uuid.Nil.String(), ""},
 		{"acquire missing ttl", http.MethodPost, reservations, strings.Replace(acquire, `,"ttl_seconds":60`, "", 1)},
 		{"acquire client-chosen pools", http.MethodPost, reservations, strings.Replace(acquire, `"ttl_seconds":60`, `"ttl_seconds":60,"pools":["x"]`, 1)},
 		{"get without owner", http.MethodGet, "/workspaces/" + ws + "/runtime/bindings/b/reservations/" + rid, ""},

@@ -1,4 +1,4 @@
-// the page against the approved mockups, in Russian, on prod-shaped answers: the server's «Others»
+// #2a0c9f56: the page against the approved mockups (#09e4e5af), in Russian, on prod-shaped answers: the server's «Others»
 // row is `__other__` / "Other" with no count, reasons come as {code, text, other_windows}, the limits answer starts a
 // rolling period mid-day. Copy is read through the real i18n (ru), so a missing Russian key fails here.
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -89,9 +89,9 @@ describe("«Лимиты подписок» against the mockup", () => {
   it("builds the Russian no-data reason from reason.code; an unknown code keeps the server text", () => {
     render(<RuQuota data={prodQuota()} state={{ ...DEFAULT_STATE, m: "quota" }} onChange={vi.fn()} mode="page" />);
     const reason = (account: string) => text(document.querySelector(`tr[data-row="${account}"] td:nth-child(3)`));
-    expect(reason("kimi/alex")).toBe("нет окна «неделя»: 5 ч — 9 %, месяц — 13 %");
+    expect(reason("kimi/owner")).toBe("нет окна «неделя»: 5 ч — 9 %, месяц — 13 %");
     expect(reason("anthropic-api/bob")).toBe("нет окна «неделя»: бюджет — 18 %");
-    expect(reason("claude/alex")).toBe("источник лимита не отдал данные");
+    expect(reason("claude/owner")).toBe("источник лимита не отдал данные");
     expect(reason("glm/odd")).toBe("observation is 3 days old");
     expect(reason("codex/none")).toBe("нет окна «неделя»");
   });
@@ -129,13 +129,13 @@ describe("«Лимиты подписок» against the mockup", () => {
     }
   });
 
-  // Prod 20.11: a pool with a history in the period but no current share. The line is drawn, so its row
+  // Prod 20.11 (#54af08b1): a pool with a history in the period but no current share. The line is drawn, so its row
   // (and its card at 393) carries the line's colour, peak and at-limit hours; «Сейчас» is «нет данных» with the reason.
   it("gives a pool with history but no current share the line's colour, peak and hours; a pool with neither stays hatched", () => {
     const data = prodQuota();
     data.series = [
       ...data.series,
-      { key: "claude/alex", label: "claude/alex", values: [null, null, null, null, null, null, null, null] },
+      { key: "claude/owner", label: "claude/owner", values: [null, null, null, null, null, null, null, null] },
       { key: "claude/riker-team", label: "claude/riker-team", values: [null, null, null, null, null, null, 0.99, 0.99] },
     ];
     data.rows = [...data.rows, { account: "claude/riker-team", now: null, peak: 0.99, hours_at_limit: 4, status: "unknown", reason: { code: "no_data", text: "source provided no data (unknown)" } }];
@@ -176,14 +176,14 @@ describe("«Лимиты подписок» against the mockup", () => {
     expect(text(screen.getByTestId("quota-near"))).toMatch(/^0 /);
 
     // No values in the series and no peak: hatched as before, peak and hours «—».
-    const dead = document.querySelector('tr[data-row="claude/alex"]') as HTMLElement;
+    const dead = document.querySelector('tr[data-row="claude/owner"]') as HTMLElement;
     expect(dead.getAttribute("data-nodata")).toBe("true");
     expect(dead.querySelector("td:first-child [style]")).toBeNull();
     expect(text(dead.querySelector("td:nth-child(5)"))).toBe("—");
     expect(text(dead.querySelector("td:nth-child(6)"))).toBe("—");
   });
 
-  // (live check 21.11 against 09e4e5af-v2-limits-1440/393): per day the wide axis reads «14 сб … 20 пт» as
+  // #e924ec03 (live check 21.11 against 09e4e5af-v2-limits-1440/393): per day the wide axis reads «14 сб … 20 пт» as
   // the «≈ $» columns do, 393 keeps «14 15 …»; per hour it stays «14:00». «Now» is a dotted vertical line at the last point.
   const axisOf = () =>
     [...document.querySelectorAll('[data-testid="quota-chart"] svg > text')].map((t) => t.textContent ?? "").filter((l) => !/%|сейчас/.test(l));

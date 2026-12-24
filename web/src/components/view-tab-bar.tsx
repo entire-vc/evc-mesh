@@ -62,7 +62,7 @@ const tabLabel = (tab: ProjectViewTabDescriptor, t: (key: string) => string) =>
 
 // Tab ids and viewport width: a stored split is only good for the same strip.
 const splitStamp = (tabs: readonly ProjectViewTabDescriptor[]) =>
-  `${tabs.map((t) => t.id)}|${window.innerWidth}`;
+  `${tabs.map((t) => `${t.id}:${t.menuOrder ?? "auto"}`)}|${window.innerWidth}`;
 
 function storeOverflow(tabs: readonly ProjectViewTabDescriptor[], ids: string[]) {
   try {
@@ -223,8 +223,9 @@ export function ViewTabBar({
     return () => ro.disconnect();
   }, [tabs]);
 
-  const visibleTabs = tabs.filter((t) => !overflowIds.includes(t.id));
-  const overflowTabs = tabs.filter((t) => overflowIds.includes(t.id));
+  const visibleTabs = tabs.filter((t) => t.menuOrder === undefined && !overflowIds.includes(t.id));
+  const overflowTabs = tabs.filter((t) => t.menuOrder !== undefined || overflowIds.includes(t.id))
+    .sort((a, b) => (a.menuOrder ?? -1) - (b.menuOrder ?? -1));
 
   // A tab that moved into the menu cannot show its active state in the strip,
   // so the trigger carries it.

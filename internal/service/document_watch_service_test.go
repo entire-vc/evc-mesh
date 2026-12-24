@@ -878,7 +878,7 @@ func TestWatch_CommentServiceWiresBothHalves(t *testing.T) {
 	agents := NewMockAgentService()
 	users := NewMockUserRepository()
 	mentionedUser := uuid.New()
-	users.AddUser(base.wsID, &domain.User{ID: mentionedUser, Username: "pavel", Name: "Pavel"})
+	users.AddUser(base.wsID, &domain.User{ID: mentionedUser, Username: "owner", Name: "Owner"})
 
 	base.svc = NewDocumentCommentService(base.comments, base.docs, base.docs,
 		WithDocumentCommentAgentService(agents),
@@ -898,7 +898,7 @@ func TestWatch_CommentServiceWiresBothHalves(t *testing.T) {
 	}
 
 	in := base.createInput()
-	in.Body = "@pavel does this still hold?"
+	in.Body = "@owner does this still hold?"
 	_, err := base.svc.Create(ctx, in)
 	require.NoError(t, err)
 
@@ -1073,4 +1073,64 @@ func TestWatch_UnreadablePreferencesDoNotLoseTheSubscription(t *testing.T) {
 	st, err := w.watch.Watch(w.userCtx(watcher, "Alice"), doc.ID, w.docs.wsID)
 	require.NoError(t, err)
 	assert.True(t, st.Watching)
+}
+
+type errWatchRepo struct {
+	*memWatchRepo
+	subErr    error
+	recErr    error
+	finishErr error
+}
+
+func (r *errWatchRepo) Subscribe(context.Context, domain.DocumentWatcher, bool) error {
+	if r.subErr != nil {
+		return r.subErr
+	}
+	return nil
+}
+
+func (r *errWatchRepo) RecordChange(context.Context, domain.DocumentChangeNotice) error {
+	if r.recErr != nil {
+		return r.recErr
+	}
+	return nil
+}
+
+func (r *errWatchRepo) FinishNotice(context.Context, uuid.UUID, int, string) error {
+	return r.finishErr
+}
+
+type errUpsertNotifySvc struct {
+	*MockNotificationService
+	upsertErr error
+}
+
+func (n *errUpsertNotifySvc) UpsertPreferences(context.Context, *domain.NotificationPreference) (*domain.NotificationPreference, error) {
+	return nil, n.upsertErr
+}
+
+func TestDocumentWatch_ErrorLoggingPaths(t *testing.T) {
+	ctx := context.Background()
+	w := setupWatch(t)
+	doc := w.create(t, "WatchErr", "body")
+
+	// 1. NotifyComment & NotifyDeleted watcher lookup errors.
+	w.repo.failWatcherLookup = true
+	w.watch.NotifyComment(ctx, NotifyDocumentCommentInput{Document: doc, WorkspaceID: w.docs.wsID, CommentID: uuid.New()})
+	w.watch.NotifyDeleted(ctx, doc, w.docs.wsID)
+
+	// 2. AutoSubscribe, RecordChange, finish, ensureInAppDelivery error branches.
+	errRepo := &errWatchRepo{
+		memWatchRepo: w.repo,
+		subErr:       errors.New("sub boom"),
+		recErr:       errors.New("record boom"),
+		finishErr:    errors.New("finish boom"),
+	}
+	notifyErrSvc := &errUpsertNotifySvc{MockNotificationService: w.notify, upsertErr: errors.New("upsert pref boom")}
+	svc := NewDocumentWatchService(errRepo, w.docRepo, notifyErrSvc, w.agents, time.Minute).(*documentWatchService)
+
+	svc.ensureInAppDelivery(ctx, uuid.New(), w.docs.wsID)
+	svc.AutoSubscribe(ctx, doc.ID, uuid.New(), "user", domain.WatchSourceCommenter)
+	svc.RecordChange(ctx, RecordDocumentChangeInput{Document: doc, WorkspaceID: w.docs.wsID, ActorID: uuid.New(), ActorKind: "user", TitleChanged: true})
+	svc.finish(ctx, &domain.DocumentChangeNotice{ID: uuid.New(), DocumentID: doc.ID}, 0, "no watchers")
 }

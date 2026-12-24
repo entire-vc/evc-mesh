@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -486,4 +487,53 @@ func TestEvalMaxInProgress_SkipsWhenTargetCategoryNotLimited(t *testing.T) {
 	violation, err := evalMaxInProgress(context.Background(), rule, input, evaluatorDeps{ruleRepo: NewMockRuleRepository(99)})
 	require.NoError(t, err)
 	assert.Nil(t, violation, "moving to 'done' should not trigger the in_progress capacity rule")
+}
+
+// pendingFinishComment is the closing comment finish_task writes inside the
+// move's own transaction; it is not in the comment repo yet.
+func pendingFinishComment(authorID uuid.UUID, body string, internal bool) *domain.Comment {
+	return &domain.Comment{AuthorID: authorID, AuthorType: domain.ActorTypeAgent, Body: body, IsInternal: internal}
+}
+
+// The closing comment of finish_task satisfies the rule on a card with no
+// stored comment at all, so a recurring card closes in one call.
+func TestEvalRequireComment_PendingFinishCommentByActorPasses(t *testing.T) {
+	taskID, actorID := uuid.New(), uuid.New()
+	input := requireCommentInput(taskID, actorID, makeDoneStatus())
+	input.PendingComment = pendingFinishComment(actorID, "post_project_update published the daily update", false)
+
+	violation, err := evalRequireComment(context.Background(), makeRequireCommentRule(20, "done"), input,
+		evaluatorDeps{commentRepo: NewMockCommentRepository()})
+	require.NoError(t, err)
+	assert.Nil(t, violation)
+}
+
+// The pending comment is judged by the same predicate as a stored one:
+// internal, someone else's or too short (in characters, not bytes) does not count.
+func TestEvalRequireComment_PendingFinishCommentMustQualify(t *testing.T) {
+	actorID := uuid.New()
+	cases := map[string]*domain.Comment{
+		"internal":       pendingFinishComment(actorID, "closing comment long enough for the rule", true),
+		"another author": pendingFinishComment(uuid.New(), "closing comment long enough for the rule", false),
+		// 19 Cyrillic letters: 38 bytes, 19 characters < 20.
+		"too short in characters": pendingFinishComment(actorID, strings.Repeat("ж", 19), false),
+	}
+	for name, pending := range cases {
+		t.Run(name, func(t *testing.T) {
+			input := requireCommentInput(uuid.New(), actorID, makeDoneStatus())
+			input.PendingComment = pending
+			violation, err := evalRequireComment(context.Background(), makeRequireCommentRule(20, "done"), input,
+				evaluatorDeps{commentRepo: NewMockCommentRepository()})
+			require.NoError(t, err)
+			assert.NotNil(t, violation)
+		})
+	}
+
+	// Boundary: exactly 20 Cyrillic characters qualifies.
+	input := requireCommentInput(uuid.New(), actorID, makeDoneStatus())
+	input.PendingComment = pendingFinishComment(actorID, strings.Repeat("ж", 20), false)
+	violation, err := evalRequireComment(context.Background(), makeRequireCommentRule(20, "done"), input,
+		evaluatorDeps{commentRepo: NewMockCommentRepository()})
+	require.NoError(t, err)
+	assert.Nil(t, violation)
 }

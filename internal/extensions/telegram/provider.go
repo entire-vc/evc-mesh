@@ -10,7 +10,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -90,7 +90,7 @@ func (p *Provider) InstanceEnabled(ctx context.Context) bool {
 	}
 	s, err := p.Inst.InstanceSetting(ctx, p.Man.ID)
 	if err != nil {
-		log.Printf("[telegram] instance setting unreadable, channel stays on: %v", err)
+		slog.Warn("telegram instance setting unreadable, channel stays on", "error", err)
 		return true
 	}
 	return s == nil || s.Enabled
@@ -135,7 +135,7 @@ func BotToken(r extensions.Resolved) (token, username string, ok bool) {
 	}
 	plain, reason := secretstore.Open(context.Background(), s.BotToken)
 	if reason != "" {
-		log.Printf("[telegram] bot token unavailable: %s", reason)
+		slog.Warn("telegram bot token unavailable", "reason", reason)
 		return "", "", false
 	}
 	if plain == "" {
@@ -150,7 +150,7 @@ func BotToken(r extensions.Resolved) (token, username string, ok bool) {
 func (p *Provider) ResolveBot(ctx context.Context, workspaceID uuid.UUID) (token, username string, ok bool) {
 	res, err := p.Resolve(ctx, workspaceID)
 	if err != nil {
-		log.Printf("[telegram] resolve failed for workspace %s: %v", workspaceID, err)
+		slog.Warn("telegram resolve failed for workspace", "workspace_id", workspaceID, "error", err)
 		return "", "", false
 	}
 	return BotToken(res)

@@ -75,7 +75,7 @@ function ActorLabel({ id, type, name }: { id?: string; type: ActorType; name?: s
  *
  * Below the badges, a missed handle the author can still fix gets a plate
  * with the server's hint and, where one action would change the outcome, a
- * button for it. The badge alone was a yellow machine word: Alex
+ * button for it. The badge alone was a yellow machine word: the reviewer
  * wrote "@harper" on Harper's own parked card, saw nothing he recognised as a
  * miss, and had to ask whether the agent got it.
  *
@@ -501,7 +501,7 @@ export function CommentList({ taskId, projId, focusCommentId }: CommentListProps
   // without this guard would overwrite the right comments with the wrong
   // task's. Mirrors the mountedRef pattern in useProjectTrIntegration and
   // the `cancelled` flag in MarkdownView, both touched by the same rewrite
-  // that introduced this gap. See an internal ticket.
+  // that introduced this gap. See task c39ea2aa.
   const taskIdRef = useRef(taskId);
   taskIdRef.current = taskId;
 
@@ -510,7 +510,7 @@ export function CommentList({ taskId, projId, focusCommentId }: CommentListProps
   // one page silently showed only its earliest comments (the freshest
   // activity never got fetched at all, regardless of how the fetched items
   // were sorted for display). "Show earlier" pages further back in the same
-  // order. See an internal ticket (D4) / parent diagnosis an internal ticket.
+  // order. See task 4222c17d (D4) / parent diagnosis 9855f866.
   const fetchComments = useCallback(
     async (pageNum: number, append: boolean) => {
       const requestedTaskId = taskId;

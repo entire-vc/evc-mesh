@@ -191,11 +191,11 @@ func TestPatchShipSHAByURL_ResolvesLinkWithoutCardID(t *testing.T) {
 	repo := newFakeVCSLinkRepo()
 	mine := &domain.VCSLink{ID: uuid.New(), TaskID: uuid.New(), Provider: domain.VCSProviderGitLab,
 		LinkType: domain.VCSLinkTypePR, ExternalID: "1372",
-		URL:      "https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/1372",
+		URL:      "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/1372",
 		Metadata: json.RawMessage(`{"head_sha":"` + strings.Repeat("a", 40) + `"}`)}
 	other := &domain.VCSLink{ID: uuid.New(), TaskID: uuid.New(), Provider: domain.VCSProviderGitLab,
 		LinkType: domain.VCSLinkTypePR, ExternalID: "1372",
-		URL: "https://gitlab.example.invalid/entire-vc/other/-/merge_requests/1372"}
+		URL: "https://git.example.invalid/entire-vc/other/-/merge_requests/1372"}
 	repo.links[mine.ID], repo.links[other.ID] = mine, other
 	svc := NewVCSLinkService(repo).(*vcsLinkService)
 	ship := strings.Repeat("b", 40)
@@ -212,7 +212,7 @@ func TestPatchShipSHAByURL_ResolvesLinkWithoutCardID(t *testing.T) {
 // A link on a task the caller may not reach is not written and answers like a
 // missing link; the reachable one is still written.
 func TestPatchShipSHAByURL_SkipsUnreachableTasks(t *testing.T) {
-	const mrURL = "https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/1400"
+	const mrURL = "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/1400"
 	repo := newFakeVCSLinkRepo()
 	reachable := &domain.VCSLink{ID: uuid.New(), TaskID: uuid.New(), Provider: domain.VCSProviderGitLab,
 		LinkType: domain.VCSLinkTypePR, ExternalID: "1400", URL: mrURL}
@@ -243,9 +243,9 @@ func TestPatchShipSHAByURL_RejectsBadInput(t *testing.T) {
 		url, sha string
 		code     int
 	}{
-		"unknown mr":   {"https://gitlab.example.invalid/a/b/-/merge_requests/9", ok, http.StatusNotFound},
-		"bad sha":      {"https://gitlab.example.invalid/a/b/-/merge_requests/9", "abc", http.StatusBadRequest},
-		"no number":    {"https://gitlab.example.invalid/a/b", ok, http.StatusBadRequest},
+		"unknown mr":   {"https://git.example.invalid/a/b/-/merge_requests/9", ok, http.StatusNotFound},
+		"bad sha":      {"https://git.example.invalid/a/b/-/merge_requests/9", "abc", http.StatusBadRequest},
+		"no number":    {"https://git.example.invalid/a/b", ok, http.StatusBadRequest},
 		"relative url": {"/merge_requests/9", ok, http.StatusBadRequest},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -270,7 +270,7 @@ func (mergeErrVCSRepo) MergeMetadata(context.Context, uuid.UUID, uuid.UUID, json
 }
 
 func TestPatchShipSHAByURL_RepoErrorsSurface(t *testing.T) {
-	mrURL := "https://gitlab.example.invalid/a/b/-/merge_requests/9"
+	mrURL := "https://git.example.invalid/a/b/-/merge_requests/9"
 	ship := strings.Repeat("b", 40)
 
 	_, err := NewVCSLinkService(listErrVCSRepo{newFakeVCSLinkRepo()}).PatchShipSHAByURL(context.Background(), uuid.Nil, mrURL, ship, nil)
@@ -287,7 +287,7 @@ func TestPatchShipSHAByURL_RepoErrorsSurface(t *testing.T) {
 // A retried publish with the SHA already stored must not hit the repo; a new
 // SHA (re-review after a push) must still overwrite.
 func TestPatchShipSHAByURL_SameSHAIsNoWriteNewSHAOverwrites(t *testing.T) {
-	mrURL := "https://gitlab.example.invalid/a/b/-/merge_requests/9"
+	mrURL := "https://git.example.invalid/a/b/-/merge_requests/9"
 	old, fresh := strings.Repeat("b", 40), strings.Repeat("c", 40)
 	base := newFakeVCSLinkRepo()
 	l := &domain.VCSLink{ID: uuid.New(), TaskID: uuid.New(), Provider: domain.VCSProviderGitLab,

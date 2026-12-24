@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"math"
+	"reflect"
 	"testing"
 
 	"github.com/google/uuid"
@@ -109,8 +110,8 @@ func TestTokenizeForORQuery(t *testing.T) {
 		},
 		{
 			name:  "mixed case normalized",
-			input: "Dispatcher Fix Pavel HUMAN-VERIFY",
-			want:  "dispatcher | fix | pavel | human | verify",
+			input: "Dispatcher Fix Owner HUMAN-VERIFY",
+			want:  "dispatcher | fix | owner | human | verify",
 		},
 		{
 			name:  "typical episodic golden query",
@@ -256,6 +257,38 @@ func TestMergeORScoredRows(t *testing.T) {
 		}
 		if got[0].ID != idC {
 			t.Errorf("expected highest OR score first, got %v", got[0].ID)
+		}
+	})
+}
+
+func TestProtectedArchiveTags(t *testing.T) {
+	t.Run("defaults without env", func(t *testing.T) {
+		t.Setenv("MESH_MEMORY_ARCHIVE_PROTECTED_TAGS", "")
+		want := []string{
+			"canonical",
+			"owner-decision",
+			"kind:canonical-decision",
+			"kind:decision",
+			"kind:incident",
+		}
+		if got := protectedArchiveTags(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("protectedArchiveTags() = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("merges custom tags and deduplicates blanks and defaults", func(t *testing.T) {
+		t.Setenv("MESH_MEMORY_ARCHIVE_PROTECTED_TAGS", "tag-a, , tag-b, canonical, tag-a")
+		want := []string{
+			"canonical",
+			"owner-decision",
+			"kind:canonical-decision",
+			"kind:decision",
+			"kind:incident",
+			"tag-a",
+			"tag-b",
+		}
+		if got := protectedArchiveTags(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("protectedArchiveTags() = %v, want %v", got, want)
 		}
 	})
 }

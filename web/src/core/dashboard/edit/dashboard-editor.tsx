@@ -5,6 +5,8 @@ import { Plus, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/toast";
 import { Widget } from "../slots";
+import { useWidgetVisibility } from "../runner-quota-access";
+import { RUNNER_QUOTA_WIDGET } from "../widgets/runner-quota/id";
 import { CatalogDialog } from "./catalog-dialog";
 import { SettingsDialog } from "./settings-dialog";
 import { WidgetFrame } from "./frame";
@@ -70,6 +72,7 @@ function useLeave(leaving: boolean, status: string, onLeave: ((outcome: "saved" 
 export function DashboardEditor({ layout, canEdit, onChange, onRefresh, renderWidget, api = realApi, leaving = false, onLeave }: DashboardEditorProps) {
   const { t } = useTranslation("dashboardEdit");
   const ed = useLayoutEditor(layout, api, onChange);
+  const isWidgetVisible = useWidgetVisibility();
   const mode = useMode();
   useLeave(leaving, ed.status, onLeave);
 
@@ -90,7 +93,12 @@ export function DashboardEditor({ layout, canEdit, onChange, onRefresh, renderWi
       live = false;
     };
   }, [api, attempt]);
-  const types = useMemo(() => new Map(catalog.types.map((x) => [x.id, x])), [catalog.types]);
+  const catalogTypes = useMemo(() => catalog.types.map((type) => type.id === RUNNER_QUOTA_WIDGET ? {
+    ...type,
+    title: t("runnerQuota.title", { defaultValue: type.title }),
+    description: t("runnerQuota.description", { defaultValue: type.description }),
+  } : type), [catalog.types, t]);
+  const types = useMemo(() => new Map(catalogTypes.map((type) => [type.id, type])), [catalogTypes]);
 
   const titleOf = useCallback((it: LayoutItem) => it.title || types.get(it.type)?.title || it.type, [types]);
 
@@ -113,10 +121,10 @@ export function DashboardEditor({ layout, canEdit, onChange, onRefresh, renderWi
     return <div role="status" className="py-8 text-center text-sm text-muted-foreground">{t("loadingEditor", { defaultValue: "Loading editor" })}</div>;
   }
 
-  const settingsItem = ed.items.find((i) => i.id === settingsId) ?? null;
+  const settingsItem = ed.items.find((i) => i.id === settingsId && isWidgetVisible(i.type)) ?? null;
   const body = (it: LayoutItem) => (renderWidget ? renderWidget(it, types.get(it.type)) : <DefaultBody item={it} />);
 
-  const order = readingOrder(ed.items);
+  const order = readingOrder(ed.items.filter((item) => isWidgetVisible(item.type)));
   const frame = (it: LayoutItem, extra: { phone?: { up?: () => void; down?: () => void }; grid?: boolean }) => (
     <WidgetFrame
       title={titleOf(it)}
@@ -170,7 +178,7 @@ export function DashboardEditor({ layout, canEdit, onChange, onRefresh, renderWi
         </div>
       )}
 
-      {ed.items.length === 0 ? (
+      {order.length === 0 ? (
         <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-border py-12 text-center">
           <p className="text-sm text-muted-foreground">{t("empty", { defaultValue: "Add your first widget" })}</p>
           <Button onClick={() => setCatalogOpen(true)}>{t("add", { defaultValue: "Add widget" })}</Button>
@@ -181,8 +189,8 @@ export function DashboardEditor({ layout, canEdit, onChange, onRefresh, renderWi
             <li key={it.id} className="h-56">
               {frame(it, {
                 phone: {
-                  up: i > 0 ? () => ed.apply(moveInOrder(ed.items, it.id, -1)) : undefined,
-                  down: i < order.length - 1 ? () => ed.apply(moveInOrder(ed.items, it.id, 1)) : undefined,
+                  up: i > 0 ? () => ed.apply(moveInOrder(ed.items, it.id, -1, COLS_DESKTOP, order[i - 1]?.id)) : undefined,
+                  down: i < order.length - 1 ? () => ed.apply(moveInOrder(ed.items, it.id, 1, COLS_DESKTOP, order[i + 1]?.id)) : undefined,
                 },
               })}
             </li>
@@ -192,6 +200,7 @@ export function DashboardEditor({ layout, canEdit, onChange, onRefresh, renderWi
         <EditGrid
           items={viewItems}
           types={viewTypes}
+          isWidgetVisible={isWidgetVisible}
           cols={mode.cols}
           onLayout={(next) => ed.apply(unscaleItems(next, ed.items, mode.cols, COLS_DESKTOP, types))}
           renderItem={(it) => frame(ed.items.find((o) => o.id === it.id) ?? it, { grid: true })}
@@ -202,7 +211,7 @@ export function DashboardEditor({ layout, canEdit, onChange, onRefresh, renderWi
         open={catalogOpen}
         onOpenChange={setCatalogOpen}
         state={catalog.state}
-        types={catalog.types}
+        types={catalogTypes.filter((type) => isWidgetVisible(type.id))}
         onRetry={() => setAttempt((n) => n + 1)}
         onPick={(type) => {
           ed.add(type);

@@ -17,6 +17,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
+	githubapi "github.com/entire-vc/evc-mesh/internal/integration/github"
+	gitlabapi "github.com/entire-vc/evc-mesh/internal/integration/gitlab"
 	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/actorctx"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
@@ -392,8 +394,8 @@ func (r *fakeStatusRepo) Create(context.Context, *domain.TaskStatus) error { ret
 func (r *fakeStatusRepo) GetByID(_ context.Context, id uuid.UUID) (*domain.TaskStatus, error) {
 	return r.byID[id], nil
 }
-func (r *fakeStatusRepo) Update(context.Context, *domain.TaskStatus) error { return nil }
-func (r *fakeStatusRepo) Delete(context.Context, uuid.UUID) error          { return nil }
+func (r *fakeStatusRepo) Update(context.Context, *domain.TaskStatus, ...bool) error { return nil }
+func (r *fakeStatusRepo) Delete(context.Context, uuid.UUID) error                   { return nil }
 func (r *fakeStatusRepo) ListByProject(_ context.Context, pid uuid.UUID) ([]domain.TaskStatus, error) {
 	return r.byProject[pid], nil
 }
@@ -526,10 +528,14 @@ func (t *fakeTaskService) ValidateAssigneeForProject(_ context.Context, _ uuid.U
 // fakeCommentService captures Create calls so tests can assert on the comment
 // body and authorship.
 type fakeCommentService struct {
-	created []*domain.Comment
+	created   []*domain.Comment
+	createErr error
 }
 
 func (c *fakeCommentService) Create(_ context.Context, comment *domain.Comment) error {
+	if c.createErr != nil {
+		return c.createErr
+	}
 	c.created = append(c.created, comment)
 	return nil
 }
@@ -631,9 +637,9 @@ var harnessProjectRepos = []string{
 	"https://github.com/example/repo/pull/1",
 	"https://github.com/o/r/pull/1",
 	"https://github.com/entire-vc/evc-mesh/pull/1",
-	"https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/1",
+	"https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/1",
 	"https://git.example.com/g/p/-/merge_requests/1",
-	"https://gitlab.example.invalid/throwaway/repo/-/merge_requests/1",
+	"https://git.example.invalid/throwaway/repo/-/merge_requests/1",
 }
 
 // seedProjectRepos gives projectID a done sibling card linking a merged PR/MR
@@ -816,7 +822,7 @@ func TestHandlePR_MultiPR_PartialMerge_NoTransition(t *testing.T) {
 	task := h.makeTask(t, domain.StatusCategoryInProgress)
 
 	// Pre-populate a second OPEN PR linked to the same task so the merge of
-	// a PR triggers "awaiting other PRs" rather than a transition.
+	// PR #500 triggers "awaiting other PRs" rather than a transition.
 	pendingLinkID := uuid.New()
 	_, err := h.repo.Upsert(context.Background(), &domain.VCSLink{
 		ID:         pendingLinkID,
@@ -847,7 +853,7 @@ func TestHandlePR_MultiPR_AllMerged_TransitionsOnLast(t *testing.T) {
 	h := newHarness(t)
 	task := h.makeTask(t, domain.StatusCategoryInProgress)
 
-	// Pre-populate an already-merged a PR so the merge of #601 closes the set.
+	// Pre-populate an already-merged PR #600 so the merge of #601 closes the set.
 	_, err := h.repo.Upsert(context.Background(), &domain.VCSLink{
 		ID:         uuid.New(),
 		TaskID:     task.ID,
@@ -903,7 +909,7 @@ func TestHandlePR_NoMeshRef_FallsBackToExternalID(t *testing.T) {
 	h := newHarness(t)
 	task := h.makeTask(t, domain.StatusCategoryInProgress)
 
-	// Pre-populate an open link for a PR — simulates a prior delivery (e.g.
+	// Pre-populate an open link for PR #800 — simulates a prior delivery (e.g.
 	// "opened" event that ran when the PR title still had the MESH ref).
 	_, err := h.repo.Upsert(context.Background(), &domain.VCSLink{
 		ID:         uuid.New(),
@@ -977,7 +983,7 @@ func mergedMREvent(iid int, taskID uuid.UUID, title string) GitLabWebhookEvent {
 		MRIID:       iid,
 		MRTitle:     title,
 		MRBody:      "",
-		MRURL:       "https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/" + uintToString(iid),
+		MRURL:       "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/" + uintToString(iid),
 		MRState:     "merged",
 		MergeSHA:    "deadbeefcafebabe",
 		ProjectPath: "entire-vc/evc-mesh",
@@ -1032,7 +1038,7 @@ func TestHandleMR_ClosedWithoutMerge_NoStatusChange(t *testing.T) {
 		MRIID:       303,
 		MRTitle:     "MESH-" + task.ID.String(),
 		MRState:     "closed",
-		MRURL:       "https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/303",
+		MRURL:       "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/303",
 		ProjectPath: "entire-vc/evc-mesh",
 	}
 
@@ -1062,7 +1068,7 @@ func TestHandleMR_StillOpen_NoTransition(t *testing.T) {
 		MRIID:       900,
 		MRTitle:     "MESH-" + task.ID.String(),
 		MRState:     "opened",
-		MRURL:       "https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/900",
+		MRURL:       "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/900",
 		ProjectPath: "entire-vc/evc-mesh",
 	}
 
@@ -1088,7 +1094,7 @@ func TestHandleMR_MeshRefInBody_ResolvesAsMention(t *testing.T) {
 		MRBody:      "Refs MESH-" + task.ID.String(),
 		MRState:     "merged",
 		MergeSHA:    "cafebabe",
-		MRURL:       "https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/404",
+		MRURL:       "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/404",
 		ProjectPath: "entire-vc/evc-mesh",
 	}
 
@@ -1116,7 +1122,7 @@ func TestHandleMR_MultiMR_PartialMerge_NoTransition(t *testing.T) {
 		Provider:   domain.VCSProviderGitLab,
 		LinkType:   domain.VCSLinkTypePR,
 		ExternalID: "500",
-		URL:        "https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/500",
+		URL:        "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/500",
 		Status:     domain.VCSLinkStatusOpen,
 	}
 	require.NoError(t, h.repo.Create(context.Background(), sibling))
@@ -1312,7 +1318,7 @@ func TestVCSLinkService_Create_ImplicitStatusDoesNotStampManualDeclarationTrail(
 
 // Re-linking with an explicit status must succeed even when a link to the
 // same (task, provider, link_type, external_id) already exists — that
-// uniqueness collision is exactly what made an internal ticket's rows permanently
+// uniqueness collision is exactly what made a3bdf4ad's rows permanently
 // uncorrectable before this fix: the only way to record the real status was
 // to add_vcs_link again, and a plain insert 409s/500s on the unique index.
 func TestVCSLinkService_Create_ExplicitStatusUpsertsOnExistingLink(t *testing.T) {
@@ -1423,7 +1429,7 @@ func TestVCSLinkService_Create_ImplicitStatusDifferentProviderSameURLFailsLoudly
 	h := newHarness(t)
 	task := h.makeTask(t, domain.StatusCategoryReview)
 
-	mrURL := "https://gitlab.example.invalid/entire-vc/team-relay-ops/-/merge_requests/14"
+	mrURL := "https://git.example.invalid/entire-vc/team-relay-ops/-/merge_requests/14"
 	wrong, _, err := h.svc.Create(context.Background(), domain.CreateVCSLinkInput{
 		TaskID:     task.ID,
 		Provider:   domain.VCSProviderGitHub, // mis-inferred, mirrors the pre-!72 bug
@@ -1587,6 +1593,278 @@ func TestHandleMR_RedeliveryAfterTransitionFailure_TransitionsOnceOneComment(t *
 	links, _ := h.repo.ListByTask(context.Background(), task.ID)
 	require.Len(t, links, 1)
 	assert.Equal(t, domain.VCSLinkStatusMerged, links[0].Status)
+}
+
+type vcsLinkErrRepo struct {
+	*fakeVCSLinkRepo
+	listByExtErr  error
+	listByTaskErr error
+	repoProbeErr  error
+}
+
+func (r *vcsLinkErrRepo) ListByExternalID(ctx context.Context, p domain.VCSProvider, lt domain.VCSLinkType, eid string) ([]domain.VCSLink, error) {
+	if r.listByExtErr != nil {
+		return nil, r.listByExtErr
+	}
+	return r.fakeVCSLinkRepo.ListByExternalID(ctx, p, lt, eid)
+}
+
+func (r *vcsLinkErrRepo) ListByTask(ctx context.Context, taskID uuid.UUID) ([]domain.VCSLink, error) {
+	if r.listByTaskErr != nil {
+		return nil, r.listByTaskErr
+	}
+	return r.fakeVCSLinkRepo.ListByTask(ctx, taskID)
+}
+
+func (r *vcsLinkErrRepo) ProjectHasPRLinkToRepo(ctx context.Context, projectID uuid.UUID, repo string) (bool, error) {
+	if r.repoProbeErr != nil {
+		return false, r.repoProbeErr
+	}
+	return r.fakeVCSLinkRepo.ProjectHasPRLinkToRepo(ctx, projectID, repo)
+}
+
+type vcsTaskErrRepo struct {
+	*fakeTaskRepo
+	getErrFor map[uuid.UUID]error
+}
+
+func (r *vcsTaskErrRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Task, error) {
+	if err := r.getErrFor[id]; err != nil {
+		return nil, err
+	}
+	return r.fakeTaskRepo.GetByID(ctx, id)
+}
+
+type vcsErrProjectRepo struct {
+	repository.ProjectRepository
+	err error
+}
+
+func (r *vcsErrProjectRepo) GetByID(context.Context, uuid.UUID) (*domain.Project, error) {
+	return nil, r.err
+}
+
+type vcsErrDepResolver struct{ err error }
+
+func (r vcsErrDepResolver) CheckDependencyResolution(context.Context, uuid.UUID) error {
+	return r.err
+}
+
+type stubHeadPipelineSource struct {
+	hp    gitlabapi.HeadPipeline
+	found bool
+	err   error
+}
+
+func (s stubHeadPipelineSource) GetMergeRequestHeadPipeline(context.Context, string, int) (gitlabapi.HeadPipeline, bool, error) {
+	return s.hp, s.found, s.err
+}
+
+func TestVCSLinkService_LoggingErrorPaths(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. applyPRTransitionPolicy + closeReviewSubjects + noteMention comment failures.
+	h := newHarness(t)
+	h.commentSvc.createErr = errors.New("comment create failed")
+	svc := h.svc.(*vcsLinkService)
+
+	// Closed without merge
+	tClosed := h.makeTask(t, domain.StatusCategoryInProgress)
+	_, err := svc.applyPRTransitionPolicy(ctx, tClosed.ID, false, "PR #1", "abc1234", "github-webhook")
+	require.NoError(t, err)
+
+	// Awaiting other PRs (one merged, one open link)
+	tAwait := h.makeTask(t, domain.StatusCategoryInProgress)
+	require.NoError(t, h.repo.Create(ctx, &domain.VCSLink{
+		ID: uuid.New(), TaskID: tAwait.ID, Provider: domain.VCSProviderGitHub, LinkType: domain.VCSLinkTypePR,
+		ExternalID: "10", URL: "https://github.com/o/r/pull/10", Status: domain.VCSLinkStatusOpen,
+	}))
+	_, err = svc.applyPRTransitionPolicy(ctx, tAwait.ID, true, "PR #11", "abc1234", "github-webhook")
+	require.NoError(t, err)
+
+	// in_progress: post_merge_ac_pending and held_by_controller
+	tAC := h.makeTask(t, domain.StatusCategoryInProgress)
+	tAC.Labels = []string{LabelPostMergeAC}
+	_, err = svc.applyPRTransitionPolicy(ctx, tAC.ID, true, "PR #12", "abc1234", "github-webhook")
+	require.NoError(t, err)
+
+	tCtrl := h.makeTask(t, domain.StatusCategoryInProgress)
+	tCtrl.RuntimeState = &domain.RuntimeState{Kind: domain.RuntimeKindWorking}
+	_, err = svc.applyPRTransitionPolicy(ctx, tCtrl.ID, true, "PR #13", "abc1234", "github-webhook")
+	require.NoError(t, err)
+
+	// review: autoDoneBlocked (human gate), post_merge_ac_pending, held_by_controller, transitioned
+	tGate := h.makeTask(t, domain.StatusCategoryReview)
+	tGate.HumanGate = true
+	_, err = svc.applyPRTransitionPolicy(ctx, tGate.ID, true, "PR #14", "abc1234", "github-webhook")
+	require.NoError(t, err)
+
+	tRevAC := h.makeTask(t, domain.StatusCategoryReview)
+	tRevAC.Labels = []string{LabelPostMergeAC}
+	_, err = svc.applyPRTransitionPolicy(ctx, tRevAC.ID, true, "PR #15", "abc1234", "github-webhook")
+	require.NoError(t, err)
+
+	tRevCtrl := h.makeTask(t, domain.StatusCategoryReview)
+	tRevCtrl.RuntimeState = &domain.RuntimeState{Kind: domain.RuntimeKindWorking}
+	_, err = svc.applyPRTransitionPolicy(ctx, tRevCtrl.ID, true, "PR #16", "abc1234", "github-webhook")
+	require.NoError(t, err)
+
+	tTodo := h.makeTask(t, domain.StatusCategoryTodo)
+	_, err = svc.applyPRTransitionPolicy(ctx, tTodo.ID, true, "PR #17", "abc1234", "github-webhook")
+	require.NoError(t, err)
+
+	tDone := h.makeTask(t, domain.StatusCategoryReview)
+	_, err = svc.applyPRTransitionPolicy(ctx, tDone.ID, true, "PR #18", "abc1234", "github-webhook")
+	require.NoError(t, err)
+
+	// noteMention with comment failure
+	svc.noteMention(ctx, tTodo.ID, true, "PR #19", "body_only", "github-webhook")
+
+	// 2. closeReviewSubjects branches: unmerged comment fail, ownDeliveryLink comment fail,
+	//    autoDoneBlocked comment fail, get task error, missing done status, move error, closed comment fail.
+	revURL := "https://github.com/o/r/pull/999"
+	primaryID := uuid.New()
+	rClosed := h.makeTask(t, domain.StatusCategoryReview)
+	require.NoError(t, h.repo.Create(ctx, &domain.VCSLink{
+		ID: uuid.New(), TaskID: rClosed.ID, Provider: domain.VCSProviderGitHub, LinkType: domain.VCSLinkTypePR,
+		ExternalID: "999", URL: revURL, Status: domain.VCSLinkStatusOpen, Metadata: []byte(`{"role":"review"}`),
+	}))
+	svc.closeReviewSubjects(ctx, uuid.Nil, domain.VCSProviderGitHub, "999", revURL, primaryID, false, "PR #999", "sha1", "github-webhook")
+
+	rOwn := h.makeTask(t, domain.StatusCategoryReview)
+	require.NoError(t, h.repo.Create(ctx, &domain.VCSLink{
+		ID: uuid.New(), TaskID: rOwn.ID, Provider: domain.VCSProviderGitHub, LinkType: domain.VCSLinkTypePR,
+		ExternalID: "999", URL: revURL, Status: domain.VCSLinkStatusOpen, Metadata: []byte(`{"role":"review"}`),
+	}))
+	require.NoError(t, h.repo.Create(ctx, &domain.VCSLink{
+		ID: uuid.New(), TaskID: rOwn.ID, Provider: domain.VCSProviderGitHub, LinkType: domain.VCSLinkTypePR,
+		ExternalID: "998", URL: "https://github.com/o/r/pull/998", Status: domain.VCSLinkStatusOpen,
+	}))
+	rBlocked := h.makeTask(t, domain.StatusCategoryReview)
+	rBlocked.HumanGate = true
+	require.NoError(t, h.repo.Create(ctx, &domain.VCSLink{
+		ID: uuid.New(), TaskID: rBlocked.ID, Provider: domain.VCSProviderGitHub, LinkType: domain.VCSLinkTypePR,
+		ExternalID: "999", URL: revURL, Status: domain.VCSLinkStatusOpen, Metadata: []byte(`{"role":"review"}`),
+	}))
+	rMoveErr := h.makeTask(t, domain.StatusCategoryReview)
+	require.NoError(t, h.repo.Create(ctx, &domain.VCSLink{
+		ID: uuid.New(), TaskID: rMoveErr.ID, Provider: domain.VCSProviderGitHub, LinkType: domain.VCSLinkTypePR,
+		ExternalID: "999", URL: revURL, Status: domain.VCSLinkStatusOpen, Metadata: []byte(`{"role":"review"}`),
+	}))
+	// Missing task lookup error
+	missingID := uuid.New()
+	require.NoError(t, h.repo.Create(ctx, &domain.VCSLink{
+		ID: uuid.New(), TaskID: missingID, Provider: domain.VCSProviderGitHub, LinkType: domain.VCSLinkTypePR,
+		ExternalID: "999", URL: revURL, Status: domain.VCSLinkStatusOpen, Metadata: []byte(`{"role":"review"}`),
+	}))
+	// Project without done status
+	noDoneProj := uuid.New()
+	noDoneRev := h.statusRepo.addStatus(noDoneProj, "review", domain.StatusCategoryReview)
+	rNoDone := &domain.Task{ID: uuid.New(), ProjectID: noDoneProj, StatusID: noDoneRev.ID, Title: "no done"}
+	h.taskRepo.tasks[rNoDone.ID] = rNoDone
+	require.NoError(t, h.repo.Create(ctx, &domain.VCSLink{
+		ID: uuid.New(), TaskID: rNoDone.ID, Provider: domain.VCSProviderGitHub, LinkType: domain.VCSLinkTypePR,
+		ExternalID: "999", URL: revURL, Status: domain.VCSLinkStatusOpen, Metadata: []byte(`{"role":"review"}`),
+	}))
+
+	h.taskSvc.moveErrOnce = errors.New("move blocked")
+	taskErrWrap := &vcsTaskErrRepo{fakeTaskRepo: h.taskRepo, getErrFor: map[uuid.UUID]error{missingID: errors.New("lookup fail")}}
+	svcClose := NewVCSLinkService(h.repo,
+		WithVCSTaskRepo(taskErrWrap), WithVCSStatusRepo(h.statusRepo),
+		WithVCSTaskService(h.taskSvc), WithVCSCommentService(h.commentSvc),
+	).(*vcsLinkService)
+	svcClose.closeReviewSubjects(ctx, uuid.Nil, domain.VCSProviderGitHub, "999", revURL, primaryID, true, "PR #999", "sha1", "github-webhook")
+
+	// Successful move but failing postSystemComment
+	h.taskSvc.moveErrOnce = nil
+	svcClose.closeReviewSubjects(ctx, uuid.Nil, domain.VCSProviderGitHub, "999", revURL, primaryID, true, "PR #999", "sha1", "github-webhook")
+
+	// 3. Multiple historical links log on GitHub & GitLab webhooks + resolveTaskRef maxRefCandidates + lookupRef error + bindStrength probe error.
+	tMulti := h.makeTask(t, domain.StatusCategoryInProgress)
+	tOther := h.makeTask(t, domain.StatusCategoryInProgress)
+	for _, tid := range []uuid.UUID{tMulti.ID, tOther.ID} {
+		require.NoError(t, h.repo.Create(ctx, &domain.VCSLink{
+			ID: uuid.New(), TaskID: tid, Provider: domain.VCSProviderGitHub, LinkType: domain.VCSLinkTypePR,
+			ExternalID: "700", URL: "https://github.com/o/r/pull/700", Status: domain.VCSLinkStatusOpen,
+		}))
+		require.NoError(t, h.repo.Create(ctx, &domain.VCSLink{
+			ID: uuid.New(), TaskID: tid, Provider: domain.VCSProviderGitLab, LinkType: domain.VCSLinkTypePR,
+			ExternalID: "701", URL: "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/701", Status: domain.VCSLinkStatusOpen,
+		}))
+	}
+	_, err = svc.HandleGitHubPullRequestEvent(ctx, GitHubWebhookEvent{
+		Action: "closed", PRState: "closed", PRMerged: true, PRNumber: 700, Repository: "o/r", PRHTMLURL: "https://github.com/o/r/pull/700", PRTitle: "no ref here",
+	})
+	require.NoError(t, err)
+	_, err = svc.HandleGitLabMergeRequestEvent(ctx, GitLabWebhookEvent{
+		Action: "merge", MRState: "merged", MRIID: 701, ProjectPath: "entire-vc/evc-mesh", MRURL: "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/701", MRTitle: "no ref here",
+	})
+	require.NoError(t, err)
+
+	// Too many candidates (> maxRefCandidates) + projectInWorkspace (nil and err projectRepo) + bindStrength probe error.
+	var manyRefs strings.Builder
+	for i := 0; i <= maxRefCandidates+2; i++ {
+		manyRefs.WriteString(" MESH-")
+		manyRefs.WriteString(uuid.New().String())
+	}
+	errRepo := &vcsLinkErrRepo{fakeVCSLinkRepo: h.repo, repoProbeErr: errors.New("probe boom")}
+	svcRef := NewVCSLinkService(errRepo, WithVCSTaskRepo(taskErrWrap), WithVCSStatusRepo(h.statusRepo), WithVCSTaskService(h.taskSvc), WithVCSCommentService(h.commentSvc)).(*vcsLinkService)
+	svcRef.resolveTaskRef(ctx, uuid.New(), TaskRefSource{Name: "body", Text: manyRefs.String()})
+
+	badID := uuid.New()
+	taskErrWrap.getErrFor[badID] = errors.New("task lookup failed")
+	svcRef.lookupRef(ctx, uuid.New(), TaskRef{Full: badID, Kind: "uuid"})
+	_ = svcRef.projectInWorkspace(ctx, uuid.New(), uuid.New())
+
+	svcProjErr := NewVCSLinkService(errRepo, WithVCSProjectRepo(&vcsErrProjectRepo{err: errors.New("proj lookup boom")})).(*vcsLinkService)
+	_ = svcProjErr.projectInWorkspace(ctx, uuid.New(), uuid.New())
+
+	tProbe := h.makeTask(t, domain.StatusCategoryInProgress)
+	_ = svcRef.bindStrength(ctx, tProbe.ID, TaskRef{Source: "title"}, "https://github.com/o/r/pull/700")
+
+	// 4. syncSecondaryLinks errors, closeReviewSubjects list error, syncMergedGitHubEvidence list error, syncMergedPipeline errors, PatchMetadata depResolver error.
+	wsID := uuid.New()
+	projRepo := newFakeProjectRepo()
+	projRepo.put(h.projectID, wsID)
+	extErrRepo := &vcsLinkErrRepo{fakeVCSLinkRepo: h.repo, listByExtErr: errors.New("list ext failed"), listByTaskErr: errors.New("list task failed")}
+	svcExtErr := NewVCSLinkService(extErrRepo,
+		WithVCSTaskRepo(h.taskRepo), WithVCSStatusRepo(h.statusRepo),
+		WithVCSTaskService(h.taskSvc), WithVCSCommentService(h.commentSvc),
+		WithVCSProjectRepo(projRepo),
+		WithVCSGitHubEvidenceSource(func(context.Context, uuid.UUID) (githubapi.PullRequestEvidenceSource, bool) { return nil, true }),
+		WithVCSMRPipelineSource(func(context.Context, uuid.UUID) (MRHeadPipelineSource, bool) {
+			return stubHeadPipelineSource{err: errors.New("gl head pipeline failed")}, true
+		}),
+		WithVCSDependencyResolver(vcsErrDepResolver{err: errors.New("dep check failed")}),
+	).(*vcsLinkService)
+	svcExtErr.syncSecondaryLinks(ctx, GitLabWebhookEvent{WorkspaceID: wsID, MRIID: 701, ProjectPath: "entire-vc/evc-mesh", MRURL: "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/701"}, tMulti.ID, domain.VCSLinkStatusMerged, "sha1")
+	svcExtErr.closeReviewSubjects(ctx, uuid.Nil, domain.VCSProviderGitHub, "700", revURL, primaryID, true, "PR #700", "sha1", "github-webhook")
+	svcExtErr.syncMergedGitHubEvidence(ctx, GitHubWebhookEvent{Repository: "o/r", PRNumber: 700}, tMulti.ID)
+	svcExtErr.syncMergedPipeline(ctx, GitLabWebhookEvent{ProjectPath: "entire-vc/evc-mesh", MRIID: 701})
+
+	// syncMergedPipeline HandleGitLabPipelineEvent failure.
+	svcPipeStoreErr := NewVCSLinkService(extErrRepo,
+		WithVCSMRPipelineSource(func(context.Context, uuid.UUID) (MRHeadPipelineSource, bool) {
+			return stubHeadPipelineSource{found: true, hp: gitlabapi.HeadPipeline{ID: 1, Status: "success", SHA: "abc"}}, true
+		}),
+	).(*vcsLinkService)
+	svcPipeStoreErr.syncMergedPipeline(ctx, GitLabWebhookEvent{ProjectPath: "entire-vc/evc-mesh", MRIID: 701, MRURL: "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/701"})
+
+	// Secondary link upsert failure.
+	svcWithProj := NewVCSLinkService(h.repo, WithVCSTaskRepo(h.taskRepo), WithVCSProjectRepo(projRepo)).(*vcsLinkService)
+	h.repo.upsertErrFor = tOther.ID
+	svcWithProj.syncSecondaryLinks(ctx, GitLabWebhookEvent{WorkspaceID: wsID, MRIID: 701, HeadSHA: "newhead", ProjectPath: "entire-vc/evc-mesh", MRURL: "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/701"}, tMulti.ID, domain.VCSLinkStatusMerged, "mergesha")
+	h.repo.upsertErrFor = uuid.Nil
+
+	// PatchMetadata dependency resolution error on deployed object.
+	depLink := &domain.VCSLink{
+		ID: uuid.New(), TaskID: tMulti.ID, Provider: domain.VCSProviderGitHub, LinkType: domain.VCSLinkTypePR,
+		ExternalID: "777", URL: "https://github.com/o/r/pull/777", Status: domain.VCSLinkStatusMerged,
+	}
+	require.NoError(t, h.repo.Create(ctx, depLink))
+	svcPatchErr := NewVCSLinkService(h.repo, WithVCSTaskRepo(h.taskRepo), WithVCSDependencyResolver(vcsErrDepResolver{err: errors.New("dep resolve boom")}))
+	_, err = svcPatchErr.PatchMetadata(ctx, tMulti.ID, depLink.ID, map[string]any{"deployed": map[string]any{"sha": "0123456789abcdef0123456789abcdef01234567", "environment": "prod"}})
+	require.NoError(t, err)
 }
 
 // mergeFakeMetadata mirrors the Postgres upsert's `metadata || patch`: keys of

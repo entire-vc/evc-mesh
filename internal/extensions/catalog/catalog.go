@@ -16,7 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -269,12 +269,16 @@ func (c *Client) refreshAndRecord(ctx context.Context, meshAPI int, notify bool)
 	// cache after a newer one, and an admin call cannot pile onto Spark.
 	c.refreshMu.Lock()
 	defer c.refreshMu.Unlock()
+	return c.refreshAndRecordLocked(ctx, meshAPI, notify)
+}
+
+func (c *Client) refreshAndRecordLocked(ctx context.Context, meshAPI int, notify bool) error {
 	err := c.refresh(ctx, meshAPI, notify)
 	c.mu.Lock()
 	c.lastErr = err
 	c.mu.Unlock()
 	if err != nil {
-		log.Printf("[extensions] catalog refresh failed, keeping previous copy: %v", err)
+		slog.Warn("extension catalog refresh failed, keeping previous copy", "error", err)
 	}
 	return err
 }

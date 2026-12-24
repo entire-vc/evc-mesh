@@ -29,6 +29,9 @@ func TestVersionHandler_ReportsExtensionsAPI(t *testing.T) {
 		require.True(t, ok, "%s: extensions_api field missing", path)
 		assert.EqualValues(t, extensions.ExtensionsAPIVersion, v, path)
 		assert.EqualValues(t, 1, v, "%s: API version is 1 until a breaking change is recorded in an ADR", path)
+		full, ok := body["extensions_api_version"]
+		require.True(t, ok, "%s: extensions_api_version field missing", path)
+		assert.Equal(t, "1.1", full, "%s: 1.1 = install always carries settings ({} when none is set)", path)
 	}
 }
 

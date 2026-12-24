@@ -8,11 +8,8 @@ import (
 	"github.com/entire-vc/evc-mesh/internal/domain"
 )
 
-// These mirror <ops-repo>/scripts/test_secret_rotation_gate_e8388213.py's TestClassify
-// case-for-case (tail) — the Go port must classify the
-// SAME population the same way, not merely "a reasonable subset". The two named traps
-// (an alert about the leak-COUNTER itself, and a `logrotate` alert) are the ones that
-// broke the original naive title-regex proposal on a live 07.09 board snapshot.
+// Unit tests for secretRotationClassify and secretRotationSuppressionReason,
+// including false-positive traps for monitor alerts and logrotate alerts.
 
 func secretRotationCard(title string, labels ...string) *domain.Task {
 	return &domain.Task{Title: title, Labels: labels}
@@ -33,7 +30,7 @@ func TestSecretRotationClassify_AlertAboutTheCounterItselfIsNeverParked(t *testi
 	// and the systemic rotation would eventually fire on a dead measurement.
 	task := secretRotationCard(
 		"[ALERT] CalendarWindowMissed — vc.entire.mcp-secret-leak-watch",
-		"alert", "auto-incident", "severity:critical", "no-pavel-triage",
+		"alert", "auto-incident", "severity:critical", "no-triage",
 	)
 	tier, _ := secretRotationClassify(task)
 	assert.Equal(t, "", tier)
@@ -141,15 +138,35 @@ func TestSecretRotationClassify_JobNamesAreStrippedBeforeMatching(t *testing.T) 
 	assert.Equal(t, "", tier)
 }
 
+func TestSecretRotationSuppressionReason_DisabledByDefault(t *testing.T) {
+	t.Setenv("MESH_SUPPRESS_SECRET_ROTATION_HUMAN_GATE", "")
+	task := secretRotationCard("something", "secret-leak")
+	assert.Empty(t, secretRotationSuppressionReason(task))
+
+	t.Setenv("MESH_SUPPRESS_SECRET_ROTATION_HUMAN_GATE", "false")
+	assert.Empty(t, secretRotationSuppressionReason(task))
+
+	t.Setenv("MESH_SUPPRESS_SECRET_ROTATION_HUMAN_GATE", "0")
+	assert.Empty(t, secretRotationSuppressionReason(task))
+}
+
 func TestSecretRotationSuppressionReason_EmptyForOrdinaryCard(t *testing.T) {
+	t.Setenv("MESH_SUPPRESS_SECRET_ROTATION_HUMAN_GATE", "true")
 	task := secretRotationCard("Обычная задача про redesign лендинга")
 	assert.Empty(t, secretRotationSuppressionReason(task))
 }
 
-func TestSecretRotationSuppressionReason_NamesTheUndoLabelPath(t *testing.T) {
-	task := secretRotationCard("что угодно", "secret-leak")
-	reason := secretRotationSuppressionReason(task)
-	assert.NotEmpty(t, reason)
-	assert.Contains(t, reason, "label(s) secret-leak")
-	assert.Contains(t, reason, "e8388213")
+func TestSecretRotationSuppressionReason_EnabledAndNeutralText(t *testing.T) {
+	for _, val := range []string{"1", "true", "TRUE", "yes", " Yes "} {
+		t.Run(val, func(t *testing.T) {
+			t.Setenv("MESH_SUPPRESS_SECRET_ROTATION_HUMAN_GATE", val)
+			task := secretRotationCard("anything", "secret-leak")
+			reason := secretRotationSuppressionReason(task)
+			assert.NotEmpty(t, reason)
+			assert.Contains(t, reason, "label(s) secret-leak")
+			assert.NotContains(t, reason, "Pav"+"el")
+			assert.NotContains(t, reason, "\u041f\u0430\u0432\u0435\u043b")
+			assert.NotContains(t, reason, "e8388213")
+		})
+	}
 }

@@ -72,7 +72,7 @@ describe("usage and limits results", () => {
   it("shows missing quota reasons and contributors for the same account and period", () => {
     const change = vi.fn();
     render(<QuotaPanel data={quotaFixture()} state={{ ...DEFAULT_STATE, m: "quota", p: "30d" }} onChange={change} mode="page" st={st} />);
-    // kimi/alex has no weekly window: it is a «no data» row, not one of M (Doc §3.2 v4).
+    // kimi/owner has no weekly window: it is a «no data» row, not one of M (Doc §3.2 v4).
     expect(screen.getByTestId("quota-near").textContent).toBe("1 of 1");
     expect(screen.getAllByText("No weekly window; monthly 33%").length).toBeGreaterThan(0);
     expect(screen.queryByTestId("usage-total-row")).toBeNull();
@@ -82,11 +82,11 @@ describe("usage and limits results", () => {
 
   // The deployed quota API (U3) sends the reason as {code, text, other_windows}, not a string;
   // rendering it as a React child crashed the page (prod, 2026-11-19). The page builds the text from the code in its
-  // own language; the Russian strings are in mockup-polish.test.tsx.
+  // own language (#2a0c9f56); the Russian strings are in mockup-polish.test.tsx.
   it("renders the API's structured no-data reason from its code", () => {
     const data = quotaFixture();
     data.rows[1] = {
-      account: "kimi/alex", now: null, status: "unknown",
+      account: "kimi/owner", now: null, status: "unknown",
       reason: {
         code: "no_window", text: "no week window: 5h — 71%, month — 33%",
         other_windows: [{ window: "5h", window_raw: "5h", now: 0.71, status: "available" }],
@@ -94,22 +94,22 @@ describe("usage and limits results", () => {
     };
     render(<QuotaPanel data={data} state={{ ...DEFAULT_STATE, m: "quota" }} onChange={() => {}} mode="page" st={st} />);
     expect(screen.getAllByText("no «week» window: 5 h — 71%").length).toBeGreaterThan(0);
-    expect(document.querySelector('tr[data-row="kimi/alex"]')!.textContent).toContain("no «week» window");
+    expect(document.querySelector('tr[data-row="kimi/owner"]')!.textContent).toContain("no «week» window");
   });
 
-  // Prod 19.11 (Doc §3.2 v4): an exhausted account with its fraction is AT the limit, not «no data»;
+  // Prod 19.11 (#4e6072bc, Doc §3.2 v4): an exhausted account with its fraction is AT the limit, not «no data»;
   // M counts the accounts that have the chosen window. Prod-shaped names, as the API sends them after the fix.
   it("counts an exhausted account at the limit and leaves accounts without the window out of M", () => {
     const data = quotaFixture();
     data.series = [
-      { key: "claude/alex", label: "claude/alex", values: [null, null] },
+      { key: "claude/owner", label: "claude/owner", values: [null, null] },
       { key: "claude/bob-team", label: "claude/bob-team", values: [null, 0.75] },
     ];
     data.rows = [
       { account: "claude/bob-team", window_raw: "7d", now: 1, peak: 1, hours_at_limit: 4, status: "exhausted", reset_at: "2026-11-20T00:00:00Z" },
-      { account: "glm/alex", window_raw: "1w", now: 0.19, peak: 0.92, hours_at_limit: 1, status: "available" },
-      { account: "claude/alex", window_raw: "7d", now: null, status: "unknown", reason: { code: "no_data", text: "source provided no data (unknown)" } },
-      { account: "kimi/alex", window_raw: null, now: null, status: null as unknown as string, reason: { code: "no_window", text: "no week window: 5h — 50%, month — 9%" } },
+      { account: "glm/owner", window_raw: "1w", now: 0.19, peak: 0.92, hours_at_limit: 1, status: "available" },
+      { account: "claude/owner", window_raw: "7d", now: null, status: "unknown", reason: { code: "no_data", text: "source provided no data (unknown)" } },
+      { account: "kimi/owner", window_raw: null, now: null, status: null as unknown as string, reason: { code: "no_window", text: "no week window: 5h — 50%, month — 9%" } },
     ];
     const change = vi.fn();
     render(<QuotaPanel data={data} state={{ ...DEFAULT_STATE, m: "quota" }} onChange={change} mode="page" st={st} />);
@@ -121,30 +121,30 @@ describe("usage and limits results", () => {
     expect(screen.getByTestId("quota-nodata-count").textContent).toContain("2 pools have no");
     fireEvent.click(within(bob).getByRole("button", { name: "Who spent it" }));
     expect(change.mock.calls[0]![0]).toMatchObject({ m: "tokens", g: "agent", f: { account: ["claude/bob-team"] } });
-    // The first palette colour goes to the drawn line, not to the empty claude/alex series listed before it.
+    // The first palette colour goes to the drawn line, not to the empty claude/owner series listed before it.
     const swatch = bob.querySelector("td:first-child [style]") as HTMLElement;
     expect(swatch.getAttribute("style")).toContain("--chart-1");
   });
 
   // An account at its limit reports status=exhausted with its share (prod 19.11: claude/bob-team 7d at 1.0); it is
-  // «at the limit», not «no data». M counts only the accounts that have the chosen window.
+  // «at the limit», not «no data». M counts only the accounts that have the chosen window (#4e6072bc).
   it("counts exhausted with a share at the limit and leaves accounts without the window out of M", () => {
     const data = quotaFixture();
     data.rows = [
       { account: "claude/bob-team", now: 1, peak: 1, hours_at_limit: 3, status: "exhausted", reset_at: "2026-11-20T00:00:00Z" },
-      { account: "codex/alex", now: 0.4, status: "available" },
+      { account: "codex/owner", now: 0.4, status: "available" },
       { account: "claude/dead", now: null, status: "exhausted", reason: { code: "no_data", text: "source provided no data (exhausted)" } },
-      { account: "kimi/alex", now: null, status: "", reason: { code: "no_window", text: "no week window: month — 33%" } },
+      { account: "kimi/owner", now: null, status: "", reason: { code: "no_window", text: "no week window: month — 33%" } },
     ];
     render(<QuotaPanel data={data} state={{ ...DEFAULT_STATE, m: "quota" }} onChange={() => {}} mode="page" st={st} />);
     expect(screen.getByTestId("quota-near").textContent).toBe("1 of 3");
     expect(document.querySelector('tr[data-row="claude/bob-team"]')!.getAttribute("data-nodata")).toBeNull();
     expect(document.querySelector('tr[data-row="claude/bob-team"] td:nth-child(2)')!.textContent).toBe("100%");
     expect(document.querySelector('tr[data-row="claude/dead"]')!.getAttribute("data-nodata")).toBe("true");
-    expect(document.querySelector('tr[data-row="kimi/alex"]')!.getAttribute("data-nodata")).toBe("true");
+    expect(document.querySelector('tr[data-row="kimi/owner"]')!.getAttribute("data-nodata")).toBe("true");
   });
 
-  // One threshold for every limit signal: 89% is under it, 90% is at it — the count, the red
+  // One threshold for every limit signal (#250bbe2e, Bill): 89% is under it, 90% is at it — the count, the red
   // share and the at-limit column all read the same 90%.
   it("counts a pool at the limit from 90%, not from 89%", () => {
     const data = quotaFixture();
@@ -172,17 +172,17 @@ describe("stacked project labels", () => {
     const data = usageFixture();
     data.query.group_by = "account";
     data.query.stack_by = "project";
-    data.rows = [Object.assign({ ...data.rows[0]!, key: "codex/alex", label: "codex/alex", stack_key: projectId }, { stack_label: projectName })];
+    data.rows = [Object.assign({ ...data.rows[0]!, key: "codex/owner", label: "codex/owner", stack_key: projectId }, { stack_label: projectName })];
     const change = vi.fn();
     render(<UsagePanel data={data} state={{ ...DEFAULT_STATE, g: "account", s: "project" }} onChange={change} mode={mode} links={{}} st={st} />);
     const table = screen.getByTestId("usage-table");
     expect(within(table).getAllByText(projectName)).toHaveLength(2);
     expect(within(table).queryByText(projectId)).toBeNull();
-    const desktop = table.querySelector('tr[data-row="codex/alex"]') as HTMLElement;
+    const desktop = table.querySelector('tr[data-row="codex/owner"]') as HTMLElement;
     expect(desktop.textContent).toContain(projectName);
     expect(screen.getByTestId("usage-card").textContent).toContain(projectName);
     fireEvent.click(desktop.querySelector("td")!);
-    expect(change.mock.calls[0]![0].f).toEqual({ account: ["codex/alex"] });
+    expect(change.mock.calls[0]![0].f).toEqual({ account: ["codex/owner"] });
   });
 
   it.each([undefined, null, "", "   "])("falls back to the stack key for an unavailable name (%s)", (stack_label) => {

@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
@@ -121,7 +122,7 @@ func seedUsageFixture(t *testing.T, db *sqlx.DB, withRunner bool) usageFixture {
 		model: f.split, provider: "anthropic", turns: 1, tokensKnown: 1, cacheKnown: 1, tokensIn: 1_000_000})
 	// r5: 3 split turns of a model without a price: no sum
 	insertHourly(t, db, f.ws, hourlyRow{hour: time.Date(2026, 10, 6, 8, 0, 0, 0, time.UTC), agent: f.agentA, project: f.shared,
-		model: f.noPrice, provider: "openai", account: "codex/alex", billing: "subscription",
+		model: f.noPrice, provider: "openai", account: "codex/owner", billing: "subscription",
 		turns: 3, tokensKnown: 3, cacheKnown: 3, tokensIn: 300, tokensOut: 30})
 	// r6: 3 turns without a cache split, one reported $0.5, two with nothing: 0.5 and 2 unknown
 	insertHourly(t, db, f.ws, hourlyRow{hour: time.Date(2026, 10, 6, 9, 0, 0, 0, time.UTC), agent: f.agentA, project: f.shared,
@@ -356,7 +357,7 @@ func TestUsage_ProjectFilterAndVisibility(t *testing.T) {
 func TestUsage_AccountCutOnlyForAdminsWithRunner(t *testing.T) {
 	db := testDB(t)
 	f := seedUsageFixture(t, db, true)
-	svc := &analyticsService{db: db}
+	svc := &analyticsService{db: db, quota: postgres.NewRuntimeRepo(db)}
 	ctx := context.Background()
 
 	res, err := svc.GetUsage(ctx, usageQ(f, AnalyticsViewer{ActorID: f.owner, AllProjects: true}, UsageMetricTurns, UsageDimModel))
@@ -623,7 +624,7 @@ func TestUsage_PartialCacheFromJournalIsNotRepriced(t *testing.T) {
 func TestUsage_QuotaCapabilityUsesRuntimeManagerRights(t *testing.T) {
 	db := testDB(t)
 	f := seedUsageFixture(t, db, true)
-	svc := &analyticsService{db: db}
+	svc := &analyticsService{db: db, quota: postgres.NewRuntimeRepo(db)}
 	q := usageQ(f, AnalyticsViewer{ActorID: f.agent, Agent: true}, UsageMetricTurns, UsageDimModel)
 	check := func(allowed bool) {
 		t.Helper()
@@ -641,4 +642,78 @@ func TestUsage_QuotaCapabilityUsesRuntimeManagerRights(t *testing.T) {
 	_, err = db.Exec(`UPDATE user_runtime_managers SET revoked_at=now() WHERE agent_id=$1`, f.agent)
 	require.NoError(t, err)
 	check(false)
+}
+
+// The fleet models priced by migration 20261126100 (agy/Gemini, kimi, zcode)
+// get an API-price sum from the real model_prices rows and leave
+// no_price_models. A Gemini turn whose cache_write is still unknown keeps no
+// sum: only the turns with a full cache split are priced.
+func TestUsage_FleetModelPrices_GeminiKimiZcode(t *testing.T) {
+	db := testDB(t)
+	var priced int
+	require.NoError(t, db.Get(&priced, `SELECT count(*) FROM model_prices
+		WHERE model IN ('gemini-4-neon-high','gemini-4-hydrogen-medium','kimi','zcode')`))
+	require.Equal(t, 4, priced, "migration 20261126100 seeds the four fleet prices")
+	f := seedUsageFixture(t, db, true)
+	svc := &analyticsService{db: db}
+	ctx := context.Background()
+	from := time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)
+	at := func(h int) time.Time { return from.Add(time.Duration(h) * time.Hour) }
+	row := func(h int, model, provider string, r hourlyRow) {
+		r.hour, r.agent, r.project, r.model, r.provider = at(h), f.agentA, f.shared, model, provider
+		insertHourly(t, db, f.ws, r)
+	}
+	// neon, 2 turns with cache_write = 0: 0.6M·3 + 0.4M·0.15 + 0.1M·15 = 3.36
+	row(1, "gemini-4-neon-high", "google", hourlyRow{turns: 2, tokensKnown: 2, cacheKnown: 2,
+		tokensIn: 1_000_000, tokensOut: 100_000, cacheRead: 400_000})
+	// neon, 1 turn with cache_write NULL and no reported cost: no sum
+	row(2, "gemini-4-neon-high", "google", hourlyRow{turns: 1, tokensKnown: 1,
+		tokensIn: 1000, tokensOut: 10, cacheRead: 500, nosplitIn: 1000, nosplitOut: 10, nosplitCacheRead: 500})
+	// hydrogen: 1M·1.5 = 1.5
+	row(3, "gemini-4-hydrogen-medium", "google", hourlyRow{turns: 1, tokensKnown: 1, cacheKnown: 1, tokensIn: 1_000_000})
+	// kimi: 0.5M·2 + 0.2M·0.2 + 0.2M·2 + 0.1M·4 + 0.1M·10 = 2.84
+	row(4, "kimi", "moonshot", hourlyRow{turns: 1, tokensKnown: 1, cacheKnown: 1,
+		tokensIn: 1_000_000, tokensOut: 100_000, cacheRead: 200_000, cacheWrite: 300_000, cacheWrite1h: 100_000})
+	// zcode: 0.5M·1.4 + 0.5M·0.26 + 0.1M·4.4 = 1.27
+	row(5, "zcode", "zai", hourlyRow{turns: 1, tokensKnown: 1, cacheKnown: 1,
+		tokensIn: 1_000_000, tokensOut: 100_000, cacheRead: 500_000})
+	q := func(groupBy string) *UsageResult {
+		t.Helper()
+		uq := usageQ(f, admin(), UsageMetricCost, groupBy)
+		uq.From, uq.To = from, from.Add(7*24*time.Hour)
+		res, err := svc.GetUsage(ctx, uq)
+		require.NoError(t, err)
+		require.NotNil(t, res.Pricing)
+		assert.Empty(t, res.Pricing.NoPriceModels, "every fleet model has a price")
+		return res
+	}
+	want := func(res *UsageResult, key string, value float64, unknown int64) {
+		t.Helper()
+		r := rowByKey(res, key)
+		require.NotNil(t, r, key)
+		require.NotNil(t, r.Value, key)
+		assert.InDelta(t, value, *r.Value, 1e-9, key)
+		assert.Equal(t, unknown, r.TurnsUnknown, key)
+	}
+
+	byModel := q(UsageDimModel)
+	want(byModel, "gemini-4-neon-high", 3.36, 1)
+	want(byModel, "gemini-4-hydrogen-medium", 1.5, 0)
+	want(byModel, "kimi", 2.84, 0)
+	want(byModel, "zcode", 1.27, 0)
+	sources := map[string]string{}
+	for _, p := range byModel.Pricing.Models {
+		sources[p.Model] = p.Provider + " " + p.SourceURL
+	}
+	assert.Equal(t, map[string]string{
+		"gemini-4-neon-high":       "google https://ai.google.dev/gemini-api/docs/pricing",
+		"gemini-4-hydrogen-medium": "google https://ai.google.dev/gemini-api/docs/pricing",
+		"kimi":                     "moonshot https://platform.kimi.ai/docs/pricing/chat",
+		"zcode":                    "zai https://docs.z.ai/guides/overview/pricing",
+	}, sources)
+
+	byProvider := q(UsageDimProvider)
+	want(byProvider, "google", 4.86, 1)
+	want(byProvider, "moonshot", 2.84, 0)
+	want(byProvider, "zai", 1.27, 0)
 }

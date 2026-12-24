@@ -9,7 +9,7 @@ import (
 // hardGateDisposableLabels are the labels that mark a task as throwaway/probe —
 // created once to exercise something (a test fixture, a one-off repro, a sweep
 // artifact) and never revisited by a human afterward. an internal ticket: 3 of the 27
-// human-gate cards Robin's 07.09 triage found sitting on Pavel's queue were exactly
+// human-gate cards found sitting on the owner's queue were exactly
 // this shape — a disposable card armed a HARD gate that then waited forever, because
 // nobody was ever coming back to answer it.
 var hardGateDisposableLabels = map[string]struct{}{

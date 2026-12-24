@@ -32,7 +32,8 @@ import (
 func NewHTTPErrorHandler(fallback echo.HTTPErrorHandler) echo.HTTPErrorHandler {
 	return func(err error, c echo.Context) {
 		var apiErr *apierror.Error
-		if !errors.As(err, &apiErr) {
+		classified := errors.As(err, &apiErr)
+		if !classified {
 			// Echo's own errors (no route, wrong method, a body that cannot be
 			// bound) would otherwise answer a bare {"message": ...} with no stable
 			// code; give them the generic code of their status like every other
@@ -60,7 +61,20 @@ func NewHTTPErrorHandler(fallback echo.HTTPErrorHandler) echo.HTTPErrorHandler {
 					msg = http.StatusText(httpErr.Code)
 				}
 				apiErr = &apierror.Error{Code: httpErr.Code, Message: msg}
+				classified = true
 			}
+		}
+
+		// A classified server error names its cause in the log, so a 5xx in the
+		// access line ("-> 502 178ms") can be read without a client's copy of
+		// the body. Only what the client is sent anyway is written: status,
+		// error_code and message, with the matched route template (never the
+		// raw path, which may carry a token). The unclassified branch above has
+		// already logged its own line.
+		if classified && apiErr.StatusCode() >= http.StatusInternalServerError {
+			c.Logger().Errorf("server error: %s %s -> %d error_code=%s message=%s",
+				c.Request().Method, strconv.Quote(c.Path()), apiErr.StatusCode(),
+				strconv.Quote(apiErr.ErrorCode), strconv.Quote(apiErr.Message))
 		}
 
 		if c.Response().Committed {

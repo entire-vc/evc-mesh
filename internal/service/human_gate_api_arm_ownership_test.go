@@ -125,7 +125,7 @@ func TestGetHumanGateOwner_AuthorlessRawArm_Unchanged(t *testing.T) {
 }
 
 // TestGetHumanGateOwner_MarkerArmed_KeepsWithdrawPath is the second load-bearing
-// control: a real "❓ Blocking @pavel" ask must still be reported as withdraw_marker,
+// control: a real "❓ Blocking @owner" ask must still be reported as withdraw_marker,
 // NOT as clear_endpoint. A change that simply opened the DELETE endpoint to every
 // owner would pass the first test in this file and fail here.
 func TestGetHumanGateOwner_MarkerArmed_KeepsWithdrawPath(t *testing.T) {
@@ -184,7 +184,7 @@ func TestGetHumanGateOwner_TaskMissing_FailsClosed(t *testing.T) {
 // Found by adversarial verification of this card, not in production.
 //
 // scanHumanGateOwnership used to read ONE page (PageSize=100, ascending, no
-// loop). On a longer thread a live "❓ Blocking @pavel" past comment 100 was
+// loop). On a longer thread a live "❓ Blocking @owner" past comment 100 was
 // invisible to it, and a marker arm ALSO writes gate_author for the marker's
 // own poster. Those two facts together would have let that agent clear a
 // real, still-unanswered ask to a human with its own key — the exact wall
@@ -281,7 +281,7 @@ func TestGetHumanGateOwner_TruncatedThread_MarkerFoundOnFirstPage_Unaffected(t *
 
 // seedMarkerPastPageOne builds a thread of n ordinary comments (chronologically
 // first, so they occupy page 1 of a 100-per-page ascending scan) followed by one
-// real "❓ Blocking @pavel" marker whose CreatedAt sorts strictly AFTER all of
+// real "❓ Blocking @owner" marker whose CreatedAt sorts strictly AFTER all of
 // them — i.e. past position n in the thread, well past the old single page's
 // first 100 items whenever n > 100. Returns the marker's own comment ID.
 func seedMarkerPastPageOne(env triageTestEnv, taskID, authorID uuid.UUID, n int) uuid.UUID {
@@ -289,7 +289,7 @@ func seedMarkerPastPageOne(env triageTestEnv, taskID, authorID uuid.UUID, n int)
 	cid := uuid.New()
 	env.commentRepo.items[cid] = &domain.Comment{
 		ID: cid, TaskID: taskID, AuthorID: authorID, AuthorType: domain.ActorTypeAgent,
-		Body:      "❓ **Blocking @pavel**: нужен выбор варианта A/Б",
+		Body:      "❓ **Blocking @owner**: нужен выбор варианта A/Б",
 		CreatedAt: frozenTime.Add(time.Duration(n) * time.Minute), // strictly after all n ordinary comments
 	}
 	return cid

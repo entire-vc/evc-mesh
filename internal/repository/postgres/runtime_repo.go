@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -20,70 +19,42 @@ import (
 	"github.com/entire-vc/evc-mesh/internal/domain"
 	"github.com/entire-vc/evc-mesh/internal/extensions"
 	"github.com/entire-vc/evc-mesh/internal/extensions/runner"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
 // RuntimeActor is populated from authentication middleware, never request JSON.
-type RuntimeActor struct {
-	UserID          uuid.UUID
-	AgentID         uuid.UUID
-	AuthWorkspaceID uuid.UUID
-	Connector       bool
-}
+type RuntimeActor = repository.RuntimeActor
 
-type RuntimeSave struct {
-	IfRevision int64 `json:"if_revision"`
-	// Enabled is accepted for compatibility and ignored: the Runner is switched
-	// on and off only by the extension enable/disable endpoints.
-	Enabled *bool           `json:"enabled"`
-	Config  json.RawMessage `json:"config"`
-}
+type RuntimeSave = repository.RuntimeSave
 
 // RuntimeRestore is the body of POST /runtime/restore: save the stored catalog
 // of Revision as a new revision on top of IfRevision.
-type RuntimeRestore struct {
-	IfRevision int64 `json:"if_revision"`
-	Revision   int64 `json:"revision"`
-}
+type RuntimeRestore = repository.RuntimeRestore
 
 // RuntimePolicySave is the strict body of PUT .../bindings/:id/policy.
 // PermittedProfiles is optional: nil leaves the binding's list unchanged.
-type RuntimePolicySave struct {
-	IfRevision        int64                `json:"if_revision"`
-	PermittedProfiles []string             `json:"permitted_profiles"`
-	Policy            domain.RuntimePolicy `json:"policy"`
-}
+type RuntimePolicySave = repository.RuntimePolicySave
 
-type RuntimeAdmissionInput struct {
-	IfRevision        int64    `json:"if_revision"`
-	Enabled           *bool    `json:"enabled"`
-	PermittedProfiles []string `json:"permitted_profiles"`
-}
+type RuntimeReservationLimitSave = repository.RuntimeReservationLimitSave
 
-type RuntimeAdmission struct {
-	Revision          int64    `json:"revision"`
-	Enabled           bool     `json:"enabled"`
-	PermittedProfiles []string `json:"permitted_profiles"`
-}
+type RuntimeAdmissionInput = repository.RuntimeAdmissionInput
 
-type RuntimeBindingView struct {
-	ResourceOwnerWorkspaceID uuid.UUID                        `json:"resource_owner_workspace_id"`
-	BindingRef               string                           `json:"binding_ref"`
-	Revision                 int64                            `json:"revision"`
-	Digest                   string                           `json:"digest"`
-	Enabled                  bool                             `json:"enabled"`
-	DrainRequested           bool                             `json:"drain_requested"`
-	Binding                  domain.RuntimeBinding            `json:"binding"`
-	Admission                RuntimeAdmission                 `json:"admission"`
-	Profiles                 map[string]domain.RuntimeProfile `json:"profiles"`
-	PolicyProjection         map[string]any                   `json:"policy_projection"`
-}
+type RuntimeAdmission = repository.RuntimeAdmission
+
+type RuntimeBindingView = repository.RuntimeBindingView
 
 type RuntimeRepo struct {
-	db     *sqlx.DB
-	allow  extensions.AllowList
-	strict bool
+	db                  *sqlx.DB
+	allow               extensions.AllowList
+	strict              bool
+	stageReporters      runtimeStageReporters
+	resolveReviewGitLab func(context.Context, uuid.UUID) (RuntimeReviewGitLab, bool)
+
+	opsPrechangeCompletionWriter uuid.UUID
 }
+
+var _ repository.RuntimeRepository = (*RuntimeRepo)(nil)
 
 func NewRuntimeRepo(db *sqlx.DB) *RuntimeRepo { return &RuntimeRepo{db: db} }
 
@@ -211,11 +182,19 @@ func runtimeCatalogEditor(ctx context.Context, q sqlx.QueryerContext, ws uuid.UU
 }
 
 func runtimeGrant(ctx context.Context, q sqlx.QueryerContext, identity domain.RuntimeIdentity) (string, error) {
+	return runtimeGrantFingerprint(ctx, q, identity, false)
+}
+
+func runtimeGrantFingerprint(ctx context.Context, q sqlx.QueryerContext, identity domain.RuntimeIdentity, lock bool) (string, error) {
 	var hash string
-	err := sqlx.GetContext(ctx, q, &hash, `SELECT g.api_key_hash FROM agent_workspace_grants g
+	query := `SELECT g.api_key_hash FROM agent_workspace_grants g
 		JOIN agents a ON a.id=g.agent_id JOIN workspaces w ON w.id=g.workspace_id
 		WHERE g.id=$1 AND g.agent_id=$2 AND g.workspace_id=$3 AND g.revoked_at IS NULL
-		AND a.deleted_at IS NULL AND w.deleted_at IS NULL`, identity.GrantID, identity.AgentID, identity.WorkspaceID)
+		AND a.deleted_at IS NULL AND w.deleted_at IS NULL`
+	if lock {
+		query += ` FOR SHARE OF g NOWAIT`
+	}
+	err := sqlx.GetContext(ctx, q, &hash, query, identity.GrantID, identity.AgentID, identity.WorkspaceID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", apierror.Forbidden("runtime requires an active exact workspace grant")
 	}
@@ -583,17 +562,12 @@ func (r *RuntimeRepo) Restore(ctx context.Context, ws uuid.UUID, actor RuntimeAc
 	return r.Save(ctx, ws, actor, RuntimeSave{IfRevision: input.IfRevision, Config: config})
 }
 
-type runtimeAuthorKey struct{}
-
 // WithRuntimeAuthor records the signed-in user behind a Runner on/off switch:
 // the switch appends a catalog revision, and a revision needs an author.
-func WithRuntimeAuthor(ctx context.Context, user uuid.UUID) context.Context {
-	return context.WithValue(ctx, runtimeAuthorKey{}, user)
-}
+var WithRuntimeAuthor = repository.WithRuntimeAuthor
 
 func runtimeAuthor(ctx context.Context) uuid.UUID {
-	user, _ := ctx.Value(runtimeAuthorKey{}).(uuid.UUID)
-	return user
+	return repository.RuntimeAuthorFromContext(ctx)
 }
 
 // setRunnerActive is the one Runner on/off switch. Controllers drain on the
@@ -685,25 +659,11 @@ func inheritCredentialRefs(input, previous []byte) []byte {
 }
 
 // RuntimeRevisionEntry is one saved catalog revision, newest first in Revisions.
-type RuntimeRevisionEntry struct {
-	Revision   int64     `db:"revision" json:"revision"`
-	Digest     string    `db:"digest" json:"digest"`
-	Enabled    bool      `db:"enabled" json:"enabled"`
-	AuthorID   uuid.UUID `db:"author_id" json:"author_id"`
-	AuthorName string    `db:"author_name" json:"author_name"`
-	// AuthorType is "agent" when an agent key saved the revision for its
-	// operator (AuthorID); AuthorAgentID and AuthorName then name the agent.
-	AuthorType    string     `db:"author_type" json:"author_type"`
-	AuthorAgentID *uuid.UUID `db:"author_agent_id" json:"author_agent_id,omitempty"`
-	CreatedAt     time.Time  `db:"created_at" json:"created_at"`
-}
+type RuntimeRevisionEntry = repository.RuntimeRevisionEntry
 
 // RuntimeRevisions is the body of GET /runtime/revisions. Managed tells a
 // connected workspace with no saved revision apart from one without a connection.
-type RuntimeRevisions struct {
-	Managed   bool                   `json:"managed"`
-	Revisions []RuntimeRevisionEntry `json:"revisions"`
-}
+type RuntimeRevisions = repository.RuntimeRevisions
 
 // Revisions lists the workspace catalog revisions with their authors; same
 // owner/admin gate as Inventory. No connection yet means managed=false.
@@ -750,7 +710,7 @@ func (r *RuntimeRepo) Inventory(ctx context.Context, ws uuid.UUID, actor Runtime
 	if err != nil {
 		return nil, err
 	}
-	states, err := r.controllerStates(ctx, connection, catalog, revision, digest)
+	states, err := runtimeControllerStates(ctx, r.db, connection, catalog, revision, digest)
 	if err != nil {
 		return nil, err
 	}
@@ -762,7 +722,7 @@ func (r *RuntimeRepo) Inventory(ctx context.Context, ws uuid.UUID, actor Runtime
 	return &domain.RuntimeSnapshot{Mode: "managed", Revision: revision, Digest: digest, Enabled: connection.IsActive, DrainRequested: !connection.IsActive, Catalog: catalog.Redacted(), Controllers: states}, nil
 }
 
-func (r *RuntimeRepo) controllerStates(ctx context.Context, connection *domain.IntegrationConfig, catalog *domain.RuntimeCatalog, revision int64, digest string) ([]domain.RuntimeControllerState, error) {
+func runtimeControllerStates(ctx context.Context, q sqlx.QueryerContext, connection *domain.IntegrationConfig, catalog *domain.RuntimeCatalog, revision int64, digest string) ([]domain.RuntimeControllerState, error) {
 	var rows []struct {
 		Ref         string    `db:"controller_ref"`
 		GrantID     uuid.UUID `db:"reporter_grant_id"`
@@ -770,7 +730,7 @@ func (r *RuntimeRepo) controllerStates(ctx context.Context, connection *domain.I
 		Data        []byte    `db:"report"`
 		At          time.Time `db:"received_at"`
 	}
-	err := r.db.SelectContext(ctx, &rows, `SELECT controller_ref,reporter_grant_id,grant_fingerprint,report,received_at FROM runtime_controller_reports WHERE integration_id=$1 ORDER BY controller_ref`, connection.ID)
+	err := sqlx.SelectContext(ctx, q, &rows, `SELECT controller_ref,reporter_grant_id,grant_fingerprint,report,received_at FROM runtime_controller_reports WHERE integration_id=$1 ORDER BY controller_ref`, connection.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -785,14 +745,14 @@ func (r *RuntimeRepo) controllerStates(ctx context.Context, connection *domain.I
 			return nil, err
 		}
 		var grantRows int
-		err = r.db.GetContext(ctx, &grantRows, `SELECT count(*) FROM agent_workspace_grants WHERE id=$1`, row.GrantID)
+		err = sqlx.GetContext(ctx, q, &grantRows, `SELECT count(*) FROM agent_workspace_grants WHERE id=$1`, row.GrantID)
 		if err != nil {
 			return nil, err
 		}
 		if grantRows == 0 {
 			continue
 		}
-		liveness, err := runtimeReportLiveness(ctx, r.db, connection, catalog, row.Ref, revision, digest, row.GrantID, row.Fingerprint, row.Data, row.At)
+		liveness, err := runtimeReportLiveness(ctx, q, connection, catalog, row.Ref, revision, digest, row.GrantID, row.Fingerprint, row.Data, row.At)
 		if err != nil {
 			return nil, err
 		}
@@ -1030,6 +990,9 @@ func runtimeBoundCaller(ctx context.Context, q sqlx.QueryerContext, ws uuid.UUID
 		if actor.AgentID != binding.Binding.AgentID || actor.AuthWorkspaceID != ws {
 			return "", apierror.Forbidden("runtime requires the bound workspace agent key")
 		}
+		if binding.W3Inference != nil && actor.AuthGrantID != binding.Binding.GrantID {
+			return "", runtimeReservationErr(http.StatusForbidden, "w3_inference_grant_required")
+		}
 	} else if err := runtimeAdmin(ctx, q, ws, actor); err != nil {
 		return "", err
 	}
@@ -1066,7 +1029,14 @@ func (r *RuntimeRepo) Binding(ctx context.Context, owner, receiver uuid.UUID, re
 	if err != nil {
 		return nil, err
 	}
-	return runtimeBindingView(owner, ref, connection.IsActive, catalog, binding, admission, revision, digest), nil
+	view := runtimeBindingView(owner, ref, connection.IsActive, catalog, binding, admission, revision, digest)
+	view.OrdinaryReviewScopeV1 = r.resolveReviewGitLab != nil
+	view.OrdinaryLegacyAccessV1 = view.OrdinaryReviewScopeV1
+	view.OpsPrechangeReservationV1 = true
+	view.W3InferenceReservationV1 = true
+	view.W3ReadOnlyCapacityV1 = binding.W3Inference != nil
+	view.W3ProviderTerminalReleaseV1 = binding.W3Inference != nil
+	return view, nil
 }
 
 // runtimeBindingView is shared by the receiver read and the owner's policy save,
@@ -1078,7 +1048,7 @@ func runtimeBindingView(owner uuid.UUID, ref string, active bool, catalog *domai
 	}
 	// A receiver sees its own binding and permitted profile descriptions, never
 	// the owner's catalog, credentials, unrelated tasks or other agents.
-	return &RuntimeBindingView{ResourceOwnerWorkspaceID: owner, BindingRef: ref, Revision: revision, Digest: digest, Enabled: active && admission.Enabled, DrainRequested: !active, Binding: binding, Admission: admission, Profiles: profiles, PolicyProjection: runtimePolicyProjection(owner, catalog, binding, admission.PermittedProfiles, revision)}
+	return &RuntimeBindingView{ResourceOwnerWorkspaceID: owner, BindingRef: ref, Revision: revision, Digest: digest, Enabled: active && admission.Enabled, DrainRequested: !active, Binding: binding, Admission: admission, Profiles: profiles, PolicyProjection: runtimePolicyProjection(owner, catalog, ref, binding, admission.PermittedProfiles, revision)}
 }
 
 // SetBindingPolicy rewrites the routing policy (and optionally the permitted
@@ -1091,6 +1061,37 @@ func (r *RuntimeRepo) SetBindingPolicy(ctx context.Context, owner, receiver uuid
 	if input.IfRevision < 0 || len(input.PermittedProfiles) > 256 {
 		return nil, apierror.BadRequest("invalid binding policy")
 	}
+	return r.editRuntimeBinding(ctx, owner, receiver, ref, actor, input.IfRevision, false, func(binding *domain.RuntimeBinding) error {
+		binding.Policy = input.Policy
+		if input.PermittedProfiles != nil {
+			binding.PermittedProfiles = input.PermittedProfiles
+		}
+		return nil
+	})
+}
+
+func (r *RuntimeRepo) SetBindingReservationLimit(ctx context.Context, owner, receiver uuid.UUID, ref string, actor RuntimeActor, input RuntimeReservationLimitSave) (*RuntimeBindingView, error) {
+	if input.IfRevision < 0 || !domain.ValidRuntimeRef(input.ProfileRef) || input.MaxConcurrency < 0 || input.MaxConcurrency > 10000 {
+		return nil, apierror.BadRequest("invalid binding reservation limit")
+	}
+	return r.editRuntimeBinding(ctx, owner, receiver, ref, actor, input.IfRevision, input.DryRun, func(binding *domain.RuntimeBinding) error {
+		if !slices.Contains(binding.PermittedProfiles, input.ProfileRef) {
+			return apierror.BadRequest("reservation limit profile is not permitted")
+		}
+		if input.MaxConcurrency == 0 {
+			delete(binding.ReservationLimits, input.ProfileRef)
+		} else {
+			if binding.ReservationLimits == nil {
+				binding.ReservationLimits = make(map[string]domain.RuntimeReservationLimit)
+			}
+			binding.ReservationLimits[input.ProfileRef] = domain.RuntimeReservationLimit{MaxConcurrency: input.MaxConcurrency}
+		}
+		return nil
+	})
+}
+
+func (r *RuntimeRepo) editRuntimeBinding(ctx context.Context, owner, receiver uuid.UUID, ref string, actor RuntimeActor,
+	ifRevision int64, dryRun bool, edit func(*domain.RuntimeBinding) error) (*RuntimeBindingView, error) {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -1119,12 +1120,13 @@ func (r *RuntimeRepo) SetBindingPolicy(ctx context.Context, owner, receiver uuid
 	if !ok || binding.Binding.WorkspaceID != receiver {
 		return nil, apierror.NotFound("Runtime binding")
 	}
-	if revision != input.IfRevision {
+	if revision != ifRevision {
 		return nil, &apierror.Error{Code: http.StatusConflict, Message: "runtime desired revision changed", Details: "stale_revision"}
 	}
-	binding.Policy = input.Policy
-	if input.PermittedProfiles != nil {
-		binding.PermittedProfiles = input.PermittedProfiles
+	original := binding
+	binding.ReservationLimits = maps.Clone(binding.ReservationLimits)
+	if editErr := edit(&binding); editErr != nil {
+		return nil, editErr
 	}
 	catalog.Bindings[ref] = binding
 	canonical, err := json.Marshal(catalog)
@@ -1133,10 +1135,23 @@ func (r *RuntimeRepo) SetBindingPolicy(ctx context.Context, owner, receiver uuid
 	}
 	// Same validation as a full save: schema, profiles within permitted, known
 	// accounts, explicit API-reserve opt-in.
-	catalog, err = domain.ParseRuntimeCatalog(canonical)
+	updated, err := domain.ParseRuntimeCatalog(canonical)
 	if err != nil {
 		return nil, apierror.BadRequest("invalid binding policy")
 	}
+	fingerprint, err := runtimeGrant(ctx, tx, binding.Binding)
+	if err != nil {
+		return nil, err
+	}
+	if dryRun {
+		catalog.Bindings[ref] = original
+		admission, admissionErr := runtimeAdmission(ctx, tx, connection.ID, ref, original, fingerprint, oldDigest)
+		if admissionErr != nil {
+			return nil, admissionErr
+		}
+		return runtimeBindingView(owner, ref, connection.IsActive, catalog, original, admission, revision, oldDigest), nil
+	}
+	catalog = updated
 	binding = catalog.Bindings[ref]
 	hash := sha256.Sum256(canonical)
 	digest := hex.EncodeToString(hash[:])
@@ -1145,10 +1160,6 @@ func (r *RuntimeRepo) SetBindingPolicy(ctx context.Context, owner, receiver uuid
 		return nil, err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE integration_configs SET config=$2,updated_at=now() WHERE id=$1`, connection.ID, canonical); err != nil {
-		return nil, err
-	}
-	fingerprint, err := runtimeGrant(ctx, tx, binding.Binding)
-	if err != nil {
 		return nil, err
 	}
 	// Every admission is bound to the catalog digest, which this edit just
@@ -1186,7 +1197,7 @@ func (r *RuntimeRepo) SetBindingPolicy(ctx context.Context, owner, receiver uuid
 	return runtimeBindingView(owner, ref, connection.IsActive, catalog, binding, admission, revision, digest), nil
 }
 
-func runtimePolicyProjection(owner uuid.UUID, catalog *domain.RuntimeCatalog, binding domain.RuntimeBinding, admitted []string, revision int64) map[string]any {
+func runtimePolicyProjection(owner uuid.UUID, catalog *domain.RuntimeCatalog, bindingRef string, binding domain.RuntimeBinding, admitted []string, revision int64) map[string]any {
 	accounts := map[string]any{}
 	profiles := []map[string]any{}
 	permitted := []string{}
@@ -1212,7 +1223,11 @@ func runtimePolicyProjection(owner uuid.UUID, catalog *domain.RuntimeCatalog, bi
 			poolsByMode[mode] = canonical
 		}
 		accounts[profile.AccountRef] = map[string]any{"provider": account.Provider, "quota_pools_by_mode": poolsByMode}
-		profiles = append(profiles, map[string]any{"profile_id": ref, "revision": fmt.Sprintf("rev-%d", revision), "provider": account.Provider, "account_ref": profile.AccountRef, "execution_mode": profile.ExecutionMode, "harness": profile.Harness, "model": profile.Model, "host": catalog.Controllers[profile.ControllerRef].Host, "capabilities": profile.Capabilities})
+		projected := map[string]any{"profile_id": ref, "revision": domain.RuntimeProfileRevision(revision), "provider": account.Provider, "account_ref": profile.AccountRef, "execution_mode": profile.ExecutionMode, "harness": profile.Harness, "model": profile.Model, "host": catalog.Controllers[profile.ControllerRef].Host, "capabilities": profile.Capabilities}
+		if _, limited := binding.ReservationLimits[ref]; limited {
+			projected["reservation_pools"], _ = catalog.RuntimeReservationPools(owner, bindingRef, ref)
+		}
+		profiles = append(profiles, projected)
 		permitted = append(permitted, ref)
 	}
 	primary := []string{}
@@ -1295,6 +1310,17 @@ func (r *RuntimeRepo) Admit(ctx context.Context, owner, receiver uuid.UUID, ref 
 	if *input.Enabled && len(input.PermittedProfiles) == 0 {
 		return nil, apierror.BadRequest("enabled admission requires permitted profiles")
 	}
+	if *input.Enabled {
+		var overlaps bool
+		err = tx.GetContext(ctx, &overlaps, `SELECT EXISTS (SELECT 1 FROM runtime_task_admissions
+ WHERE integration_id=$1 AND binding_ref=$2 AND enabled AND profile_ref=ANY($3))`, connection.ID, ref, pq.Array(input.PermittedProfiles))
+		if err != nil {
+			return nil, err
+		}
+		if overlaps {
+			return nil, apierror.Conflict("profile already has an enabled task admission")
+		}
+	}
 	profiles, err := json.Marshal(input.PermittedProfiles)
 	if err != nil {
 		return nil, err
@@ -1343,9 +1369,80 @@ func (r *RuntimeRepo) Preview(ctx context.Context, owner, receiver uuid.UUID, re
 	if revision != view.Revision || digest != view.Digest {
 		return nil, apierror.Conflict("runtime desired revision changed")
 	}
-	states, err := r.controllerStates(ctx, connection, catalog, revision, digest)
+	return r.previewRuntimeRoute(ctx, r.db, connection, catalog, view, actor, input, uuid.Nil, false)
+}
+
+func (r *RuntimeRepo) previewRuntimeRoute(ctx context.Context, q sqlx.QueryerContext, connection *domain.IntegrationConfig,
+	catalog *domain.RuntimeCatalog, view *RuntimeBindingView, actor RuntimeActor, input domain.RuntimePreviewInput,
+	ignoreReservation uuid.UUID, lockReview bool) (*domain.RuntimePreview, error) {
+	facts, now, err := runtimeRouteFacts(ctx, q, connection, catalog, view, input, ignoreReservation)
 	if err != nil {
 		return nil, err
+	}
+	// Provenance comes only from a controller attestation stored under the
+	// controller's current reporter grant; a preview body cannot supply it.
+	attestation, err := runtimeProvenance(ctx, q, connection, catalog, input.ArtifactID, input.ArtifactRevision)
+	if err != nil {
+		return nil, err
+	}
+	var provenance *domain.RuntimeProvenance
+	if attestation != nil {
+		provenance = &attestation.Provenance
+	}
+	result := domain.PreviewRuntime(catalog, view.Binding, view.Revision, view.Enabled, view.Admission.PermittedProfiles, facts, provenance, input, now)
+	if (result.Reason != "sibling_evidence_unknown" && result.SelectedProfileID == "") || result.QAMode != "prefer" ||
+		input.Purpose != "new_launch" || attestation == nil || attestation.OrdinaryReview == nil {
+		return &result, nil
+	}
+	proof, err := r.ordinaryReviewProof(ctx, q, connection, catalog, view.Binding, actor, attestation, now, lockReview)
+	if err != nil {
+		return &result, nil // unknown stays blocked when the server cannot prove authority
+	}
+	// Refresh the route facts after the network readback. A different family
+	// can become available, or the originally observed profile can expire.
+	facts, now, err = runtimeRouteFacts(ctx, q, connection, catalog, view, input, ignoreReservation)
+	if err != nil {
+		return nil, err
+	}
+	var attestationCurrent bool
+	err = sqlx.GetContext(ctx, q, &attestationCurrent, `SELECT $1::timestamptz BETWEEN
+ clock_timestamp()-make_interval(secs=>$2) AND clock_timestamp()`, attestation.RecordedAt, view.Binding.Policy.EvidenceMaxAgeSeconds)
+	if err != nil {
+		return nil, err
+	}
+	if !attestationCurrent {
+		return &result, nil
+	}
+	if proof.LegacyPolicyDigest != "" {
+		age := now.Sub(attestation.OrdinaryReview.LegacyAccess.ObservedAt)
+		if age < 0 || age > time.Duration(view.Binding.Policy.EvidenceMaxAgeSeconds)*time.Second {
+			return &result, nil
+		}
+	}
+	verified := attestation.Provenance
+	verified.OrdinaryReviewerID = actor.AgentID
+	picked := domain.PreviewRuntime(catalog, view.Binding, view.Revision, view.Enabled, view.Admission.PermittedProfiles, facts, &verified, input, now)
+	if picked.SelectedProfileID != "" {
+		grantFingerprint, grantErr := runtimeGrantFingerprint(ctx, q, view.Binding.Binding, lockReview)
+		if grantErr != nil {
+			return nil, grantErr
+		}
+		picked.OrdinaryLegacyPolicyDigest = &proof.LegacyPolicyDigest
+		picked.OrdinaryReviewDigest, err = runtimeOrdinaryReviewDigest(connection.ID, view, picked, input, facts[picked.SelectedProfileID], proof, grantFingerprint)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &picked, nil
+}
+
+func runtimeRouteFacts(ctx context.Context, q sqlx.QueryerContext, connection *domain.IntegrationConfig,
+	catalog *domain.RuntimeCatalog, view *RuntimeBindingView, input domain.RuntimePreviewInput,
+	ignoreReservation uuid.UUID) (map[string]domain.RuntimeCandidateEvidence, time.Time, error) {
+	revision := view.Revision
+	states, err := runtimeControllerStates(ctx, q, connection, catalog, revision, view.Digest)
+	if err != nil {
+		return nil, time.Time{}, err
 	}
 	byController := map[string]domain.RuntimeControllerState{}
 	globalPools := map[string]domain.RuntimePoolObservation{}
@@ -1375,11 +1472,72 @@ func (r *RuntimeRepo) Preview(ctx context.Context, owner, receiver uuid.UUID, re
 			globalPools[pool] = fact
 		}
 	}
+	// Capacity is a read-only hint for review routing, sourced from the same
+	// canonical claims acquire locks and counts. Expired/reconciling claims
+	// remain occupied but cannot prove a temporary failure. No preview can
+	// authorize launch or replace acquire's atomic check.
+	occupied := map[string]int{}
+	uncertain := map[string]bool{}
+	if (input.ArtifactID != uuid.Nil || input.ArtifactRevision != "") && view.Binding.Policy.QA.Mode != "off" {
+		poolIDs := make([]string, 0, len(catalog.Pools)+len(view.Binding.ReservationLimits))
+		for _, pool := range catalog.Pools {
+			poolIDs = append(poolIDs, domain.RuntimeCanonicalPoolID(connection.WorkspaceID, pool))
+		}
+		profiles := slices.Collect(maps.Keys(view.Binding.ReservationLimits))
+		for _, profile := range profiles {
+			poolIDs = append(poolIDs, domain.RuntimeBindingPoolID(connection.WorkspaceID, view.BindingRef, profile))
+		}
+		var claims []struct {
+			PoolID    string `db:"pool_id"`
+			Used      int    `db:"used"`
+			Uncertain bool   `db:"uncertain"`
+		}
+		if claimsErr := sqlx.SelectContext(ctx, q, &claims, `SELECT c.pool_id,count(*) AS used,
+ bool_or(r.state NOT IN ('reserved','consumed') OR r.expires_at<=clock_timestamp()) AS uncertain
+ FROM runtime_reservation_pool_claims c JOIN runtime_reservations r ON r.id=c.reservation_id
+ WHERE c.pool_id=ANY($1) AND r.id<>$2 GROUP BY c.pool_id`, pq.Array(poolIDs), ignoreReservation); claimsErr != nil {
+			return nil, time.Time{}, claimsErr
+		}
+		for _, claim := range claims {
+			occupied[claim.PoolID] = claim.Used
+			uncertain[claim.PoolID] = claim.Uncertain
+		}
+		if len(profiles) > 0 {
+			legacy, occupancyErr := runtimePreLimitOccupancy(ctx, q, connection.ID, view.BindingRef, profiles, ignoreReservation, true)
+			if occupancyErr != nil {
+				return nil, time.Time{}, occupancyErr
+			}
+			for _, claim := range legacy {
+				poolID := domain.RuntimeBindingPoolID(connection.WorkspaceID, view.BindingRef, claim.ProfileRef)
+				occupied[poolID] += claim.Used
+				uncertain[poolID] = uncertain[poolID] || claim.Uncertain
+			}
+		}
+	}
 	facts := map[string]domain.RuntimeCandidateEvidence{}
 	now := time.Now()
 	for ref, profile := range catalog.Profiles {
 		state := byController[profile.ControllerRef]
 		fact := domain.RuntimeCandidateEvidence{ControllerCurrent: state.Current, Pools: globalPools}
+		if limit, limited := view.Binding.ReservationLimits[ref]; limited {
+			poolID := domain.RuntimeBindingPoolID(connection.WorkspaceID, view.BindingRef, ref)
+			if occupied[poolID] >= limit.MaxConcurrency {
+				fact.CapacityUnknown = uncertain[poolID]
+				fact.CapacityBlocked = !uncertain[poolID]
+			}
+		}
+		for _, ref := range catalog.Accounts[profile.AccountRef].QuotaPoolsByMode[profile.ExecutionMode] {
+			poolRef, _ := catalog.ResolvePool(ref)
+			pool := catalog.Pools[poolRef]
+			poolID := domain.RuntimeCanonicalPoolID(connection.WorkspaceID, pool)
+			if occupied[poolID] >= pool.MaxConcurrency {
+				if uncertain[poolID] {
+					fact.CapacityUnknown = true
+				} else {
+					fact.CapacityBlocked = true
+				}
+			}
+		}
 		model, ok := state.Report.Profiles[ref]
 		if ok && model.ObservedAt.Before(now) && now.Sub(model.ObservedAt) <= time.Duration(view.Binding.Policy.EvidenceMaxAgeSeconds)*time.Second {
 			fact.ActualModelDeveloper = model.ModelDeveloper
@@ -1387,14 +1545,7 @@ func (r *RuntimeRepo) Preview(ctx context.Context, owner, receiver uuid.UUID, re
 		}
 		facts[ref] = fact
 	}
-	// Provenance comes only from a controller attestation stored under the
-	// controller's current reporter grant; a preview body cannot supply it.
-	provenance, err := r.runtimeProvenance(ctx, connection, catalog, input.ArtifactID, input.ArtifactRevision)
-	if err != nil {
-		return nil, err
-	}
-	result := domain.PreviewRuntime(catalog, view.Binding, revision, view.Enabled, view.Admission.PermittedProfiles, facts, provenance, input, now)
-	return &result, nil
+	return facts, now, nil
 }
 
 // Attest records which agents authored an exact artifact revision. It uses the
@@ -1407,8 +1558,26 @@ func (r *RuntimeRepo) Attest(ctx context.Context, ws uuid.UUID, ref string, acto
 	if report.ArtifactID == uuid.Nil || report.ArtifactRevision == "" || len(report.ArtifactRevision) > 128 || len(report.Authors) == 0 || len(report.Authors) > 64 {
 		return apierror.BadRequest("invalid provenance attestation")
 	}
+	var reviewData any
+	if review := report.OrdinaryReview; review != nil {
+		if !report.Complete || !domain.IsFullCommitSHA(report.ArtifactRevision) || !validRuntimeNativeReviewer(review) {
+			return apierror.BadRequest("invalid ordinary review attestation")
+		}
+		data, err := json.Marshal(review)
+		if err != nil {
+			return err
+		}
+		reviewData = data
+	}
 	for _, author := range report.Authors {
-		if author.AgentID == uuid.Nil || !domain.ValidRuntimeRef(author.ModelDeveloper) || !domain.ValidRuntimeRef(author.ModelFamily) {
+		if author.AgentID == uuid.Nil || !domain.ValidRuntimeAuthorClass(author.AuthorClass) {
+			return apierror.BadRequest("invalid provenance attestation")
+		}
+		modeled := domain.ValidRuntimeRef(author.ModelDeveloper) && domain.ValidRuntimeRef(author.ModelFamily)
+		// A controller lane always names its model; an external author names
+		// both halves (from a verified receipt) or neither.
+		unmodeled := author.IsExternal() && author.ModelDeveloper == "" && author.ModelFamily == ""
+		if !modeled && !unmodeled {
 			return apierror.BadRequest("invalid provenance attestation")
 		}
 	}
@@ -1436,23 +1605,24 @@ func (r *RuntimeRepo) Attest(ctx context.Context, ws uuid.UUID, ref string, acto
 	if err != nil {
 		return err
 	}
+	// Checked only after the reporter grant, so an ungranted caller cannot probe
+	// which agents are controller-bound. A bound lane is never off_host/human.
+	for _, author := range report.Authors {
+		if author.IsExternal() && domain.IsControllerBoundAgent(catalog, author.AgentID) {
+			return apierror.BadRequest("invalid provenance attestation")
+		}
+	}
 	var stored []byte
 	err = tx.GetContext(ctx, &stored, `SELECT authors FROM runtime_artifact_provenance WHERE integration_id=$1 AND artifact_id=$2 AND artifact_revision=$3 FOR UPDATE`, connection.ID, report.ArtifactID, report.ArtifactRevision)
-	authors := report.Authors
+	var previous []domain.RuntimeAuthor
 	if err == nil {
-		var previous []domain.RuntimeAuthor
-		unmarshalErr := json.Unmarshal(stored, &previous)
-		if unmarshalErr != nil {
+		if unmarshalErr := json.Unmarshal(stored, &previous); unmarshalErr != nil {
 			return unmarshalErr
-		}
-		for _, p := range previous {
-			if !slices.ContainsFunc(authors, func(a domain.RuntimeAuthor) bool { return a.AgentID == p.AgentID }) {
-				authors = append(authors, p)
-			}
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	authors := domain.MergeRuntimeAuthors(previous, report.Authors)
 	if len(authors) > 64 {
 		return apierror.BadRequest("too many provenance authors")
 	}
@@ -1460,19 +1630,31 @@ func (r *RuntimeRepo) Attest(ctx context.Context, ws uuid.UUID, ref string, acto
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO runtime_artifact_provenance(integration_id,artifact_id,artifact_revision,controller_ref,reporter_grant_id,grant_fingerprint,complete,authors)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8)
-		ON CONFLICT(integration_id,artifact_id,artifact_revision) DO UPDATE SET controller_ref=EXCLUDED.controller_ref,reporter_grant_id=EXCLUDED.reporter_grant_id,grant_fingerprint=EXCLUDED.grant_fingerprint,complete=EXCLUDED.complete,authors=EXCLUDED.authors,recorded_at=now()`,
-		connection.ID, report.ArtifactID, report.ArtifactRevision, ref, controller.ReporterGrantID, fingerprint, report.Complete, data)
+	_, err = tx.ExecContext(ctx, `INSERT INTO runtime_artifact_provenance(integration_id,artifact_id,artifact_revision,controller_ref,reporter_grant_id,grant_fingerprint,complete,authors,ordinary_review)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
+		ON CONFLICT(integration_id,artifact_id,artifact_revision) DO UPDATE SET
+		controller_ref=EXCLUDED.controller_ref,reporter_grant_id=EXCLUDED.reporter_grant_id,
+		grant_fingerprint=EXCLUDED.grant_fingerprint,complete=EXCLUDED.complete,authors=EXCLUDED.authors,
+		ordinary_review=EXCLUDED.ordinary_review,recorded_at=now()`,
+		connection.ID, report.ArtifactID, report.ArtifactRevision, ref, controller.ReporterGrantID, fingerprint, report.Complete, data, reviewData)
 	if err != nil {
 		return err
+	}
+	if review := report.OrdinaryReview; review != nil {
+		_, err = tx.ExecContext(ctx, `INSERT INTO runtime_ordinary_review_fences
+ (integration_id,artifact_id,artifact_revision,reviewer_agent_id,merge_request_url)
+ VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, connection.ID, report.ArtifactID,
+			report.ArtifactRevision, review.AgentID, review.MergeRequestURL)
+		if err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
 
 // runtimeProvenance returns nil (unknown) unless the row was written by the
 // controller's CURRENT reporter grant: a rotated or revoked grant voids it.
-func (r *RuntimeRepo) runtimeProvenance(ctx context.Context, connection *domain.IntegrationConfig, catalog *domain.RuntimeCatalog, artifact uuid.UUID, revision string) (*domain.RuntimeProvenance, error) {
+func runtimeProvenance(ctx context.Context, q sqlx.QueryerContext, connection *domain.IntegrationConfig, catalog *domain.RuntimeCatalog, artifact uuid.UUID, revision string) (*runtimeProvenanceAttestation, error) {
 	if artifact == uuid.Nil || revision == "" {
 		return nil, nil
 	}
@@ -1482,8 +1664,11 @@ func (r *RuntimeRepo) runtimeProvenance(ctx context.Context, connection *domain.
 		Fingerprint string          `db:"grant_fingerprint"`
 		Complete    bool            `db:"complete"`
 		Authors     json.RawMessage `db:"authors"`
+		Review      []byte          `db:"ordinary_review"`
+		RecordedAt  time.Time       `db:"recorded_at"`
+		ReadAt      time.Time       `db:"read_at"`
 	}
-	err := r.db.GetContext(ctx, &row, `SELECT controller_ref,reporter_grant_id,grant_fingerprint,complete,authors FROM runtime_artifact_provenance WHERE integration_id=$1 AND artifact_id=$2 AND artifact_revision=$3`, connection.ID, artifact, revision)
+	err := sqlx.GetContext(ctx, q, &row, `SELECT controller_ref,reporter_grant_id,grant_fingerprint,complete,authors,ordinary_review,recorded_at,clock_timestamp() AS read_at FROM runtime_artifact_provenance WHERE integration_id=$1 AND artifact_id=$2 AND artifact_revision=$3`, connection.ID, artifact, revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -1495,10 +1680,11 @@ func (r *RuntimeRepo) runtimeProvenance(ctx context.Context, connection *domain.
 		return nil, nil
 	}
 	var reporter uuid.UUID
-	if err = r.db.GetContext(ctx, &reporter, `SELECT agent_id FROM agent_workspace_grants WHERE id=$1`, row.Grant); err != nil {
+	if err = sqlx.GetContext(ctx, q, &reporter, `SELECT agent_id FROM agent_workspace_grants WHERE id=$1`, row.Grant); err != nil {
 		return nil, nil //nolint:nilerr // a vanished grant means unknown provenance
 	}
-	current, err := runtimeGrant(ctx, r.db, domain.RuntimeIdentity{AgentID: reporter, WorkspaceID: connection.WorkspaceID, GrantID: row.Grant})
+	identity := domain.RuntimeIdentity{AgentID: reporter, WorkspaceID: connection.WorkspaceID, GrantID: row.Grant}
+	current, err := runtimeGrant(ctx, q, identity)
 	if err != nil || current != row.Fingerprint {
 		return nil, nil //nolint:nilerr // an unusable attestation is unknown provenance, not a request error
 	}
@@ -1507,5 +1693,13 @@ func (r *RuntimeRepo) runtimeProvenance(ctx context.Context, connection *domain.
 	if err != nil {
 		return nil, err
 	}
-	return &domain.RuntimeProvenance{ArtifactID: artifact, Revision: revision, Authors: authors, Complete: row.Complete}, nil
+	result := &runtimeProvenanceAttestation{Provenance: domain.RuntimeProvenance{
+		ArtifactID: artifact, Revision: revision, Authors: authors, Complete: row.Complete,
+	}, RecordedAt: row.RecordedAt, Reporter: identity, ReporterFingerprint: current, readAt: row.ReadAt}
+	if row.Review != nil {
+		if err := json.Unmarshal(row.Review, &result.OrdinaryReview); err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
 }

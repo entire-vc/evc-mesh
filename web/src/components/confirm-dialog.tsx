@@ -21,6 +21,7 @@ interface ConfirmDialogProps {
   variant?: "default" | "destructive";
   requireText?: string;
   isLoading?: boolean;
+  error?: string | null;
   /** Also cancel on a click on the backdrop. Off by default. Escape always cancels (like Cancel) unless processing. */
   dismissible?: boolean;
 }
@@ -35,6 +36,7 @@ export function ConfirmDialog({
   variant = "default",
   requireText,
   isLoading = false,
+  error,
   dismissible = false,
 }: ConfirmDialogProps) {
   const { t } = useTranslation("settings");
@@ -77,6 +79,12 @@ export function ConfirmDialog({
               placeholder={requireText}
             />
           </div>
+        )}
+
+        {error && (
+          <p role="alert" className="mt-4 break-words text-sm text-destructive">
+            {error}
+          </p>
         )}
 
         <DialogFooter>

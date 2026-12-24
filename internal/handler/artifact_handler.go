@@ -231,8 +231,10 @@ func (h *ArtifactHandler) uploadMultipart(c echo.Context, taskID uuid.UUID) erro
 	}
 
 	// Validate metadata JSON if provided.
+	var metadata json.RawMessage
 	if metadataStr != "" {
-		if !json.Valid([]byte(metadataStr)) {
+		metadata = json.RawMessage(metadataStr)
+		if !json.Valid(metadata) {
 			return c.JSON(http.StatusBadRequest, apierror.BadRequest("metadata must be valid JSON"))
 		}
 	}
@@ -244,6 +246,7 @@ func (h *ArtifactHandler) uploadMultipart(c echo.Context, taskID uuid.UUID) erro
 		Name:           name,
 		ArtifactType:   normalizeArtifactType(artifactType),
 		MimeType:       inferMimeType(form.mimeType, form.filename),
+		Metadata:       metadata,
 		UploadedBy:     uploadedBy,
 		UploadedByType: uploadedByType,
 		Reader:         form.file,
@@ -331,6 +334,7 @@ func (h *ArtifactHandler) uploadJSON(c echo.Context, taskID uuid.UUID) error {
 		Name:           body.Name,
 		ArtifactType:   normalizeArtifactType(body.ArtifactType),
 		MimeType:       inferMimeType(mimeType, body.Name),
+		Metadata:       body.Metadata,
 		UploadedBy:     uploadedBy,
 		UploadedByType: uploadedByType,
 		Reader:         bytes.NewReader(data),

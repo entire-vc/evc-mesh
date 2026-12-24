@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Reproduction attempt for Pavel's "иконка воркспейса съезжает" complaint
+// Reproduction attempt for the workspace-icon slide complaint
 // (task follow-up, 2026-09-08). Bill's own single-project 1440 measurement
 // found perfect centering (cx=23.5 for all 12 rail items) post-animation,
 // but flagged: (a) his workspace had only 1 project, not 13, (b) he never

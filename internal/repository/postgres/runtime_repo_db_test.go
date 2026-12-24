@@ -771,3 +771,102 @@ func TestRuntimeRepoEmptyConfigAfterSaveStaysCorrupted(t *testing.T) {
 	_, err = f.repo.Inventory(ctx, f.owner, f.ownerActor)
 	require.Error(t, err, "revision>0 with config={} must stay a detectable corruption")
 }
+
+// An external author's class survives Attest → Preview in Postgres: unmodeled
+// under qa.mode=prefer is a compromise, a later receipt makes the pick
+// independent, and a repeated unmodeled attestation cannot erase that model.
+func TestRuntimeRepoExternalAuthorClassRoundtrip(t *testing.T) {
+	f := seedRuntime(t)
+	ctx := context.Background()
+	b := f.catalog.Bindings["worker-b"]
+	b.Policy.QA.Mode = "prefer"
+	f.catalog.Bindings["worker-b"] = b
+	data, err := json.Marshal(f.catalog)
+	require.NoError(t, err)
+	f.input.Config = data
+	snapshot, err := f.repo.Save(ctx, f.owner, f.ownerActor, f.input)
+	require.NoError(t, err)
+	enabled := true
+	_, err = f.repo.Admit(ctx, f.owner, f.receiver, "worker-b", f.receiverActor, RuntimeAdmissionInput{Enabled: &enabled, PermittedProfiles: []string{"preferred", "reserve"}})
+	require.NoError(t, err)
+	observed := time.Now().Add(-time.Second)
+	pools := map[string]domain.RuntimePoolObservation{}
+	for ref := range f.catalog.Pools {
+		pools[ref] = domain.RuntimePoolObservation{State: "available", Verified: true, ObservedAt: observed}
+	}
+	require.NoError(t, f.repo.Report(ctx, f.owner, "runner-a", f.reporter, domain.RuntimeReport{SchemaVersion: 2, Revision: snapshot.Revision, Digest: snapshot.Digest, Status: "applied", Capabilities: f.catalog.Controllers["runner-a"].Capabilities, Pools: pools,
+		Profiles: map[string]domain.RuntimeModelObservation{
+			"preferred": {Model: "model-a", ModelDeveloper: "developer-a", ModelFamily: "family-a", ObservedAt: observed},
+			"reserve":   {Model: "model-b", ModelDeveloper: "developer-b", ModelFamily: "family-b", ObservedAt: observed},
+		}}))
+
+	for _, class := range []string{domain.RuntimeAuthorClassOffHost, domain.RuntimeAuthorClassHuman} {
+		t.Run(class, func(t *testing.T) {
+			artifact := uuid.New()
+			request := domain.RuntimePreviewInput{Purpose: "new_launch", RequiredCapabilities: []string{}, ArtifactID: artifact, ArtifactRevision: "sha-1"}
+			author := uuid.New()
+			unmodeled := domain.RuntimeProvenanceReport{ControllerRef: "runner-a", ArtifactID: artifact, ArtifactRevision: "sha-1", Complete: true, Authors: []domain.RuntimeAuthor{{AgentID: author, AuthorClass: class}}}
+			stored := func() []domain.RuntimeAuthor {
+				var raw []byte
+				require.NoError(t, f.db.GetContext(ctx, &raw, `SELECT authors FROM runtime_artifact_provenance WHERE artifact_id=$1`, artifact))
+				var authors []domain.RuntimeAuthor
+				require.NoError(t, json.Unmarshal(raw, &authors))
+				return authors
+			}
+
+			require.NoError(t, f.repo.Attest(ctx, f.owner, "runner-a", f.reporter, unmodeled))
+			require.Equal(t, []domain.RuntimeAuthor{{AgentID: author, AuthorClass: class}}, stored())
+			compromise, err := f.repo.Preview(ctx, f.owner, f.receiver, "worker-b", f.worker, request)
+			require.NoError(t, err)
+			require.NotEmpty(t, compromise.SelectedProfileID)
+			require.Equal(t, "profile_available", compromise.Reason)
+			require.Equal(t, "prefer", compromise.QAMode)
+			require.True(t, compromise.QACompromise)
+
+			receipt := unmodeled
+			receipt.Authors = []domain.RuntimeAuthor{{AgentID: author, AuthorClass: class, ModelDeveloper: "developer-a", ModelFamily: "family-a"}}
+			require.NoError(t, f.repo.Attest(ctx, f.owner, "runner-a", f.reporter, receipt))
+			require.Equal(t, receipt.Authors, stored(), "the receipt replaces the unknown model")
+			independent, err := f.repo.Preview(ctx, f.owner, f.receiver, "worker-b", f.worker, request)
+			require.NoError(t, err)
+			require.Equal(t, "reserve", independent.SelectedProfileID)
+			require.Equal(t, "independent_reviewer_available", independent.Reason)
+			require.False(t, independent.QACompromise)
+
+			require.NoError(t, f.repo.Attest(ctx, f.owner, "runner-a", f.reporter, unmodeled))
+			require.Equal(t, receipt.Authors, stored(), "a repeated unmodeled attestation keeps the known model")
+			again, err := f.repo.Preview(ctx, f.owner, f.receiver, "worker-b", f.worker, request)
+			require.NoError(t, err)
+			require.Equal(t, "independent_reviewer_available", again.Reason)
+			require.False(t, again.QACompromise)
+		})
+	}
+}
+
+func TestRuntimeRepoAttestValidatesAuthorClass(t *testing.T) {
+	f := seedRuntime(t)
+	ctx := context.Background()
+	_, err := f.repo.Save(ctx, f.owner, f.ownerActor, f.input)
+	require.NoError(t, err)
+	attest := func(author domain.RuntimeAuthor) error {
+		return f.repo.Attest(ctx, f.owner, "runner-a", f.reporter, domain.RuntimeProvenanceReport{ControllerRef: "runner-a", ArtifactID: uuid.New(), ArtifactRevision: "sha-1", Complete: true, Authors: []domain.RuntimeAuthor{author}})
+	}
+	for _, class := range []string{domain.RuntimeAuthorClassOffHost, domain.RuntimeAuthorClassHuman} {
+		require.NoError(t, attest(domain.RuntimeAuthor{AgentID: uuid.New(), AuthorClass: class}), class+" without model")
+		require.NoError(t, attest(domain.RuntimeAuthor{AgentID: uuid.New(), AuthorClass: class, ModelDeveloper: "developer-a", ModelFamily: "family-a"}), class+" with model")
+		require.ErrorContains(t, attest(domain.RuntimeAuthor{AgentID: uuid.New(), AuthorClass: class, ModelDeveloper: "developer-a"}), "invalid provenance attestation", "half a model")
+		require.ErrorContains(t, attest(domain.RuntimeAuthor{AgentID: uuid.New(), AuthorClass: class, ModelFamily: "family-a"}), "invalid provenance attestation", "half a model")
+		require.ErrorContains(t, attest(domain.RuntimeAuthor{AgentID: uuid.New(), AuthorClass: class, ModelDeveloper: "bad ref!", ModelFamily: "family-a"}), "invalid provenance attestation")
+		require.ErrorContains(t, attest(domain.RuntimeAuthor{AgentID: uuid.Nil, AuthorClass: class}), "invalid provenance attestation")
+		// The worker is bound to a controller: it is a controller lane.
+		require.ErrorContains(t, attest(domain.RuntimeAuthor{AgentID: f.worker.AgentID, AuthorClass: class}), "invalid provenance attestation", "bound lane spoofing "+class)
+		require.ErrorContains(t, attest(domain.RuntimeAuthor{AgentID: f.worker.AgentID, AuthorClass: class, ModelDeveloper: "developer-a", ModelFamily: "family-a"}), "invalid provenance attestation", "bound lane spoofing "+class)
+	}
+	require.ErrorContains(t, attest(domain.RuntimeAuthor{AgentID: uuid.New(), AuthorClass: "robot", ModelDeveloper: "developer-a", ModelFamily: "family-a"}), "invalid provenance attestation")
+	require.ErrorContains(t, attest(domain.RuntimeAuthor{AgentID: uuid.New()}), "invalid provenance attestation", "a controller lane names its model")
+	require.NoError(t, attest(domain.RuntimeAuthor{AgentID: f.worker.AgentID, ModelDeveloper: "developer-a", ModelFamily: "family-a"}), "the bound lane attests as itself")
+	// The bound-agent check never answers an ungranted caller.
+	err = f.repo.Attest(ctx, f.owner, "runner-a", f.worker, domain.RuntimeProvenanceReport{ControllerRef: "runner-a", ArtifactID: uuid.New(), ArtifactRevision: "sha-1", Complete: true, Authors: []domain.RuntimeAuthor{{AgentID: f.worker.AgentID, AuthorClass: domain.RuntimeAuthorClassOffHost}}})
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "invalid provenance attestation")
+}

@@ -1,13 +1,20 @@
 package reconciler
 
 import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 )
 
 func ptrInt64(v int64) *int64 { return &v }
@@ -198,4 +205,134 @@ func TestComputeConfidence(t *testing.T) {
 			}
 		})
 	}
+}
+
+type fakeRecMemRepo struct {
+	repository.MemoryRepository
+	expireN      int64
+	expireErr    error
+	staleN       int64
+	staleErr     error
+	reviewNeeded []domain.Memory
+	findNewerErr error
+	createdSince []domain.Memory
+	vecResults   []domain.ScoredMemory
+	vecErr       error
+	setStatusErr error
+}
+
+func (f *fakeRecMemRepo) ExpireByValidUntil(context.Context) (int64, error) {
+	return f.expireN, f.expireErr
+}
+func (f *fakeRecMemRepo) MarkStaleByAge(context.Context, time.Time, time.Duration) (int64, error) {
+	return f.staleN, f.staleErr
+}
+func (f *fakeRecMemRepo) ListReviewNeeded(context.Context, int) ([]domain.Memory, error) {
+	return f.reviewNeeded, nil
+}
+func (f *fakeRecMemRepo) FindNewerMatch(context.Context, uuid.UUID, string, *int64, string, uuid.UUID, time.Time) (*domain.Memory, error) {
+	return nil, f.findNewerErr
+}
+func (f *fakeRecMemRepo) ListCreatedSince(context.Context, time.Time, int) ([]domain.Memory, error) {
+	return f.createdSince, nil
+}
+func (f *fakeRecMemRepo) VectorSearch(context.Context, []float32, uuid.UUID, *uuid.UUID, domain.MemorySearchFilter, int) ([]domain.ScoredMemory, error) {
+	return f.vecResults, f.vecErr
+}
+func (f *fakeRecMemRepo) SetMemoryStatus(context.Context, uuid.UUID, domain.MemoryStatus, *uuid.UUID) error {
+	return f.setStatusErr
+}
+
+type fakeRecEdgeRepo struct {
+	repository.MemoryEdgeRepository
+}
+
+func (f *fakeRecEdgeRepo) UpsertEdge(context.Context, *domain.MemoryEdge) error { return nil }
+
+type fakeRecEmbedder struct {
+	vecs [][]float32
+	err  error
+}
+
+func (f *fakeRecEmbedder) Embed(context.Context, string) ([]float32, error) { return nil, nil }
+func (f *fakeRecEmbedder) EmbedBatch(context.Context, []string) ([][]float32, error) {
+	return f.vecs, f.err
+}
+func (f *fakeRecEmbedder) Model() string   { return "test-model" }
+func (f *fakeRecEmbedder) Dimensions() int { return 3 }
+
+func TestMemoryReconciler_LogsLifecycleAndErrors(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	ctx := context.Background()
+	ws := uuid.New()
+	now := time.Now().UTC()
+
+	// 1. Monitor counts + linker supersede & review_needed.
+	older := domain.Memory{
+		ID: uuid.New(), WorkspaceID: ws, Key: "k:1:old", Tags: pq.StringArray{"a"},
+		Status: domain.MemoryStatusActive, CreatedAt: now.Add(-2 * time.Hour),
+	}
+	newer := domain.Memory{
+		ID: uuid.New(), WorkspaceID: ws, Key: "k:1:new", Tags: pq.StringArray{"a"},
+		Status: domain.MemoryStatusActive, CreatedAt: now,
+	}
+	lowConf := domain.Memory{
+		ID: uuid.New(), WorkspaceID: ws, Key: "other:key", Tags: pq.StringArray{"b"},
+		Status: domain.MemoryStatusActive, CreatedAt: now.Add(-10 * time.Minute),
+	}
+	memRepo := &fakeRecMemRepo{
+		expireN: 2, staleN: 3,
+		createdSince: []domain.Memory{newer},
+		vecResults: []domain.ScoredMemory{
+			{Memory: older, Score: 0.95},
+			{Memory: lowConf, Score: 0.90},
+		},
+	}
+	rec := New(memRepo, &fakeRecEdgeRepo{}, &fakeRecEmbedder{vecs: [][]float32{{1, 0, 0}}}, Config{})
+	require.NoError(t, rec.Run(ctx))
+
+	out := buf.String()
+	assert.Contains(t, out, "reconciler expired memories")
+	assert.Contains(t, out, "reconciler marked memories stale")
+	assert.Contains(t, out, "reconciler superseded memory")
+	assert.Contains(t, out, "reconciler marked memory review_needed")
+
+	// 2. Monitor error + linker embed error.
+	buf.Reset()
+	errRepo := &fakeRecMemRepo{expireErr: errors.New("expire boom"), createdSince: []domain.Memory{newer}}
+	recErr := New(errRepo, &fakeRecEdgeRepo{}, &fakeRecEmbedder{err: errors.New("embed boom")}, Config{})
+	require.NoError(t, recErr.Run(ctx))
+	assert.Contains(t, buf.String(), "reconciler monitor phase error")
+	assert.Contains(t, buf.String(), "reconciler linker phase error")
+
+	// 3. Review triage error + summary.
+	buf.Reset()
+	triageRepo := &fakeRecMemRepo{reviewNeeded: []domain.Memory{older}, findNewerErr: errors.New("triage boom")}
+	recTriage := New(triageRepo, &fakeRecEdgeRepo{}, nil, Config{})
+	stats, err := recTriage.RunReviewTriage(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, stats.Errored)
+	assert.Contains(t, buf.String(), "reconciler review-triage error")
+	assert.Contains(t, buf.String(), "reconciler review-triage complete")
+
+	// 4. processMemory error + decide pair error.
+	buf.Reset()
+	vecErrRepo := &fakeRecMemRepo{createdSince: []domain.Memory{newer}, vecErr: errors.New("vec boom")}
+	recVecErr := New(vecErrRepo, &fakeRecEdgeRepo{}, &fakeRecEmbedder{vecs: [][]float32{{1, 0, 0}}}, Config{})
+	require.NoError(t, recVecErr.Run(ctx))
+	assert.Contains(t, buf.String(), "reconciler process memory error")
+
+	buf.Reset()
+	decideErrRepo := &fakeRecMemRepo{
+		createdSince: []domain.Memory{newer},
+		vecResults:   []domain.ScoredMemory{{Memory: lowConf, Score: 0.90}},
+		setStatusErr: errors.New("status boom"),
+	}
+	recDecideErr := New(decideErrRepo, &fakeRecEdgeRepo{}, &fakeRecEmbedder{vecs: [][]float32{{1, 0, 0}}}, Config{})
+	require.NoError(t, recDecideErr.Run(ctx))
+	assert.Contains(t, buf.String(), "reconciler decide pair error")
 }

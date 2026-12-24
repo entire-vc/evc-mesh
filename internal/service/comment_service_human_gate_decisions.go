@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -57,7 +57,7 @@ func (e *HumanGateDecisionValidationError) Error() string { return e.Msg }
 // is currently live, releases it as a CONSEQUENCE of the write (contract
 // docs/human-gate-decision-recorded.md §3, P1: "гейт снимается следствием
 // записи и никогда сам по себе"). This is the third human_gate exit: unlike
-// releaseHumanGate (a user commented) and releaseHumanGateOnWithdrawal (the
+// releaseHumanGate (workspace owner commented) and releaseHumanGateOnWithdrawal (the
 // asker retracted), this records that the question WAS answered, through
 // whatever channel, without pretending the question never existed.
 func (s *commentService) RecordHumanGateDecision(ctx context.Context, input domain.RecordHumanGateDecisionInput) (*domain.HumanGateDecision, error) {
@@ -98,7 +98,7 @@ func (s *commentService) RecordHumanGateDecision(ctx context.Context, input doma
 
 	task, err := s.taskSvc.GetByID(ctx, input.TaskID)
 	if err != nil {
-		log.Printf("[human-gate-decision] WARNING: task %s lookup after recording decision %s failed: %v", input.TaskID, d.ID, err)
+		slog.Warn("human gate decision: task lookup after recording decision failed", "task_id", input.TaskID, "decision_id", d.ID, "error", err)
 		return d, nil
 	}
 	s.dispatchGateDecided(ctx, task, d)
@@ -107,14 +107,14 @@ func (s *commentService) RecordHumanGateDecision(ctx context.Context, input doma
 	}
 
 	if err := s.taskSvc.SetHumanGate(ctx, task.ID, false); err != nil {
-		log.Printf("[human-gate-decision] WARNING: SetHumanGate(false) on task %s failed: %v", task.ID, err)
+		slog.Warn("human gate decision: SetHumanGate(false) failed", "task_id", task.ID, "error", err)
 		return d, nil
 	}
 
 	// default_applied gets its own wording: the generic template below
-	// reads as "someone answered" (recorderLabel defaults an absent RecordedBy to a
-	// direct-reply label, which would be an outright lie here), and the task's own
-	// acceptance criterion names this exact phrase so a reader — human or the digest
+	// reads as "someone answered" (recorderLabel defaults an absent RecordedBy to "workspace owner
+	// directly", which would be an outright lie here), and the task's own acceptance
+	// criterion names this exact phrase so a reader — human or the gate-digest
 	// counter — can find it without parsing provenance out of the ledger row.
 	var body, code string
 	params := map[string]any{"decision": d.ID.String(), "provenance": string(input.Provenance)}
@@ -149,7 +149,7 @@ func (s *commentService) RecordHumanGateDecision(ctx context.Context, input doma
 		UpdatedAt:    timeNow(),
 	}
 	if err := s.commentRepo.Create(ctx, sysComment); err != nil {
-		log.Printf("[human-gate-decision] WARNING: create system comment on task %s failed: %v", task.ID, err)
+		slog.Warn("human gate decision: create system comment failed", "task_id", task.ID, "error", err)
 	}
 	if s.ctxCacheInv != nil {
 		s.ctxCacheInv.Invalidate(ctx, task.ID)
@@ -168,7 +168,7 @@ func (s *commentService) RecordHumanGateDecision(ctx context.Context, input doma
 }
 
 // RevokeHumanGateDecision appends a revocation row for an existing decision
-// and re-freezes the task's gate — contract §3/P3: a human user can always revoke
+// and re-freezes the task's gate — contract §3/P3: the workspace owner can always revoke
 // an attested (or any) decision, and the card freezes back so the dispute is
 // recorded rather than silently resolved either way.
 //
@@ -222,11 +222,11 @@ func (s *commentService) RevokeHumanGateDecision(ctx context.Context, input doma
 
 	task, err := s.taskSvc.GetByID(ctx, decision.TaskID)
 	if err != nil || task == nil {
-		log.Printf("[human-gate-decision] WARNING: task %s lookup after revoking decision %s failed: %v", decision.TaskID, decision.ID, err)
+		slog.Warn("human gate decision: task lookup after revoking decision failed", "task_id", decision.TaskID, "decision_id", decision.ID, "error", err)
 		return nil
 	}
 	if err := s.taskSvc.SetHumanGate(ctx, task.ID, true); err != nil {
-		log.Printf("[human-gate-decision] WARNING: SetHumanGate(true) on task %s (revocation) failed: %v", task.ID, err)
+		slog.Warn("human gate decision: SetHumanGate(true) on revocation failed", "task_id", task.ID, "error", err)
 		return nil
 	}
 
@@ -242,7 +242,7 @@ func (s *commentService) RevokeHumanGateDecision(ctx context.Context, input doma
 		UpdatedAt:    timeNow(),
 	}
 	if err := s.commentRepo.Create(ctx, sysComment); err != nil {
-		log.Printf("[human-gate-decision] WARNING: create system comment on task %s failed: %v", task.ID, err)
+		slog.Warn("human gate decision: create system comment failed", "task_id", task.ID, "error", err)
 	}
 	if s.ctxCacheInv != nil {
 		s.ctxCacheInv.Invalidate(ctx, task.ID)
@@ -279,7 +279,7 @@ func (s *commentService) findLiveHumanGateDecision(ctx context.Context, taskID u
 	}
 	existing, err := s.hgdRepo.FindLiveByRef(ctx, taskID, comment.ParentCommentID, canonicalKey)
 	if err != nil {
-		log.Printf("[human-gate-decision] WARNING: FindLiveByRef on task %s failed: %v", taskID, err)
+		slog.Warn("human gate decision: FindLiveByRef failed", "task_id", taskID, "error", err)
 		return nil
 	}
 	return existing
@@ -312,7 +312,7 @@ func (s *commentService) postExistingDecisionNotice(ctx context.Context, task *d
 		UpdatedAt: now,
 	}
 	if err := s.commentRepo.Create(ctx, sysComment); err != nil {
-		log.Printf("[human-gate-decision] WARNING: create existing-decision notice on task %s failed: %v", task.ID, err)
+		slog.Warn("human gate decision: create existing-decision notice failed", "task_id", task.ID, "error", err)
 		return
 	}
 	if s.ctxCacheInv != nil {
@@ -382,7 +382,7 @@ func provenanceLabel(p domain.HumanGateProvenance) string {
 
 func recorderLabel(recordedBy *uuid.UUID) string {
 	if recordedBy == nil {
-		return "Pavel directly"
+		return "workspace owner directly"
 	}
 	return recordedBy.String()
 }

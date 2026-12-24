@@ -3,7 +3,7 @@ package extensions
 import (
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"slices"
 	"sort"
 )
@@ -80,7 +80,7 @@ func (m *Manifest) normalize() error {
 
 func (m *Manifest) warn(message string) {
 	m.Warnings = append(m.Warnings, message)
-	log.Printf("[extensions] manifest %q: %s", m.ID, message)
+	slog.Warn(message, "extension_id", m.ID)
 }
 
 // EffectiveJSON is the manifest exposed to consumers (catalog and install

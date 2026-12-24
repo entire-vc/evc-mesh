@@ -134,6 +134,17 @@ func (h *WorkspaceHandler) List(c echo.Context) error {
 		return handleError(c, err)
 	}
 
+	// A personal API token sees only the workspace it is pinned to.
+	if tok, isPAT := mw.GetUserPAT(c); isPAT {
+		pinned := workspaces[:0]
+		for _, ws := range workspaces {
+			if ws.ID == tok.WorkspaceID {
+				pinned = append(pinned, ws)
+			}
+		}
+		workspaces = pinned
+	}
+
 	return c.JSON(http.StatusOK, toResponseList(workspaces))
 }
 

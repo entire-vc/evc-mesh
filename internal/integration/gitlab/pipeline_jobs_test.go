@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/entire-vc/evc-mesh/internal/netutil"
 )
 
 func jobFixture(id int, name, status string) pipelineJob {
@@ -32,6 +34,7 @@ func writeJobsPage(w http.ResponseWriter, page, total int, jobs []pipelineJob) {
 }
 
 func TestPipelineRequiredJobsNewestAttemptAndExactIdentity(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	for _, tc := range []struct {
 		name       string
 		jobs       []pipelineJob
@@ -73,6 +76,7 @@ func TestPipelineRequiredJobsNewestAttemptAndExactIdentity(t *testing.T) {
 }
 
 func TestPipelineRequiredJobsRequiresEveryPageAndStableHead(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	for _, variant := range []string{"complete", "page-two-error", "page-two-truncated", "page-two-wrong-pipeline", "page-two-duplicate", "new-retry-at-head", "changed-total", "changed-head-status", "changed-later-status", "new-retry-during-recheck", "recheck-page-two-error"} {
 		t.Run(variant, func(t *testing.T) {
 			first := make([]pipelineJob, 100)
@@ -142,6 +146,7 @@ func TestPipelineRequiredJobsRequiresEveryPageAndStableHead(t *testing.T) {
 }
 
 func TestPipelineJobsRejectsIncompleteMetadataAndProviderFailures(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	for _, variant := range []string{"missing-next", "missing-total", "wrong-page", "wrong-per-page", "wrong-pages", "skipped-next", "over-bound", "wrong-count", "null", "invalid-json", "trailing-json", "provider-error", "redirect"} {
 		t.Run(variant, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -196,6 +201,7 @@ func TestPipelineJobsRejectsIncompleteMetadataAndProviderFailures(t *testing.T) 
 }
 
 func TestPipelineJobsRejectsInvalidConditionAndTransport(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	for _, required := range [][]string{nil, {}, {""}, {" "}, {"build", "build"}, make([]string, 21)} {
 		ready, err := NewClient("\n", "").PipelineRequiredJobsSucceeded(context.Background(), "group/project", 93, required)
 		require.Error(t, err)

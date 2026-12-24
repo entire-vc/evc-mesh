@@ -1,7 +1,7 @@
 package main
 
 import (
-	"log"
+	"log/slog"
 
 	"github.com/entire-vc/evc-mesh/internal/extensions"
 	"github.com/entire-vc/evc-mesh/internal/extensions/dashboards"
@@ -29,7 +29,7 @@ func registerDashboardRoutes(deps *apiDeps) {
 	}); ok {
 		r.AddMemberRemovalHook(svc)
 	} else {
-		log.Printf("[dashboards] WARNING: member removal hook not wired; shared dashboards will not announce a departed author")
+		slog.Warn("[dashboards] member removal hook not wired; shared dashboards will not announce a departed author")
 	}
 	// dashboard.widget context tokens name a dashboard and an instance: the UI handler checks
 	// both against this service before it signs one.

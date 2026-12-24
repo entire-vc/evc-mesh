@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"context"
 	"encoding/base64"
 	"errors"
 	"net/http"
@@ -14,14 +13,12 @@ import (
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
 	mw "github.com/entire-vc/evc-mesh/internal/middleware"
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
 // WorkspaceEventFeed reads the workspace-wide event feed.
-type WorkspaceEventFeed interface {
-	List(ctx context.Context, f postgres.WorkspaceEventFeedFilter) ([]postgres.WorkspaceFeedEvent, bool, error)
-}
+type WorkspaceEventFeed = repository.WorkspaceEventFeedRepository
 
 // WorkspaceEventHandler serves GET /workspaces/:ws_id/events: the events of
 // every project of the workspace the viewer may see, filtered on the server.
@@ -36,9 +33,9 @@ func NewWorkspaceEventHandler(feed WorkspaceEventFeed) *WorkspaceEventHandler {
 
 // WorkspaceEventPage is the response of GET /workspaces/:ws_id/events.
 type WorkspaceEventPage struct {
-	Items      []postgres.WorkspaceFeedEvent `json:"items"`
-	HasMore    bool                          `json:"has_more"`
-	NextCursor *string                       `json:"next_cursor"`
+	Items      []repository.WorkspaceFeedEvent `json:"items"`
+	HasMore    bool                            `json:"has_more"`
+	NextCursor *string                         `json:"next_cursor"`
 }
 
 var knownEventTypes = map[domain.EventType]bool{
@@ -67,12 +64,12 @@ func splitMulti(c echo.Context, name string) []string {
 	return out
 }
 
-func encodeEventCursor(cur postgres.WorkspaceEventCursor) string {
+func encodeEventCursor(cur repository.WorkspaceEventCursor) string {
 	raw := cur.CreatedAt.UTC().Format(time.RFC3339Nano) + "|" + cur.ID.String()
 	return base64.RawURLEncoding.EncodeToString([]byte(raw))
 }
 
-func decodeEventCursor(s string) (*postgres.WorkspaceEventCursor, error) {
+func decodeEventCursor(s string) (*repository.WorkspaceEventCursor, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(s)
 	if err != nil {
 		return nil, err
@@ -89,7 +86,7 @@ func decodeEventCursor(s string) (*postgres.WorkspaceEventCursor, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &postgres.WorkspaceEventCursor{CreatedAt: t, ID: u}, nil
+	return &repository.WorkspaceEventCursor{CreatedAt: t, ID: u}, nil
 }
 
 // List handles GET /workspaces/:ws_id/events.
@@ -104,7 +101,7 @@ func (h *WorkspaceEventHandler) List(c echo.Context) error {
 	if err != nil {
 		return c.JSON(http.StatusBadRequest, apierror.BadRequest("invalid workspace_id"))
 	}
-	f := postgres.WorkspaceEventFeedFilter{WorkspaceID: wsID, Limit: 50}
+	f := repository.WorkspaceEventFeedFilter{WorkspaceID: wsID, Limit: 50}
 
 	// Scope first: fail closed when the actor cannot be named.
 	switch {
@@ -170,7 +167,7 @@ func (h *WorkspaceEventHandler) List(c echo.Context) error {
 	f.Tags = splitMulti(c, "tags")
 	switch a := c.QueryParam("actor_type"); a {
 	case "", "all":
-	case postgres.EventActorAgent, postgres.EventActorUser, postgres.EventActorSystem:
+	case repository.EventActorAgent, repository.EventActorUser, repository.EventActorSystem:
 		f.ActorType = a
 	default:
 		invalid["actor_type"] = "must be agent, user or system"
@@ -200,12 +197,12 @@ func (h *WorkspaceEventHandler) List(c echo.Context) error {
 		return handleError(c, err)
 	}
 	if items == nil {
-		items = []postgres.WorkspaceFeedEvent{}
+		items = []repository.WorkspaceFeedEvent{}
 	}
 	page := WorkspaceEventPage{Items: items, HasMore: hasMore}
 	if hasMore && len(items) > 0 {
 		last := items[len(items)-1]
-		cur := encodeEventCursor(postgres.WorkspaceEventCursor{CreatedAt: last.CreatedAt, ID: last.ID})
+		cur := encodeEventCursor(repository.WorkspaceEventCursor{CreatedAt: last.CreatedAt, ID: last.ID})
 		page.NextCursor = &cur
 	}
 	return c.JSON(http.StatusOK, page)

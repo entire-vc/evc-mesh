@@ -37,6 +37,10 @@ func (f *fakeSigner) Issue(_ context.Context, c uictx.Claims) (string, time.Time
 	f.got = c
 	return "signed.jwt.token", time.Unix(1_800_000_060, 0), nil
 }
+func (f *fakeSigner) IssueTokenLedgerBenchmark(context.Context, uuid.UUID, uuid.UUID) (string, time.Time, error) {
+	return "", time.Time{}, errors.New("benchmark signing is not configured in the UI context fixture")
+}
+
 func (f *fakeSigner) JWKS(context.Context) ([]byte, error) { return []byte(`{"keys":[]}`), nil }
 
 type fakeMembers map[uuid.UUID]string
@@ -153,7 +157,7 @@ func newUIFixture(t *testing.T, enabled bool, domains ...string) *uiFixture {
 	reg := extensions.NewRegistry()
 	require.NoError(t, reg.Register(uiProvider{
 		BaseProvider: extensions.BaseProvider{Man: man},
-		res:          extensions.Resolved{ExtensionID: "hello", Enabled: enabled, Settings: map[string]any{"hello_url": "https://hello.example.com"}},
+		res:          extensions.Resolved{ExtensionID: "hello", Enabled: enabled, Settings: map[string]any{"hello_url": "https://mesh-ext-hello.example.invalid"}},
 	}))
 	ownProj, otherProj := uuid.New(), uuid.New()
 	f.ownProj = ownProj
@@ -205,12 +209,12 @@ func (f *uiFixture) callOn(t *testing.T, user uuid.UUID, body, host string) (rec
 }
 
 func TestUIContext_Issues(t *testing.T) {
-	f := newUIFixture(t, true, "hello.example.com")
+	f := newUIFixture(t, true, "mesh-ext-hello.example.invalid")
 	rec, out := f.call(t, f.user, `{"workspace_id":"`+f.ws.String()+`","slot":"sidebar.item","task_id":"`+f.ownTask.String()+`"}`)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, "signed.jwt.token", out["token"])
-	assert.Equal(t, "https://hello.example.com/mesh/ui/hello", out["frame_url"])
-	assert.Equal(t, "https://hello.example.com", out["origin"])
+	assert.Equal(t, "https://mesh-ext-hello.example.invalid/mesh/ui/hello", out["frame_url"])
+	assert.Equal(t, "https://mesh-ext-hello.example.invalid", out["origin"])
 	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 	assert.Equal(t, "me@example.com", f.signer.got.Email)
 	assert.Equal(t, "hello", f.signer.got.Audience)
@@ -220,7 +224,7 @@ func TestUIContext_Issues(t *testing.T) {
 }
 
 func TestUIContext_RedControls(t *testing.T) {
-	f := newUIFixture(t, true, "hello.example.com")
+	f := newUIFixture(t, true, "mesh-ext-hello.example.invalid")
 	ws := `"workspace_id":"` + f.ws.String() + `"`
 
 	rec, _ := f.call(t, uuid.New(), `{`+ws+`,"slot":"sidebar.item"}`)
@@ -239,7 +243,7 @@ func TestUIContext_RedControls(t *testing.T) {
 	rec, _ = f.call(t, uuid.Nil, `{`+ws+`,"slot":"sidebar.item"}`)
 	assert.Equal(t, http.StatusForbidden, rec.Code, "no user in the request")
 
-	off := newUIFixture(t, false, "hello.example.com")
+	off := newUIFixture(t, false, "mesh-ext-hello.example.invalid")
 	rec, _ = off.call(t, off.user, `{"workspace_id":"`+off.ws.String()+`","slot":"sidebar.item"}`)
 	assert.Equal(t, http.StatusConflict, rec.Code, "extension disabled in the workspace")
 
@@ -262,6 +266,9 @@ type errSigner struct{ err error }
 func (e errSigner) Issue(context.Context, uictx.Claims) (string, time.Time, error) {
 	return "", time.Time{}, e.err
 }
+func (e errSigner) IssueTokenLedgerBenchmark(context.Context, uuid.UUID, uuid.UUID) (string, time.Time, error) {
+	return "", time.Time{}, e.err
+}
 func (e errSigner) JWKS(context.Context) ([]byte, error) { return nil, e.err }
 
 func TestUIContext_ErrorBranches(t *testing.T) {
@@ -269,22 +276,22 @@ func TestUIContext_ErrorBranches(t *testing.T) {
 		return `{"workspace_id":"` + f.ws.String() + `","slot":"sidebar.item"` + extra + `}`
 	}
 	t.Run("no signed-in user", func(t *testing.T) {
-		f := newUIFixture(t, true, "hello.example.com")
+		f := newUIFixture(t, true, "mesh-ext-hello.example.invalid")
 		rec, _ := f.call(t, uuid.Nil, body(f, ""))
 		assert.Equal(t, http.StatusForbidden, rec.Code)
 	})
 	t.Run("malformed body", func(t *testing.T) {
-		f := newUIFixture(t, true, "hello.example.com")
+		f := newUIFixture(t, true, "mesh-ext-hello.example.invalid")
 		rec, _ := f.call(t, f.user, `{"workspace_id":`)
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
 	})
 	t.Run("slot without a frame", func(t *testing.T) {
-		f := newUIFixture(t, true, "hello.example.com")
+		f := newUIFixture(t, true, "mesh-ext-hello.example.invalid")
 		rec, _ := f.call(t, f.user, `{"workspace_id":"`+f.ws.String()+`","slot":"board.card"}`)
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
 	})
 	t.Run("slot the manifest does not declare", func(t *testing.T) {
-		f := newUIFixture(t, true, "hello.example.com")
+		f := newUIFixture(t, true, "mesh-ext-hello.example.invalid")
 		rec, _ := f.call(t, f.user, `{"workspace_id":"`+f.ws.String()+`","slot":"task.panel"}`)
 		assert.Equal(t, http.StatusNotFound, rec.Code)
 	})
@@ -294,17 +301,17 @@ func TestUIContext_ErrorBranches(t *testing.T) {
 		assert.Equal(t, http.StatusConflict, rec.Code)
 	})
 	t.Run("unknown task", func(t *testing.T) {
-		f := newUIFixture(t, true, "hello.example.com")
+		f := newUIFixture(t, true, "mesh-ext-hello.example.invalid")
 		rec, _ := f.call(t, f.user, body(f, `,"task_id":"`+uuid.NewString()+`"`))
 		assert.Equal(t, http.StatusNotFound, rec.Code)
 	})
 	t.Run("project of another workspace", func(t *testing.T) {
-		f := newUIFixture(t, true, "hello.example.com")
+		f := newUIFixture(t, true, "mesh-ext-hello.example.invalid")
 		rec, _ := f.call(t, f.user, body(f, `,"project_id":"`+uuid.NewString()+`"`))
 		assert.Equal(t, http.StatusNotFound, rec.Code)
 	})
 	t.Run("own project passes through", func(t *testing.T) {
-		f := newUIFixture(t, true, "hello.example.com")
+		f := newUIFixture(t, true, "mesh-ext-hello.example.invalid")
 		tk, err := f.h.tasks.GetByID(context.Background(), f.ownTask)
 		require.NoError(t, err)
 		rec, _ := f.call(t, f.user, body(f, `,"project_id":"`+tk.ProjectID.String()+`"`))
@@ -314,20 +321,20 @@ func TestUIContext_ErrorBranches(t *testing.T) {
 		assert.Nil(t, f.signer.got.TaskID)
 	})
 	t.Run("user vanished", func(t *testing.T) {
-		f := newUIFixture(t, true, "hello.example.com")
+		f := newUIFixture(t, true, "mesh-ext-hello.example.invalid")
 		f.h.users = fakeUsers{nil}
 		rec, _ := f.call(t, f.user, body(f, ""))
 		assert.Equal(t, http.StatusForbidden, rec.Code)
 	})
 	t.Run("signing key unavailable is 503", func(t *testing.T) {
-		f := newUIFixture(t, true, "hello.example.com")
+		f := newUIFixture(t, true, "mesh-ext-hello.example.invalid")
 		f.h.signer = errSigner{uictx.ErrKeyUnavailable}
 		rec, _ := f.call(t, f.user, body(f, ""))
 		assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
 		assert.NotContains(t, rec.Body.String(), "token")
 	})
 	t.Run("other signer failure is a server error", func(t *testing.T) {
-		f := newUIFixture(t, true, "hello.example.com")
+		f := newUIFixture(t, true, "mesh-ext-hello.example.invalid")
 		f.h.signer = errSigner{errors.New("db down")}
 		rec, _ := f.call(t, f.user, body(f, ""))
 		assert.GreaterOrEqual(t, rec.Code, http.StatusInternalServerError)
@@ -343,7 +350,7 @@ func TestJWKS_ErrorBranches(t *testing.T) {
 		"store":       {errors.New("db down"), http.StatusInternalServerError},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newUIFixture(t, true, "hello.example.com")
+			f := newUIFixture(t, true, "mesh-ext-hello.example.invalid")
 			f.h.signer = errSigner{tc.err}
 			req := httptest.NewRequest(http.MethodGet, "/.well-known/jwks.json", http.NoBody)
 			rec := httptest.NewRecorder()
@@ -361,17 +368,17 @@ func TestUIContext_ServiceOnMeshOriginRefused(t *testing.T) {
 		return `{"workspace_id":"` + f.ws.String() + `","slot":"sidebar.item"}`
 	}
 
-	f := newUIFixture(t, true, "hello.example.com")
-	rec, _ := f.callOn(t, f.user, body(f), "hello.example.com:8443")
+	f := newUIFixture(t, true, "mesh-ext-hello.example.invalid")
+	rec, _ := f.callOn(t, f.user, body(f), "mesh-ext-hello.example.invalid:8443")
 	assert.Equal(t, http.StatusConflict, rec.Code, "the request itself came in on the service host")
 	assert.Empty(t, f.signer.got.Email, "nothing is signed for a same-origin frame")
 
-	f = newUIFixture(t, true, "hello.example.com")
+	f = newUIFixture(t, true, "mesh-ext-hello.example.invalid")
 	rec, _ = f.callOn(t, f.user, body(f), "mesh.example.com")
 	assert.Equal(t, http.StatusOK, rec.Code, "positive control: a different Mesh host is fine")
 
-	f = newUIFixture(t, true, "hello.example.com")
-	f.h.WithSelfOrigins("https://HELLO.example.com", "")
+	f = newUIFixture(t, true, "mesh-ext-hello.example.invalid")
+	f.h.WithSelfOrigins("https://MESH-EXT-HELLO.example.invalid", "")
 	rec, _ = f.callOn(t, f.user, body(f), "mesh.example.com")
 	assert.Equal(t, http.StatusConflict, rec.Code, "the configured public Mesh URL is the service host")
 }
@@ -381,7 +388,7 @@ func TestUIContext_ServiceOnMeshOriginRefused(t *testing.T) {
 // token with the user's identity. Owner/admin and project members keep it, and a
 // token naming no project is still a workspace-member matter.
 func TestUIContext_ProjectMembership(t *testing.T) {
-	f := newUIFixture(t, true, "hello.example.com")
+	f := newUIFixture(t, true, "mesh-ext-hello.example.invalid")
 	ws := `"workspace_id":"` + f.ws.String() + `","slot":"sidebar.item"`
 	byTask := `{` + ws + `,"task_id":"` + f.ownTask.String() + `"}`
 	byProject := `{` + ws + `,"project_id":"` + f.ownProj.String() + `"}`
@@ -412,7 +419,7 @@ func TestUIContext_ProjectMembership(t *testing.T) {
 }
 
 func TestUIContext_ProjectView(t *testing.T) {
-	f := newUIFixture(t, true, "hello.example.com")
+	f := newUIFixture(t, true, "mesh-ext-hello.example.invalid")
 	unbound := uuid.New()
 	f.h.projects.(fakeProjects)[unbound] = &domain.Project{ID: unbound, WorkspaceID: f.ws}
 	f.h.WithProjectBindings(fakeBindings{f.ownProj: true})
@@ -420,7 +427,7 @@ func TestUIContext_ProjectView(t *testing.T) {
 
 	rec, out := f.call(t, f.user, `{`+ws+`,"slot":"project.view","project_id":"`+f.ownProj.String()+`"}`)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Equal(t, "https://hello.example.com/mesh/ui/project", out["frame_url"])
+	assert.Equal(t, "https://mesh-ext-hello.example.invalid/mesh/ui/project", out["frame_url"])
 	require.NotNil(t, f.signer.got.ProjectID, "the project tab token names the project")
 	assert.Equal(t, f.ownProj, *f.signer.got.ProjectID)
 	assert.Nil(t, f.signer.got.TaskID)
@@ -463,7 +470,7 @@ func TestUIContext_ProjectView(t *testing.T) {
 }
 
 func TestUIContext_DashboardWidget(t *testing.T) {
-	f := newUIFixture(t, true, "hello.example.com")
+	f := newUIFixture(t, true, "mesh-ext-hello.example.invalid")
 	ws := `"workspace_id":"` + f.ws.String() + `","slot":"dashboard.widget"`
 	dash, inst := f.dash, f.inst
 	ids := `"dashboard_id":"` + dash.String() + `","instance_id":"` + inst.String() + `","widget_id":"status"`
@@ -471,7 +478,7 @@ func TestUIContext_DashboardWidget(t *testing.T) {
 	// Workspace-scoped widget: the token names the dashboard and the instance, no project.
 	rec, out := f.call(t, f.user, `{`+ws+`,`+ids+`}`)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Equal(t, "https://hello.example.com/mesh/ui/widget", out["frame_url"])
+	assert.Equal(t, "https://mesh-ext-hello.example.invalid/mesh/ui/widget", out["frame_url"])
 	require.NotNil(t, f.signer.got.DashboardID)
 	require.NotNil(t, f.signer.got.InstanceID)
 	assert.Equal(t, dash, *f.signer.got.DashboardID)
@@ -524,7 +531,7 @@ func TestUIContext_DashboardWidget(t *testing.T) {
 // extension's widget, and a project widget is set to the project the token names. Every
 // refusal is the same 404, so it confirms nothing about what the user cannot see.
 func TestUIContext_DashboardWidgetInstance(t *testing.T) {
-	f := newUIFixture(t, true, "hello.example.com")
+	f := newUIFixture(t, true, "mesh-ext-hello.example.invalid")
 	ws := `"workspace_id":"` + f.ws.String() + `","slot":"dashboard.widget"`
 	body := func(dash, inst uuid.UUID, widget, project string) string {
 		b := `{` + ws + `,"dashboard_id":"` + dash.String() + `","instance_id":"` + inst.String() + `","widget_id":"` + widget + `"`

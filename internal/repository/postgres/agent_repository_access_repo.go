@@ -14,6 +14,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
@@ -25,27 +26,19 @@ type AgentRepositoryAccessRepo struct {
 	runtime *UserRuntimeRepo
 }
 
+var _ repository.AgentRepositoryAccessRepository = (*AgentRepositoryAccessRepo)(nil)
+
 func NewAgentRepositoryAccessRepo(db *sqlx.DB) *AgentRepositoryAccessRepo {
 	return &AgentRepositoryAccessRepo{db: db, runtime: NewUserRuntimeRepo(db)}
 }
 
 // AgentRepositoryAccessPut is the body of PUT /agents/{id}/repository-access.
-type AgentRepositoryAccessPut struct {
-	ExpectedRevision *int64                 `json:"expected_revision"`
-	Repositories     []domain.RepositoryRef `json:"repositories"`
-}
+type AgentRepositoryAccessPut = repository.AgentRepositoryAccessPut
 
 // AgentRepositoryAccessAudit is the metadata of the agent_activity_log event
 // domain.AgentRepositoryAccessChangedEvent. Old*/New* repositories are null for
 // "not configured" (legacy); OldRevision is 0 then.
-type AgentRepositoryAccessAudit struct {
-	ActorType       string                 `json:"actor_type"` // user | agent
-	ActorID         uuid.UUID              `json:"actor_id"`
-	OldRevision     int64                  `json:"old_revision"`
-	NewRevision     int64                  `json:"new_revision"`
-	OldRepositories []domain.RepositoryRef `json:"old_repositories"`
-	NewRepositories []domain.RepositoryRef `json:"new_repositories"`
-}
+type AgentRepositoryAccessAudit = repository.AgentRepositoryAccessAudit
 
 type repositoryAccessRow struct {
 	WorkspaceID uuid.UUID     `db:"workspace_id"`
@@ -207,38 +200,22 @@ func (r *AgentRepositoryAccessRepo) authorize(ctx context.Context, tx *sqlx.Tx, 
 }
 
 // RepositoryAccessState is one side of a history entry.
-type RepositoryAccessState struct {
-	Revision     int64                  `json:"revision"`
-	Repositories []domain.RepositoryRef `json:"repositories"`
-}
+type RepositoryAccessState = repository.RepositoryAccessState
 
 // RepositoryAccessActor names who made a change. Name is the person's display
 // name (username when unset) or the agent's name; empty when the row is gone.
-type RepositoryAccessActor struct {
-	Type string    `json:"type"` // user | agent
-	ID   uuid.UUID `json:"id"`
-	Name string    `json:"name"`
-}
+type RepositoryAccessActor = repository.RepositoryAccessActor
 
 // RepositoryAccessHistoryItem is one write. Old is null when the agent was not
 // configured before it.
-type RepositoryAccessHistoryItem struct {
-	ID        uuid.UUID              `json:"id"`
-	CreatedAt time.Time              `json:"created_at"`
-	Actor     RepositoryAccessActor  `json:"actor"`
-	Old       *RepositoryAccessState `json:"old"`
-	New       RepositoryAccessState  `json:"new"`
-}
+type RepositoryAccessHistoryItem = repository.RepositoryAccessHistoryItem
 
 // RepositoryAccessHistoryPage is GET /agents/{id}/repository-access/history.
-type RepositoryAccessHistoryPage struct {
-	Items      []RepositoryAccessHistoryItem `json:"items"`
-	NextCursor *string                       `json:"next_cursor"`
-}
+type RepositoryAccessHistoryPage = repository.RepositoryAccessHistoryPage
 
 const (
-	RepositoryAccessHistoryDefaultLimit = 20
-	RepositoryAccessHistoryMaxLimit     = 100
+	RepositoryAccessHistoryDefaultLimit = repository.RepositoryAccessHistoryDefaultLimit
+	RepositoryAccessHistoryMaxLimit     = repository.RepositoryAccessHistoryMaxLimit
 )
 
 type repositoryAccessCursor struct {

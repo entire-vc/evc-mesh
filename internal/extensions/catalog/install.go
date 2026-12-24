@@ -11,9 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"strings"
 	"sync"
@@ -72,13 +73,14 @@ type InstallStore interface {
 }
 
 // Installer installs an extension from the verified catalog: the trust anchor
-// is the signed catalog entry (version, commit, artifact digest); the Spark
-// detail page only supplies the manifest, and the artifact bytes must hash to
-// the signed digest.
+// is the signed catalog entry (version, commit, artifact digest); Spark's signed
+// exact receipt says the release is still offered, and the artifact bytes must
+// hash to the signed digest. The extension page (Detail) only feeds the UI.
 type Installer struct {
 	Catalog  *Client
 	SparkURL func() string
-	// CounterOn reports whether anonymous install counting is enabled. Nil = on.
+	// CounterOn reports whether anonymous install counting is enabled.
+	// Nil defaults to off (opt-in via MESH_EXTENSION_INSTALL_COUNTER=true).
 	CounterOn func() bool
 	HTTP      *http.Client
 	Store     InstallStore
@@ -169,6 +171,30 @@ func (in *Installer) Detail(ctx context.Context, id string) (*Detail, error) {
 	return &d, nil
 }
 
+// releaseOffered asks Spark whether rel of id may be installed: its signed exact
+// receipt must exist (Spark answers 404 for a missing, incompatible, yanked,
+// blocked, suspended or non-public release) and bind the commit and digest the
+// signed default catalogue gives. A release Spark does not offer is refused as
+// before (422 manifest_invalid); any other failure fails closed (502), the
+// check is never skipped.
+func (in *Installer) releaseOffered(ctx context.Context, id string, rel Release) error {
+	notOffered := apiErr(http.StatusUnprocessableEntity, repoinstall.CodeManifestInvalid, "Spark has no installable release "+rel.Version)
+	if !targetVersionPattern.MatchString(rel.Version) {
+		return notOffered
+	}
+	r, err := in.exactTarget(ctx, id, rel.Version)
+	if err != nil {
+		if isCode(err, CodeNotInCatalog) {
+			return notOffered
+		}
+		return err
+	}
+	if r.Latest.CommitSHA != rel.CommitSHA || rel.ArtifactSHA256 == nil || !strings.EqualFold(*r.Latest.ArtifactSHA256, *rel.ArtifactSHA256) {
+		return notOffered
+	}
+	return nil
+}
+
 // Install installs catalog extension id at its latest compatible version.
 func (in *Installer) Install(ctx context.Context, actor uuid.UUID, id string) (*domain.InstalledExtension, error) {
 	cat, err := in.Catalog.Current()
@@ -189,7 +215,7 @@ func (in *Installer) Install(ctx context.Context, actor uuid.UUID, id string) (*
 	if rel.ArtifactSHA256 == nil || *rel.ArtifactSHA256 == "" {
 		return nil, apiErr(http.StatusUnprocessableEntity, CodeDigest, "the catalog gives no artifact digest for this version")
 	}
-	if !repoinstall.MeshAPICompatible(rel.MeshAPI, extensions.ExtensionsAPIVersion) {
+	if !repoinstall.MeshAPICompatibleHere(rel.MeshAPI) {
 		return nil, apiErr(http.StatusUnprocessableEntity, repoinstall.CodeIncompatible, fmt.Sprintf("needs Mesh API %s", rel.MeshAPI))
 	}
 	if existing, gerr := in.Store.Get(ctx, id); gerr != nil {
@@ -213,7 +239,7 @@ func (in *Installer) Install(ctx context.Context, actor uuid.UUID, id string) (*
 	if in.Journal != nil {
 		details, _ := json.Marshal(map[string]any{"version": rel.Version, "commit_sha": rel.CommitSHA, "artifact_sha256": *rel.ArtifactSHA256, "trust": e.Trust, "source": "catalog"})
 		if jerr := in.Journal.AppendJournal(ctx, &domain.InstanceExtensionJournalEntry{ActorID: &actor, ExtensionID: id, Action: domain.InstanceJournalInstalled, Details: details}); jerr != nil {
-			log.Printf("[extensions] journal installed %s: %v", id, jerr)
+			slog.Warn("extension install journal append failed", "extension_id", id, "error", jerr)
 		}
 	}
 	if in.OnChange != nil {
@@ -223,11 +249,23 @@ func (in *Installer) Install(ctx context.Context, actor uuid.UUID, id string) (*
 	return in.Store.Get(ctx, id)
 }
 
+func (in *Installer) installCounterEnabled() bool {
+	if in.CounterOn != nil {
+		return in.CounterOn()
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("MESH_EXTENSION_INSTALL_COUNTER"))) {
+	case "true", "1", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
 // countInstall tells Spark one more instance installed id: anonymous (no body,
-// no identity), throttled to one ping per second, off when the instance
-// setting says so. A failure is only logged.
+// no identity), throttled to one ping per second, off by default unless enabled
+// by CounterOn or MESH_EXTENSION_INSTALL_COUNTER=true. A failure is only logged.
 func (in *Installer) countInstall(id string) {
-	if in.CounterOn != nil && !in.CounterOn() {
+	if !in.installCounterEnabled() {
 		return
 	}
 	in.pingMu.Lock()
@@ -251,7 +289,7 @@ func (in *Installer) countInstall(id string) {
 	}
 	resp, err := in.httpc().Do(req)
 	if err != nil {
-		log.Printf("[extensions] install counter for %s: %v", id, err)
+		slog.Warn("extension install counter ping failed", "extension_id", id, "error", err)
 		return
 	}
 	_ = resp.Body.Close()
@@ -293,28 +331,18 @@ func manifestFromArtifact(art []byte) (json.RawMessage, error) {
 
 // fetchVerified returns the manifest of e's latest release. The artifact is
 // hashed against the signed catalog digest first, and the manifest is read from
-// those verified bytes; Spark's detail answer only tells whether the release is
-// installable and not yanked. Nothing is stored here.
+// those verified bytes. Nothing is stored here.
 //
-// exact marks an entry taken from an exact receipt: Spark's detail list hides
-// scoped releases, and the receipt itself already says the release is
-// installable (Spark answers 404 for a yanked, blocked, suspended or
-// non-public selection), so the detail read is skipped.
+// Whether the release is still installable is Spark's exact receipt for that
+// one release (releaseOffered), never the extension page: the page carries the
+// whole release history and outgrew its read limit on a long-lived extension.
+// exact marks an entry that already came from an exact receipt, so the check
+// has been made.
 func (in *Installer) fetchVerified(ctx context.Context, e *Entry, exact bool) (extensions.Manifest, error) {
 	id, rel := e.ID, e.Latest
 	if !exact {
-		d, err := in.Detail(ctx, id)
-		if err != nil {
+		if err := in.releaseOffered(ctx, id, rel); err != nil {
 			return extensions.Manifest{}, err
-		}
-		installable := false
-		for _, r := range d.Releases {
-			if r.Version == rel.Version && r.Installable && !r.Yanked {
-				installable = true
-			}
-		}
-		if !installable {
-			return extensions.Manifest{}, apiErr(http.StatusUnprocessableEntity, repoinstall.CodeManifestInvalid, "Spark has no installable release "+rel.Version)
 		}
 	}
 

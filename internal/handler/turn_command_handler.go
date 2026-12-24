@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,8 +22,14 @@ import (
 // TurnCommandHandler serves the turn-ending commands wait_for, continue_next,
 // hand_off, add_note and ask_human (docs/api/typed-outcomes.md §Commands 1, 2, 6, 7, 8).
 type TurnCommandHandler struct {
-	svc   *service.TurnCommandService
-	tasks taskIDResolver
+	svc    *service.TurnCommandService
+	tasks  taskIDResolver
+	shared *SharedResultHandler
+}
+
+func (h *TurnCommandHandler) WithSharedResults(shared *SharedResultHandler) *TurnCommandHandler {
+	h.shared = shared
+	return h
 }
 
 // NewTurnCommandHandler creates the handler.
@@ -41,27 +48,77 @@ func (b turnCommonBody) common() service.TurnCommon {
 
 type waitForBody struct {
 	turnCommonBody
-	On              string      `json:"on"`
-	TargetTaskID    *uuid.UUID  `json:"target_task_id"`
-	TargetCondition *string     `json:"target_condition"`
-	Criterion       *string     `json:"criterion"`
-	VCSLinkID       *uuid.UUID  `json:"vcs_link_id"`
-	Provider        *string     `json:"provider"`
-	ProjectPath     *string     `json:"project_path"`
-	MRIID           *int        `json:"mr_iid"`
-	PipelineID      *int64      `json:"pipeline_id"`
-	RequiredJobs    []string    `json:"required_jobs"`
-	Until           *string     `json:"until"`
-	UntilAt         untilAtJSON `json:"until_at"`
-	EventRef        *string     `json:"event_ref"`
-	Source          *string     `json:"source"`
-	Why             *string     `json:"why"`
-	AfterSHA        *string     `json:"after_sha"`
-	AfterPipelineID *int64      `json:"after_pipeline_id"`
-	AfterStatus     *string     `json:"after_status"`
-	Registration    *string     `json:"registration"`
-	RegistrationRef *string     `json:"registration_ref"`
-	Note            string      `json:"note"`
+	shared            *domain.SharedResultWaitRequest
+	On                string      `json:"on"`
+	TargetTaskID      *uuid.UUID  `json:"target_task_id"`
+	TargetCondition   *string     `json:"target_condition"`
+	Criterion         *string     `json:"criterion"`
+	ResultName        *string     `json:"result_name"`
+	ResultHeadSHA     *string     `json:"result_head_sha"`
+	ResultPreviewRef  *string     `json:"result_preview_ref"`
+	ResultPublisherID *uuid.UUID  `json:"result_publisher_id"`
+	VCSLinkID         *uuid.UUID  `json:"vcs_link_id"`
+	Provider          *string     `json:"provider"`
+	ProjectPath       *string     `json:"project_path"`
+	MRIID             *int        `json:"mr_iid"`
+	PipelineID        *int64      `json:"pipeline_id"`
+	RequiredJobs      []string    `json:"required_jobs"`
+	Until             *string     `json:"until"`
+	UntilAt           untilAtJSON `json:"until_at"`
+	EventRef          *string     `json:"event_ref"`
+	Source            *string     `json:"source"`
+	Why               *string     `json:"why"`
+	AfterSHA          *string     `json:"after_sha"`
+	AfterPipelineID   *int64      `json:"after_pipeline_id"`
+	AfterStatus       *string     `json:"after_status"`
+	Registration      *string     `json:"registration"`
+	RegistrationRef   *string     `json:"registration_ref"`
+	Note              string      `json:"note"`
+}
+
+type waitFieldError struct{ field, kind string }
+
+func (e *waitFieldError) Error() string {
+	return e.field + " is not a field of an on=" + e.kind + " wait"
+}
+
+// Inspect key presence as well as values: a foreign null or empty list is
+// still a declaration of a field this kind cannot interpret.
+func (b *waitForBody) UnmarshalJSON(raw []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	var kind string
+	if rawKind, ok := fields["on"]; ok {
+		if err := json.Unmarshal(rawKind, &kind); err != nil {
+			return err
+		}
+	}
+	if kind == "shared_result" {
+		var shared domain.SharedResultWaitRequest
+		if err := domain.DecodeSharedResultJSON(raw, &shared); err != nil {
+			return err
+		}
+		if err := shared.Validate(); err != nil {
+			return err
+		}
+		b.shared = &shared
+		return nil
+	}
+	allowed := map[string]bool{"on": true, "target_task_id": true, "result_name": true,
+		"result_head_sha": true, "result_preview_ref": true, "result_publisher_id": true,
+		"session_id": true, "turn_id": true, "note": true}
+	for key := range fields {
+		if key == "disclosure_id" || key == "shared_result_binding" {
+			return &waitFieldError{field: key, kind: kind}
+		}
+		if (kind == "result" && !allowed[key]) || (kind != "result" && strings.HasPrefix(key, "result_")) {
+			return &waitFieldError{field: key, kind: kind}
+		}
+	}
+	type plain waitForBody
+	return json.Unmarshal(raw, (*plain)(b))
 }
 
 // untilAtJSON is until_at in a wait_for body. Anything but an RFC 3339 time
@@ -97,6 +154,10 @@ func bindWaitFor(c echo.Context, b *waitForBody) *apierror.Error {
 	err := c.Bind(b)
 	if err == nil {
 		return nil
+	}
+	var fieldErr *waitFieldError
+	if errors.As(err, &fieldErr) {
+		return &apierror.Error{Code: http.StatusUnprocessableEntity, ErrorCode: domain.CodeInvalidTarget, Message: fieldErr.Error()}
 	}
 	var uaErr *untilAtTimeError
 	if errors.As(err, &uaErr) {
@@ -156,28 +217,54 @@ func (h *TurnCommandHandler) WaitFor(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
+	replay := renderWritten[domain.TurnCommandResult](c, http.StatusCreated, nil)
+	if done, answer := replayWritten(c, domain.IdemRouteTaskWait, id, replay); done {
+		return answer
+	}
+	fence, err := checkoutBoundFenceFromRequest(c, id)
+	if err != nil {
+		return handleError(c, err)
+	}
 	var b waitForBody
 	if apiErr := bindWaitFor(c, &b); apiErr != nil {
 		return c.JSON(apiErr.Code, apiErr)
+	}
+	if b.shared != nil {
+		if h.shared == nil {
+			return handleError(c, apierror.NotFound("Shared result"))
+		}
+		return h.shared.arm(c, id, *b.shared, fence)
 	}
 	// The body guard is scoped to the source workspace. Card waits may cross
 	// it only through the transactional membership check; retain the existing
 	// project restriction for targets in the source workspace.
 	targetDenied := b.TargetTaskID != nil && !mw.MayAccessTask(c, *b.TargetTaskID)
 	actorID, actorType := actorctx.FromContext(c.Request().Context())
-	if targetDenied && (b.On != string(domain.TaskWaitCard) || actorID == uuid.Nil || actorType != domain.ActorTypeAgent) {
+	if targetDenied && b.On == string(domain.TaskWaitResult) {
+		if _, _, nativeErr := observerNativeActor(c); nativeErr != nil {
+			return handleError(c, nativeErr)
+		}
+	}
+	if targetDenied && ((b.On != string(domain.TaskWaitCard) && b.On != string(domain.TaskWaitResult)) || actorID == uuid.Nil || actorType != domain.ActorTypeAgent) {
 		return c.JSON(http.StatusNotFound, apierror.NotFoundWithDetails("Task", "target_task_id names no card you can read"))
 	}
+	common := b.common()
+	common.Fence = fence
+	common.Receipt = idemReceipt(c, domain.IdemRouteTaskWait, id)
 	res, err := h.svc.WaitFor(c.Request().Context(), id, service.WaitForInput{
 		DenySameWorkspaceTarget: targetDenied,
-		TurnCommon:              b.common(), On: b.On, TargetTaskID: b.TargetTaskID, TargetCondition: b.TargetCondition,
+		TurnCommon:              common, On: b.On, TargetTaskID: b.TargetTaskID, TargetCondition: b.TargetCondition,
 		Criterion: b.Criterion, VCSLinkID: b.VCSLinkID, Provider: b.Provider, ProjectPath: b.ProjectPath, MRIID: b.MRIID,
+		ResultName: b.ResultName, ResultHeadSHA: b.ResultHeadSHA, ResultPreviewRef: b.ResultPreviewRef, ResultPublisherID: b.ResultPublisherID,
 		PipelineID: b.PipelineID, RequiredJobs: b.RequiredJobs, Until: b.Until, UntilAt: b.UntilAt.Time,
 		EventRef: b.EventRef, Source: b.Source, Why: b.Why, Note: b.Note,
 		AfterSHA: b.AfterSHA, AfterPipelineID: b.AfterPipelineID, AfterStatus: b.AfterStatus,
 		Registration: b.Registration, RegistrationRef: b.RegistrationRef,
 	})
 	if err != nil {
+		if done, answer := replayAfterRefusal(c, err, domain.IdemRouteTaskWait, id, replay); done {
+			return answer
+		}
 		return turnError(c, err)
 	}
 	return c.JSON(http.StatusCreated, res)
@@ -226,8 +313,21 @@ func (h *TurnCommandHandler) ContinueNext(c echo.Context) error {
 	if err != nil {
 		return c.JSON(http.StatusBadRequest, bodyError(err))
 	}
-	res, err := h.svc.ContinueNext(c.Request().Context(), id, b.common(), b.Note)
+	replay := renderWritten[domain.TurnCommandResult](c, http.StatusOK, nil)
+	if done, answer := replayWritten(c, domain.IdemRouteTaskNext, id, replay); done {
+		return answer
+	}
+	common := b.common()
+	common.Fence, err = checkoutBoundFenceFromRequest(c, id)
 	if err != nil {
+		return handleError(c, err)
+	}
+	common.Receipt = idemReceipt(c, domain.IdemRouteTaskNext, id)
+	res, err := h.svc.ContinueNext(c.Request().Context(), id, common, b.Note)
+	if err != nil {
+		if done, answer := replayAfterRefusal(c, err, domain.IdemRouteTaskNext, id, replay); done {
+			return answer
+		}
 		return turnError(c, err)
 	}
 	return c.JSON(http.StatusOK, res)

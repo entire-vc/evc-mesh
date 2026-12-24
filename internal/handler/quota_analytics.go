@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -14,7 +15,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
@@ -109,12 +110,7 @@ func (h *RuntimeHandler) QuotaAnalytics(c echo.Context) error {
 		return handleError(c, err)
 	}
 	if !allowed {
-		return c.JSON(http.StatusForbidden, struct {
-			Code         int             `json:"code"`
-			ErrorCode    string          `json:"error_code"`
-			Message      string          `json:"message"`
-			Capabilities map[string]bool `json:"capabilities"`
-		}{http.StatusForbidden, apierror.CodeForbidden, "quota analytics require a workspace owner or admin", map[string]bool{"quota": false}})
+		return quotaForbidden(c)
 	}
 	now := time.Now()
 	q, err := parseQuotaQuery(c, now)
@@ -130,6 +126,35 @@ func (h *RuntimeHandler) QuotaAnalytics(c echo.Context) error {
 		return writeQuotaCSV(c, out)
 	}
 	return c.JSON(http.StatusOK, out)
+}
+
+// QuotaCurrent returns the current Runner quota windows by canonical pool.
+func (h *RuntimeHandler) QuotaCurrent(c echo.Context) error {
+	c.Response().Header().Set(echo.HeaderCacheControl, "private, no-store")
+	ws, err := runtimeWorkspace(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	pools, err := h.repo.QuotaCurrent(c.Request().Context(), ws, runtimeActor(c))
+	if err != nil {
+		var denied *apierror.Error
+		if errors.As(err, &denied) && denied.Code == http.StatusForbidden {
+			return quotaForbidden(c)
+		}
+		return handleError(c, err)
+	}
+	return c.JSON(http.StatusOK, struct {
+		Pools []repository.CurrentQuotaPool `json:"pools"`
+	}{Pools: pools})
+}
+
+func quotaForbidden(c echo.Context) error {
+	return c.JSON(http.StatusForbidden, struct {
+		Code         int             `json:"code"`
+		ErrorCode    string          `json:"error_code"`
+		Message      string          `json:"message"`
+		Capabilities map[string]bool `json:"capabilities"`
+	}{http.StatusForbidden, apierror.CodeForbidden, "quota analytics require a workspace owner or admin", map[string]bool{"quota": false}})
 }
 
 func quotaQueryList(c echo.Context, name string) []string {
@@ -276,7 +301,7 @@ type quotaGroup struct {
 
 // quotaGroups maps the pools onto catalog accounts. A pool shared by several
 // accounts feeds each of them; a pool no account lists keeps its pool_ref.
-func quotaGroups(data *postgres.QuotaAnalyticsData) []quotaGroup {
+func quotaGroups(data *repository.QuotaAnalyticsData) []quotaGroup {
 	index := map[string]int{}
 	var groups []quotaGroup
 	add := func(key, provider, pool string) {
@@ -326,16 +351,16 @@ func quotaGroups(data *postgres.QuotaAnalyticsData) []quotaGroup {
 // reason. The account's current value is the newest observation of the asked
 // window among its pools; its line and peak are the largest share of its
 // pools in a bucket.
-func buildQuotaAnalytics(q quotaQuery, data *postgres.QuotaAnalyticsData, now time.Time) quotaAnalytics {
+func buildQuotaAnalytics(q quotaQuery, data *repository.QuotaAnalyticsData, now time.Time) quotaAnalytics {
 	out := quotaAnalytics{Query: q, Buckets: quotaBuckets(q), Series: []quotaSeries{}, Rows: []quotaRow{}, Capabilities: map[string]bool{"quota": true}}
 	if q.Accounts == nil {
 		out.Query.Accounts = []string{}
 	}
-	latest := map[string][]postgres.QuotaLatest{}
+	latest := map[string][]repository.QuotaLatest{}
 	for _, l := range data.Latest {
 		latest[l.Pool] = append(latest[l.Pool], l)
 	}
-	history := map[string][]postgres.QuotaHour{}
+	history := map[string][]repository.QuotaHour{}
 	for _, h := range data.History {
 		history[h.Pool] = append(history[h.Pool], h)
 	}
@@ -345,8 +370,8 @@ func buildQuotaAnalytics(q quotaQuery, data *postgres.QuotaAnalyticsData, now ti
 			continue
 		}
 		row := quotaRow{Account: g.key, Provider: g.provider}
-		var cur *postgres.QuotaLatest
-		others := map[string]postgres.QuotaLatest{}
+		var cur *repository.QuotaLatest
+		others := map[string]repository.QuotaLatest{}
 		for _, pool := range g.pools {
 			for i, l := range latest[pool] {
 				// 7d and 1w are one week.
@@ -395,7 +420,7 @@ func buildQuotaAnalytics(q quotaQuery, data *postgres.QuotaAnalyticsData, now ti
 		}
 		// The account's hour is the largest share of its pools in that hour.
 		// Keyed by the instant, so one hour counts once however many pools have it.
-		hours := map[int64]postgres.QuotaHour{}
+		hours := map[int64]repository.QuotaHour{}
 		for _, pool := range g.pools {
 			for _, h := range history[pool] {
 				prev, seen := hours[h.Hour.Unix()]
@@ -438,7 +463,7 @@ func buildQuotaAnalytics(q quotaQuery, data *postgres.QuotaAnalyticsData, now ti
 
 // quotaNewer orders observations of one window: the newest wins, then the
 // smaller controller and pool, so the choice never depends on read order.
-func quotaNewer(a, b postgres.QuotaLatest) bool {
+func quotaNewer(a, b repository.QuotaLatest) bool {
 	if !a.ObservedAt.Equal(b.ObservedAt) {
 		return a.ObservedAt.After(b.ObservedAt)
 	}
@@ -450,7 +475,7 @@ func quotaNewer(a, b postgres.QuotaLatest) bool {
 
 // quotaOtherWindows lists every window of the account except the asked one,
 // the newest observation of each, named windows first.
-func quotaOtherWindows(others map[string]postgres.QuotaLatest) []quotaOtherWindow {
+func quotaOtherWindows(others map[string]repository.QuotaLatest) []quotaOtherWindow {
 	out := []quotaOtherWindow{}
 	for _, l := range others {
 		o := quotaOtherWindow{Window: domain.NormalizeQuotaWindow(l.WindowRaw), WindowRaw: l.WindowRaw, Status: l.Status}

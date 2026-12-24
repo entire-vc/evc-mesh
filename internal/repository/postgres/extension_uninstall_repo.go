@@ -53,6 +53,9 @@ func (r *ExtensionUninstallRepo) Uninstall(ctx context.Context, extensionID stri
 	if row.Source == domain.ExtensionSourceBuiltin || extensions.IsSystemPart(row.ExtensionID) {
 		return nil, apierror.Conflict("a built-in extension cannot be uninstalled; turn it off instead")
 	}
+	if row.HasPrivateAdmissionPin() {
+		return nil, apierror.Conflict("an extension pinned by a private admission cannot be uninstalled")
+	}
 	if m, perr := extensions.ParseManifest(row.Manifest); perr == nil && m.Kind == "theme" {
 		return nil, apierror.Conflict("a theme is removed on the themes page (DELETE /instance/themes/{id})")
 	}

@@ -140,6 +140,9 @@ func (s *Service) prepareRepin(ctx context.Context, id string, req RepinRequest)
 	if row == nil {
 		return nil, apierror.NotFound("extension")
 	}
+	if row.HasPrivateAdmissionPin() {
+		return nil, apierror.Conflict("the extension is pinned by a private admission; repository re-pin is refused")
+	}
 	if row.Source != domain.ExtensionSourceRepo {
 		return nil, apiErr(http.StatusConflict, CodeNotRepoInstall, fmt.Sprintf("%s is installed from %s, not from a repository", id, row.Source))
 	}
@@ -232,6 +235,8 @@ func (s *Service) Repin(ctx context.Context, actor uuid.UUID, id string, req Rep
 	}
 	if row, err := s.Installed.Get(ctx, id); err != nil {
 		return nil, err
+	} else if row != nil && row.HasPrivateAdmissionPin() {
+		return nil, apierror.Conflict("the extension is pinned by a private admission; repository re-pin is refused")
 	} else if row != nil && row.Source == domain.ExtensionSourceRepo && (row.Version != req.ExpectedVersion || row.CommitSHA != req.ExpectedCommitSHA) {
 		return nil, apiErr(http.StatusConflict, CodeStateChanged,
 			fmt.Sprintf("the extension is now %s at %s; plan again", row.Version, row.CommitSHA))

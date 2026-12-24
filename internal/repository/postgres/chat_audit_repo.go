@@ -5,11 +5,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
@@ -29,10 +29,12 @@ const (
 	chatAuditMessageLimit = 200
 	chatAuditEventLimit   = 500
 	// ChatAuditMemoryMaxLimit caps one page of memory-write rows.
-	ChatAuditMemoryMaxLimit = 200
+	ChatAuditMemoryMaxLimit = repository.ChatAuditMemoryMaxLimit
 )
 
 type ChatAuditRepo struct{ db *sqlx.DB }
+
+var _ repository.ChatAuditRepository = (*ChatAuditRepo)(nil)
 
 func NewChatAuditRepo(db *sqlx.DB) *ChatAuditRepo { return &ChatAuditRepo{db: db} }
 
@@ -54,92 +56,17 @@ func (r *ChatAuditRepo) authorize(ctx context.Context, actor UserRuntimeActor, w
 	return err
 }
 
-// ChatAuditTurn is one turn with the fields that explain where it is stuck.
-// State is the turn lifecycle (turn.state), distinct from the message status
-// and from the event kind.
-type ChatAuditTurn struct {
-	ID              uuid.UUID  `json:"id" db:"id"`
-	State           string     `json:"state" db:"state"`
-	RunnerID        *uuid.UUID `json:"runner_id" db:"runner_id"`
-	Attempt         int        `json:"attempt" db:"attempt"`
-	ExecutionEpoch  *int64     `json:"execution_epoch" db:"execution_epoch"`
-	SessionID       *string    `json:"session_id" db:"session_id"`
-	LeaseUntil      *time.Time `json:"lease_until" db:"lease_until"`
-	LeaseLive       bool       `json:"lease_live" db:"lease_live"`
-	ExpiresAt       time.Time  `json:"expires_at" db:"expires_at"`
-	FirstClaimedAt  *time.Time `json:"first_claimed_at" db:"first_claimed_at"`
-	StartedAt       *time.Time `json:"started_at" db:"started_at"`
-	FinishedAt      *time.Time `json:"finished_at" db:"finished_at"`
-	CancelRequested bool       `json:"cancel_requested" db:"cancel_requested"`
-	CancelAt        *time.Time `json:"cancel_requested_at" db:"cancel_requested_at"`
-	StopReason      *string    `json:"stop_reason" db:"stop_reason"`
-	ErrorCode       *string    `json:"error_code" db:"error_code"`
-	LastSeq         int        `json:"last_seq" db:"last_seq"`
-	TerminalSeq     *int       `json:"terminal_seq" db:"terminal_seq"`
-	Model           *string    `json:"model" db:"model"`
-	CreatedAt       time.Time  `json:"created_at" db:"created_at"`
-}
+type ChatAuditTurn = repository.ChatAuditTurn
 
-// ChatAuditMessage is message metadata. Status is message.status; the body is
-// never read, only its length.
-type ChatAuditMessage struct {
-	ID         uuid.UUID  `json:"id" db:"id"`
-	Role       string     `json:"role" db:"role"`
-	Status     string     `json:"status" db:"status"`
-	TurnID     *uuid.UUID `json:"turn_id" db:"turn_id"`
-	ErrorCode  *string    `json:"error_code" db:"error_code"`
-	Truncated  bool       `json:"truncated" db:"truncated"`
-	BodyLength int        `json:"body_length" db:"body_length"`
-	CreatedAt  time.Time  `json:"created_at" db:"created_at"`
-}
+type ChatAuditMessage = repository.ChatAuditMessage
 
-// ChatAuditCommand is a stop_session / delete_transcript order and its ack.
-type ChatAuditCommand struct {
-	ID        uuid.UUID  `json:"id" db:"id"`
-	Kind      string     `json:"kind" db:"kind"`
-	RunnerID  *uuid.UUID `json:"runner_id" db:"runner_id"`
-	SessionID *string    `json:"session_id" db:"session_id"`
-	State     string     `json:"state" db:"state"`
-	Attempts  int        `json:"attempts" db:"attempts"`
-	CreatedAt time.Time  `json:"created_at" db:"created_at"`
-	ExpiresAt time.Time  `json:"expires_at" db:"expires_at"`
-}
+type ChatAuditCommand = repository.ChatAuditCommand
 
-// ChatAuditSessionToken is a chat-session token row, without the hash.
-type ChatAuditSessionToken struct {
-	ChatSessionID  uuid.UUID  `json:"chat_session_id" db:"chat_session_id"`
-	RunnerID       string     `json:"runner_id" db:"runner_id"`
-	ExecutionEpoch int64      `json:"execution_epoch" db:"execution_epoch"`
-	IssuedAt       time.Time  `json:"issued_at" db:"issued_at"`
-	ExpiresAt      time.Time  `json:"expires_at" db:"expires_at"`
-	RevokedAt      *time.Time `json:"revoked_at" db:"revoked_at"`
-	RevokedReason  *string    `json:"revoked_reason" db:"revoked_reason"`
-	Live           bool       `json:"live" db:"live"`
-}
+type ChatAuditSessionToken = repository.ChatAuditSessionToken
 
-// ChatAuditKindCount is how many tool events of one kind a thread has.
-type ChatAuditKindCount struct {
-	Kind  string `json:"kind" db:"kind"`
-	Count int    `json:"count" db:"count"`
-}
+type ChatAuditKindCount = repository.ChatAuditKindCount
 
-// ChatThreadAudit is GET /workspaces/{ws}/chat/audit/threads/{thread}.
-type ChatThreadAudit struct {
-	ThreadID       uuid.UUID               `json:"thread_id"`
-	ProjectID      uuid.UUID               `json:"project_id"`
-	AgentID        uuid.UUID               `json:"agent_id"`
-	UserID         uuid.UUID               `json:"user_id"`
-	ExecutionEpoch int64                   `json:"execution_epoch"`
-	Deleted        bool                    `json:"deleted"`
-	Runtime        map[string]any          `json:"runtime"`
-	LiveSessions   int                     `json:"agent_live_sessions"`
-	Turns          []ChatAuditTurn         `json:"turns"`
-	Messages       []ChatAuditMessage      `json:"messages"`
-	EventKinds     []ChatAuditKindCount    `json:"event_kinds"`
-	Commands       []ChatAuditCommand      `json:"commands"`
-	SessionTokens  []ChatAuditSessionToken `json:"session_tokens"`
-	StoppedSession []uuid.UUID             `json:"stopped_sessions"`
-}
+type ChatThreadAudit = repository.ChatThreadAudit
 
 // runtimeAuditKeys are the only keys of thread.runtime that leave the server:
 // process addressing, nothing that carries content.
@@ -236,40 +163,11 @@ func pickRuntime(raw json.RawMessage) map[string]any {
 	return out
 }
 
-// ChatAgentSessions is GET /workspaces/{ws}/chat/audit/agents/{agent}/sessions.
-type ChatAgentSessions struct {
-	AgentID        uuid.UUID `json:"agent_id"`
-	MaxConcurrent  int       `json:"max_concurrent_tasks"`
-	ClaimedTurns   int       `json:"claimed_turns"`
-	StreamingTurns int       `json:"streaming_turns"`
-	QueuedTurns    int       `json:"queued_turns"`
-	// LeaseLapsed counts claimed|streaming turns whose lease has already run
-	// out: sessions the server still counts as live but nobody renews.
-	LeaseLapsed    int                `json:"lease_lapsed_turns"`
-	LiveTokens     int                `json:"live_session_tokens"`
-	Runners        []ChatAuditRunner  `json:"runners"`
-	ActiveTurns    []ChatAuditTurnRef `json:"active_turns"`
-	NextExpiryAt   *time.Time         `json:"next_queued_expiry_at"`
-	NextLeaseEndAt *time.Time         `json:"next_lease_end_at"`
-}
+type ChatAgentSessions = repository.ChatAgentSessions
 
-// ChatAuditRunner is a registered runner credential of the agent (no hash).
-type ChatAuditRunner struct {
-	ID         uuid.UUID  `json:"id" db:"id"`
-	Name       string     `json:"name" db:"name"`
-	CreatedAt  time.Time  `json:"created_at" db:"created_at"`
-	LastSeenAt *time.Time `json:"last_seen_at" db:"last_seen_at"`
-	RevokedAt  *time.Time `json:"revoked_at" db:"revoked_at"`
-}
+type ChatAuditRunner = repository.ChatAuditRunner
 
-// ChatAuditTurnRef points at a live turn without repeating its detail.
-type ChatAuditTurnRef struct {
-	TurnID     uuid.UUID  `json:"turn_id" db:"turn_id"`
-	ThreadID   uuid.UUID  `json:"thread_id" db:"thread_id"`
-	State      string     `json:"state" db:"state"`
-	RunnerID   *uuid.UUID `json:"runner_id" db:"runner_id"`
-	LeaseUntil *time.Time `json:"lease_until" db:"lease_until"`
-}
+type ChatAuditTurnRef = repository.ChatAuditTurnRef
 
 // AgentSessions counts the live chat sessions of one agent and lists them.
 func (r *ChatAuditRepo) AgentSessions(ctx context.Context, actor UserRuntimeActor, ws, agent uuid.UUID) (*ChatAgentSessions, error) {
@@ -314,32 +212,10 @@ func (r *ChatAuditRepo) AgentSessions(ctx context.Context, actor UserRuntimeActo
 	return out, nil
 }
 
-// ChatMemoryWrite is one memory revision written by an agent inside a chat
-// session. Attribution is DERIVED, not recorded: memory_revisions carries only
-// the acting agent, so thread/user/session come from the chat-session token of
-// that agent that was live at the write time, and the turn from the thread's
-// turn that was running then. "attribution" says so on every row; a write the
-// same agent made outside chat during an open session window is
-// indistinguishable and is listed too.
-type ChatMemoryWrite struct {
-	RevisionID    uuid.UUID  `json:"revision_id" db:"revision_id"`
-	MemoryID      uuid.UUID  `json:"memory_id" db:"memory_id"`
-	Version       int        `json:"version" db:"version"`
-	Action        string     `json:"action" db:"action"`
-	Scope         *string    `json:"scope" db:"scope"`
-	ProjectID     *uuid.UUID `json:"project_id" db:"project_id"`
-	HasReason     bool       `json:"has_reason" db:"has_reason"`
-	ActorAgentID  uuid.UUID  `json:"actor_agent_id" db:"actor_agent_id"`
-	WrittenAt     time.Time  `json:"written_at" db:"written_at"`
-	ChatThreadID  uuid.UUID  `json:"chat_thread_id" db:"chat_thread_id"`
-	ChatSessionID uuid.UUID  `json:"chat_session_id" db:"chat_session_id"`
-	UserID        uuid.UUID  `json:"initiated_by_user_id" db:"initiated_by_user_id"`
-	TurnID        *uuid.UUID `json:"turn_id" db:"turn_id"`
-	Attribution   string     `json:"attribution" db:"-"`
-}
+type ChatMemoryWrite = repository.ChatMemoryWrite
 
 // ChatAttributionDerived marks attribution inferred from the session window.
-const ChatAttributionDerived = "derived_from_session_window"
+const ChatAttributionDerived = repository.ChatAttributionDerived
 
 // MemoryWrites lists chat-session memory writes, newest first, optionally of one
 // thread. Neither memory content nor key is returned: scope, version and ids only.
@@ -389,32 +265,11 @@ func (r *ChatAuditRepo) MemoryWrites(ctx context.Context, actor UserRuntimeActor
 	return rows, nil
 }
 
-// ChatAuditEvent is one "agent is working" event, without its label text.
-type ChatAuditEvent struct {
-	TurnID      uuid.UUID `json:"turn_id" db:"turn_id"`
-	Seq         int       `json:"seq" db:"seq"`
-	Kind        string    `json:"kind" db:"kind"`
-	LabelLength int       `json:"label_length" db:"label_length"`
-	CreatedAt   time.Time `json:"created_at" db:"created_at"`
-}
+type ChatAuditEvent = repository.ChatAuditEvent
 
-// ChatAuditAttachment is attachment metadata, without key or file name.
-type ChatAuditAttachment struct {
-	ID         uuid.UUID  `json:"id" db:"id"`
-	MessageID  *uuid.UUID `json:"message_id" db:"message_id"`
-	Mime       string     `json:"mime" db:"mime"`
-	Size       int64      `json:"size" db:"size"`
-	Uploaded   bool       `json:"uploaded" db:"uploaded"`
-	CreatedAt  time.Time  `json:"created_at" db:"created_at"`
-	UploadedAt *time.Time `json:"uploaded_at" db:"uploaded_at"`
-}
+type ChatAuditAttachment = repository.ChatAuditAttachment
 
-// ChatThreadEvents is GET /workspaces/{ws}/chat/audit/threads/{thread}/events.
-type ChatThreadEvents struct {
-	ThreadID    uuid.UUID             `json:"thread_id"`
-	Events      []ChatAuditEvent      `json:"events"`
-	Attachments []ChatAuditAttachment `json:"attachments"`
-}
+type ChatThreadEvents = repository.ChatThreadEvents
 
 // ThreadEvents lists extension-event metadata of a thread: tool events and
 // attachments, no body, label, key or file name.

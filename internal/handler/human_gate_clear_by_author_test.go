@@ -132,7 +132,7 @@ func TestClearHumanGate_ForeignAPIArm_Refused(t *testing.T) {
 }
 
 // TestClearHumanGate_MarkerArmedGate_StillRefusedEvenForItsOwner is the control the
-// card names as load-bearing (AC3): a real "❓ Blocking @pavel" ask must NOT become
+// card names as load-bearing (AC3): a real "❓ Blocking @owner" ask must NOT become
 // clearable by an agent key. Its owner is the actor here — the most favourable case a
 // widening would exploit — and the refusal must still stand, because that ask has its
 // own exit and this endpoint is not it.

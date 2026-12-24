@@ -27,7 +27,8 @@ const taskWaitCols = `id, task_id, agent_id, session_id, kind, target_task_id, t
 	until_at_offset, evidence_status, after_sha, after_pipeline_id, after_status, registration,
 	registration_ref, addressee, question, created_at, resolved_at, resolution, resolved_by, resolve_cause, server_observed,
 	dependency_id, dependency_generation, dependency_owned,
-	criterion, released_by, target_status, target_closed_by, target_closed_at`
+	criterion, released_by, target_status, target_closed_by, target_closed_at,
+	result_name, result_head_sha, result_preview_ref, result_publisher_id, result_manifest, result_observer_grant_id`
 
 // TaskWaitRepo implements repository.TaskWaitRepository.
 type TaskWaitRepo struct {
@@ -71,7 +72,7 @@ func (r *TaskWaitRepo) GetActive(ctx context.Context, taskID uuid.UUID, agentID 
 func (r *TaskWaitRepo) Resolve(ctx context.Context, id uuid.UUID, resolution domain.WaitResolution) (bool, error) {
 	res, err := r.db.ExecContext(ctx, `
 		UPDATE task_waits SET resolved_at = now(), resolution = $2
-		 WHERE id = $1 AND resolved_at IS NULL`, id, resolution)
+		 WHERE id = $1 AND resolved_at IS NULL AND kind <> 'shared_result'`, id, resolution)
 	if err != nil {
 		return false, err
 	}
@@ -109,6 +110,15 @@ func (r *TaskWaitRepo) ResolveWithCause(ctx context.Context, taskID, waitID uuid
 		return nil, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Declaration/supersede and claim take the receiver before the wait.
+	// Cancellation uses that order too, including the runtime-state update.
+	var receiver uuid.UUID
+	if lockErr := tx.GetContext(ctx, &receiver, `SELECT id FROM tasks WHERE id=$1 FOR NO KEY UPDATE`, taskID); lockErr != nil {
+		if errors.Is(lockErr, sql.ErrNoRows) {
+			return nil, false, apierror.NotFound("Wait")
+		}
+		return nil, false, lockErr
+	}
 	var w domain.TaskWait
 	err = tx.GetContext(ctx, &w, `SELECT `+taskWaitCols+` FROM task_waits WHERE id = $1 AND task_id = $2 FOR UPDATE`, waitID, taskID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -116,6 +126,9 @@ func (r *TaskWaitRepo) ResolveWithCause(ctx context.Context, taskID, waitID uuid
 	}
 	if err != nil {
 		return nil, false, err
+	}
+	if w.Kind == domain.TaskWaitSharedResult {
+		return nil, false, apierror.NotFound("Wait")
 	}
 	if w.ResolvedAt != nil {
 		return &w, false, nil
@@ -249,9 +262,9 @@ func (r *DecisionRequestRepo) Withdraw(ctx context.Context, id uuid.UUID) (bool,
 // agent of that workspace — its home or an active grant (workspaceAgentSQL,
 // alias a, $2); a revoked grant empties the list. The partial index
 // idx_decision_requests_to_open serves the to_agent_id/state filter.
-func (r *DecisionRequestRepo) ListOpenForAgent(ctx context.Context, agentID, workspaceID uuid.UUID, limit int) ([]domain.InboxDecisionRequest, error) {
+func (r *DecisionRequestRepo) ListOpenForAgent(ctx context.Context, agentID, workspaceID uuid.UUID, limit int, after *domain.DecisionInboxCursor) ([]domain.InboxDecisionRequest, error) {
 	out := []domain.InboxDecisionRequest{}
-	err := r.db.SelectContext(ctx, &out, `
+	query := `
 		SELECT d.id, d.task_id, d.question, d.state, d.created_at,
 		       fa.id AS "from_agent.id", fa.name AS "from_agent.name", fa.slug AS "from_agent.slug",
 		       t.id AS "task.id", t.title AS "task.title", t.project_id AS "task.project_id",
@@ -263,9 +276,14 @@ func (r *DecisionRequestRepo) ListOpenForAgent(ctx context.Context, agentID, wor
 		  JOIN projects p ON p.id = t.project_id AND p.deleted_at IS NULL
 		  JOIN task_statuses s ON s.id = t.status_id
 		 WHERE d.to_agent_id = $1 AND d.state = 'open' AND p.workspace_id = $2
-		   AND `+workspaceAgentSQL+`
-		 ORDER BY d.created_at, d.id
-		 LIMIT $3`, agentID, workspaceID, limit)
+		   AND ` + workspaceAgentSQL
+	args := []any{agentID, workspaceID, limit}
+	if after != nil {
+		query += ` AND (d.created_at, d.id) > ($4, $5)`
+		args = append(args, after.CreatedAt, after.ID)
+	}
+	query += ` ORDER BY d.created_at, d.id LIMIT $3`
+	err := r.db.SelectContext(ctx, &out, query, args...)
 	return out, err
 }
 

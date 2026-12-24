@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test, expect, type BrowserContext, type Page, type Response } from "@playwright/test";
 import { loginWithRetry } from "../e2e/auth-helper";
-import { isFixtureOrigin, assertAddress, assertCsp, assertExactTabs, assertFrameText, assertHistoryDelta, assertMarkerEqual, assertNoHScroll, assertRealReload, assertTabs } from "./asserts";
+import { isFixtureOrigin, MESH_ORIGIN, assertAddress, assertCsp, assertExactTabs, assertFrameText, assertHistoryDelta, assertMarkerEqual, assertNoHScroll, assertRealReload, assertTabs } from "./asserts";
 
 /**
  * Scenarios 1-4 of Mesh Doc e2e-reference-ext-project-view and S5-S7 (real reload,
@@ -14,11 +14,11 @@ import { isFixtureOrigin, assertAddress, assertCsp, assertExactTabs, assertFrame
  * The iframe URL carries a live token: it is never logged, stored in a trace/HAR or screenshot name.
  */
 const SCENARIO_VERSION = "reference-ext-project-view@2";
-const FIXTURE = process.env.E2E_REFEXT_ORIGIN ?? "https://reference-extension.example.invalid";
-const WS = "reference-ext-qa";
-const WS_ID = "00000000-0000-4000-8000-000000000001";
-const A = { slug: "refext-qa-a", id: "00000000-0000-4000-8000-000000000002" };
-const B = { slug: "refext-qa-b", id: "00000000-0000-4000-8000-000000000003" };
+const FIXTURE = process.env.E2E_REFEXT_ORIGIN ?? "https://refext-62cd251e.66-151-34-194.sslip.io";
+const WS = "refext-qa-62cd251e";
+const WS_ID = "994fac57-87bc-4192-94af-c457a3716f5e";
+const A = { slug: "refext-qa-a", id: "3c8d9fc4-bda2-4933-9f69-97475127675d" };
+const B = { slug: "refext-qa-b", id: "4e0a65ca-7846-46ec-83ff-75fb45eb3aaf" };
 const EXT_PATH = (p: string) => `/w/${WS}/p/${p}/x/reference-ext/reports#monthly`;
 
 test.describe.configure({ mode: "serial" });
@@ -101,10 +101,13 @@ async function openOverflow() {
   }).toPass({ timeout: 15_000 });
 }
 
+let refextEmail = "";
+
 test.beforeAll(async ({ browser }, info) => {
   const email = process.env.E2E_REFEXT_EMAIL;
   const password = process.env.E2E_REFEXT_PASSWORD;
   if (!email || !password) throw new Error("[setup] E2E_REFEXT_EMAIL / E2E_REFEXT_PASSWORD are missing: FAIL SETUP, not a skip");
+  refextEmail = email;
   outDir = path.resolve("reference-ext-e2e", info.project.name);
   fs.mkdirSync(outDir, { recursive: true });
   log(`scenario ${SCENARIO_VERSION} viewport ${info.project.name} sha ${process.env.CI_COMMIT_SHA ?? "local"}`);
@@ -151,7 +154,7 @@ test.afterAll(async () => {
 
 test("red controls: the assert helpers fail on broken input", () => {
   expect(() => assertCsp("frame-ancestors *", undefined)).toThrow();
-  expect(() => assertCsp("frame-ancestors https://mesh.entire.host", "DENY")).toThrow();
+  expect(() => assertCsp(`frame-ancestors ${MESH_ORIGIN}`, "DENY")).toThrow();
   expect(() => assertCsp(undefined, undefined)).toThrow();
   // origin control: same prefix + a foreign host (or port) must not count as the fixture
   expect(isFixtureOrigin(new URL("https://fx.example.invalid/mesh/ui"), "https://fx.example.invalid")).toBe(true);
@@ -198,7 +201,7 @@ test("S1: project A has the Reference tab and real iframe content", async ({}, i
   expect(src.startsWith(`${FIXTURE}/mesh/ui/project/reports?token=`)).toBe(true);
   const text = await fl.locator("body").innerText();
   assertFrameText(text, [
-    "Reference project · user@example.com",
+    `Reference project · ${refextEmail}`,
     `Workspace ${WS_ID}`,
     `project ${A.id}`,
     "Monthly report",
@@ -219,7 +222,7 @@ test("S2: project B has no Reference tab", async ({}, info) => {
   await spaNav(`/w/${WS}/p/${B.slug}`);
   await expect(page).toHaveURL(new RegExp(`/p/${B.slug}$`));
   const mobile = info.project.name === "393";
-  const wantTabs = mobile ? ["Board", "List", "Dependencies"] : ["Board", "List", "Dependencies", "Docs", "Updates"];
+  const wantTabs = mobile ? ["Board", "List", "Dependencies"] : ["Board", "List", "Dependencies", "Calendar", "Docs"];
   // The URL changes before project B renders: poll until the strip stops showing project A's tabs, then assert the exact set.
   await expect.poll(async () => (await stripTabs()).join("|"), { timeout: 30_000 }).toBe(wantTabs.join("|"));
   const names = await stripTabs();
@@ -266,7 +269,7 @@ test("S5: real reload keeps URL, section, workspace/project/user", async () => {
   assertAddress(await hostAddress(), EXT_PATH(A.slug), "after reload");
   await expect(frameBody().locator("body")).toContainText("Synthetic monthly report: October, 48 items closed", { timeout: 30_000 });
   const text = await frameBody().locator("body").innerText();
-  assertFrameText(text, ["Reference project · user@example.com", `Workspace ${WS_ID}`, `project ${A.id}`, "Monthly report", "Section: /reports#monthly"]);
+  assertFrameText(text, [`Reference project · ${refextEmail}`, `Workspace ${WS_ID}`, `project ${A.id}`, "Monthly report", "Section: /reports#monthly"]);
   log(`S5 after reload: nav ${reloaded.nav}, address ${await hostAddress()}, workspace/project/user as before`);
   await checkedShot("s5-after-reload");
 });

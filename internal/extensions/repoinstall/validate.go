@@ -76,8 +76,8 @@ func ValidateManifest(raw []byte) (extensions.Manifest, error) {
 	if verr := sch.Validate(inst); verr != nil {
 		return m, apiErr(400, CodeManifestInvalid, "mesh-extension.json does not match the manifest schema: "+firstLine(verr.Error()))
 	}
-	if !MeshAPICompatible(m.MeshAPI, extensions.ExtensionsAPIVersion) {
-		return m, apiErr(400, CodeIncompatible, fmt.Sprintf("incompatible: extension needs mesh_api %q, this Mesh provides %d", m.MeshAPI, extensions.ExtensionsAPIVersion))
+	if !MeshAPICompatibleHere(m.MeshAPI) {
+		return m, apiErr(400, CodeIncompatible, fmt.Sprintf("incompatible: extension needs mesh_api %q, this Mesh provides %s", m.MeshAPI, extensions.ExtensionsAPIFull))
 	}
 	return m, nil
 }
@@ -89,9 +89,13 @@ func firstLine(s string) string {
 	return s
 }
 
-// MeshAPICompatible reports whether version satisfies expr: space-separated
-// comparators (>=, <=, >, <, =, bare = equal), all of which must hold.
-func MeshAPICompatible(expr string, version int) bool {
+// MeshAPICompatible reports whether the extension API version major.minor
+// satisfies expr: space-separated comparators (>=, <=, >, <, =, bare = equal),
+// all of which must hold. A comparator without a minor ("<2", "=1") compares
+// the major only, so 1.1 satisfies ">=1 <2" and "=1" but not ">1"; one with a
+// minor (">=1.1") compares (major, minor), so ">=1.1 <2" holds on 1.1 and not
+// on 1.0 or 2.0.
+func MeshAPICompatible(expr string, major, minor int) bool {
 	fields := strings.Fields(expr)
 	if len(fields) == 0 {
 		return false
@@ -104,28 +108,62 @@ func MeshAPICompatible(expr string, version int) bool {
 				break
 			}
 		}
-		n, err := strconv.Atoi(f)
-		if err != nil {
+		wantMajor, wantMinor, hasMinor, ok := parseMeshAPI(f)
+		if !ok {
 			return false
 		}
-		ok := false
+		c := cmpInt(major, wantMajor)
+		if hasMinor && c == 0 {
+			c = cmpInt(minor, wantMinor)
+		}
 		switch op {
 		case ">=":
-			ok = version >= n
+			ok = c >= 0
 		case "<=":
-			ok = version <= n
+			ok = c <= 0
 		case ">":
-			ok = version > n
+			ok = c > 0
 		case "<":
-			ok = version < n
+			ok = c < 0
 		default:
-			ok = version == n
+			ok = c == 0
 		}
 		if !ok {
 			return false
 		}
 	}
 	return true
+}
+
+// MeshAPICompatibleHere is MeshAPICompatible against this Mesh's extension API.
+func MeshAPICompatibleHere(expr string) bool {
+	return MeshAPICompatible(expr, extensions.ExtensionsAPIVersion, extensions.ExtensionsAPIMinor)
+}
+
+// parseMeshAPI reads "MAJOR" or "MAJOR.MINOR" (non-negative decimal integers).
+func parseMeshAPI(s string) (major, minor int, hasMinor, ok bool) {
+	majS, minS, hasMinor := strings.Cut(s, ".")
+	major, err := strconv.Atoi(majS)
+	if err != nil || major < 0 || majS == "" || majS[0] == '+' || majS[0] == '-' {
+		return 0, 0, false, false
+	}
+	if hasMinor {
+		minor, err = strconv.Atoi(minS)
+		if err != nil || minor < 0 || minS == "" || minS[0] == '+' || minS[0] == '-' {
+			return 0, 0, false, false
+		}
+	}
+	return major, minor, hasMinor, true
+}
+
+func cmpInt(a, b int) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	}
+	return 0
 }
 
 // Capabilities flattens the declared permissions into "<group>:<value>" strings,

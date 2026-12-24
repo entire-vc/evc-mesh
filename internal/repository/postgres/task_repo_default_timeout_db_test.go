@@ -44,7 +44,7 @@ func TestTaskRepo_ArmHumanGate_AutoDefaultsDeadline_SoftWithDefault(t *testing.T
 	require.NoError(t, err)
 	require.NotNil(t, got.GateDeadline, "a soft gate with a stated default must get an auto-computed deadline")
 	// A fresh TaskRepo (SetDefaultGateTimeoutHours never called) must use the built-in
-	// default — DefaultGateTimeoutHours (24h, Pavel decision 2026-09-06;
+	// default — DefaultGateTimeoutHours (24h, policy decision 2026-09-06;
 	// the original spec said 72h, changed before ship) — not zero hours.
 	assert.False(t, got.GateDeadline.Before(before.Add(DefaultGateTimeoutHours*time.Hour-time.Second)))
 	assert.False(t, got.GateDeadline.After(after.Add(DefaultGateTimeoutHours*time.Hour+time.Second)))

@@ -130,10 +130,10 @@ export function readingOrder(items: readonly LayoutItem[]): LayoutItem[] {
  * Phone "up" / "down": swaps the item with its neighbour in reading order and re-flows the whole layout in that
  * order, each item keeping its own size. The desktop layout stays valid and now reads in the new order.
  */
-export function moveInOrder(items: LayoutItem[], id: string, dir: -1 | 1, cols = COLS_DESKTOP): LayoutItem[] {
+export function moveInOrder(items: LayoutItem[], id: string, dir: -1 | 1, cols = COLS_DESKTOP, neighbourId?: string): LayoutItem[] {
   const order = readingOrder(items);
   const i = order.findIndex((it) => it.id === id);
-  const j = i + dir;
+  const j = neighbourId ? order.findIndex((it) => it.id === neighbourId) : i + dir;
   if (i < 0 || j < 0 || j >= order.length) return items;
   [order[i], order[j]] = [order[j]!, order[i]!];
   const placed: LayoutItem[] = [];

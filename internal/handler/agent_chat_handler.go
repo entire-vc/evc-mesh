@@ -16,7 +16,6 @@ import (
 	"github.com/entire-vc/evc-mesh/internal/extensions/agentchat"
 	mw "github.com/entire-vc/evc-mesh/internal/middleware"
 	"github.com/entire-vc/evc-mesh/internal/repository"
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
 	"github.com/entire-vc/evc-mesh/internal/service"
 	"github.com/entire-vc/evc-mesh/internal/storage"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
@@ -27,11 +26,11 @@ import (
 // thread route runs the gate first (user JWT only, extension on, role allowed)
 // and then resolves the thread by the caller's own user id.
 type AgentChatHandler struct {
-	repo     *postgres.AgentChatRepo
+	repo     repository.AgentChatRepository
 	conns    repository.IntegrationRepository
 	projects repository.ProjectIntegrationRepository
 	events   ChatEvents
-	atts     *postgres.ChatAttachmentRepo
+	atts     repository.ChatAttachmentRepository
 	store    ChatAttachmentStore
 	hints    *redis.Client
 
@@ -40,7 +39,7 @@ type AgentChatHandler struct {
 
 // WithAttachments lets SendMessage confirm a presigned upload by looking the
 // object up in storage: the client PUTs straight to S3 and tells nobody.
-func (h *AgentChatHandler) WithAttachments(repo *postgres.ChatAttachmentRepo, store ChatAttachmentStore) *AgentChatHandler {
+func (h *AgentChatHandler) WithAttachments(repo repository.ChatAttachmentRepository, store ChatAttachmentStore) *AgentChatHandler {
 	h.atts, h.store = repo, store
 	return h
 }
@@ -90,7 +89,7 @@ func (h *AgentChatHandler) WithEvents(e ChatEvents) *AgentChatHandler {
 // publishTurnState sends chat.turn.state with the thread's header state read
 // after the change. If that read fails nothing is sent: a made-up state would
 // be worse than none, and the client re-reads the thread on reconnect.
-func (h *AgentChatHandler) publishTurnState(ctx context.Context, s *chatScope, thread uuid.UUID, turn postgres.ChatTurnRef) {
+func (h *AgentChatHandler) publishTurnState(ctx context.Context, s *chatScope, thread uuid.UUID, turn repository.ChatTurnRef) {
 	th, err := h.repo.GetThread(ctx, s.gate.WorkspaceID, s.project, s.user, thread)
 	if err != nil {
 		chatEmit("turn state session lookup", err)
@@ -103,7 +102,7 @@ func (h *AgentChatHandler) ref(s *chatScope, thread uuid.UUID) service.ChatThrea
 	return chatThreadRef(s.gate.WorkspaceID, s.project, thread, s.user)
 }
 
-func NewAgentChatHandler(repo *postgres.AgentChatRepo, conns repository.IntegrationRepository, projects repository.ProjectIntegrationRepository) *AgentChatHandler {
+func NewAgentChatHandler(repo repository.AgentChatRepository, conns repository.IntegrationRepository, projects repository.ProjectIntegrationRepository) *AgentChatHandler {
 	return &AgentChatHandler{repo: repo, conns: conns, projects: projects}
 }
 
@@ -117,7 +116,7 @@ func chatIDParam(c echo.Context, name string) (uuid.UUID, error) {
 
 // threadScope is the gate result plus the ids every thread route needs.
 type chatScope struct {
-	gate    *postgres.ChatGate
+	gate    *repository.ChatGate
 	project uuid.UUID
 	user    uuid.UUID
 }
@@ -143,7 +142,7 @@ func (h *AgentChatHandler) thread(c echo.Context) (*chatScope, uuid.UUID, error)
 	id, err := chatIDParam(c, "thread_id")
 	if err != nil {
 		// A malformed id names no thread: same answer as an unknown one.
-		return nil, uuid.Nil, postgres.ChatThreadNotFound()
+		return nil, uuid.Nil, repository.ChatThreadNotFound()
 	}
 	return s, id, nil
 }
@@ -273,21 +272,31 @@ func (h *AgentChatHandler) SendMessage(c echo.Context) error {
 	if err = h.confirmUploads(c.Request().Context(), s, id, body.AttachmentIDs); err != nil {
 		return handleError(c, err)
 	}
-	out, err := h.repo.SendMessage(c.Request().Context(), s.gate, s.project, s.user, id,
-		postgres.SendInput{ClientMessageID: body.ClientMessageID, Body: body.Body, AttachmentIDs: body.AttachmentIDs})
+	out, err := h.sendChatMessage(c.Request().Context(), s, id,
+		repository.SendInput{ClientMessageID: body.ClientMessageID, Body: body.Body, AttachmentIDs: body.AttachmentIDs})
 	if err != nil {
 		return handleError(c, err)
 	}
+	return c.JSON(http.StatusAccepted, out)
+}
+
+func (h *AgentChatHandler) sendChatMessage(ctx context.Context, s *chatScope, id uuid.UUID, input repository.SendInput) (*repository.ChatAccepted, error) {
+	out, err := h.repo.SendMessage(ctx, s.gate, s.project, s.user, id, input)
+	if err != nil {
+		return nil, err
+	}
+	if out.AgentID == uuid.Nil {
+		return out, nil // Idempotent replay, already published by the original send.
+	}
 	// After the commit: the woken claim must find the turn in the database.
-	if out.AgentID != uuid.Nil && out.Turn.State == "queued" {
-		service.PublishChatRunnerHint(c.Request().Context(), h.hints, out.AgentID, service.ChatHintTurn, out.Turn.ID)
+	if out.Turn.State == "queued" {
+		service.PublishChatRunnerHint(ctx, h.hints, out.AgentID, service.ChatHintTurn, out.Turn.ID)
 	}
 	if h.events != nil {
-		ctx := c.Request().Context()
 		chatEmit("message created", h.events.MessageCreated(ctx, h.ref(s, id), chatMessagePayload(out.Message)))
 		h.publishTurnState(ctx, s, id, out.Turn)
 	}
-	return c.JSON(http.StatusAccepted, out)
+	return out, nil
 }
 
 // StopTurn is POST .../threads/:thread_id/stop.
@@ -455,7 +464,7 @@ func (h *AgentChatHandler) PutProjectSettings(c echo.Context) error {
 		}
 		for _, a := range s.Agents {
 			if !served[a] {
-				return handleError(c, &apierror.Error{Code: http.StatusUnprocessableEntity, ErrorCode: postgres.ChatCodeAgentNA,
+				return handleError(c, &apierror.Error{Code: http.StatusUnprocessableEntity, ErrorCode: repository.ChatCodeAgentNA,
 					Message: "agent is not served by a runner of this workspace or is not a project member", Details: a.String()})
 			}
 		}

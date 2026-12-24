@@ -14,7 +14,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
@@ -27,10 +27,10 @@ type RepositoryAccessReader interface {
 // AgentRepositoryAccessHandler serves PUT /agents/{id}/repository-access, the
 // only write path of an agent's repository access.
 type AgentRepositoryAccessHandler struct {
-	repo *postgres.AgentRepositoryAccessRepo
+	repo repository.AgentRepositoryAccessRepository
 }
 
-func NewAgentRepositoryAccessHandler(repo *postgres.AgentRepositoryAccessRepo) *AgentRepositoryAccessHandler {
+func NewAgentRepositoryAccessHandler(repo repository.AgentRepositoryAccessRepository) *AgentRepositoryAccessHandler {
 	return &AgentRepositoryAccessHandler{repo: repo}
 }
 
@@ -62,7 +62,7 @@ func (h *AgentRepositoryAccessHandler) History(c echo.Context) error {
 	limit := 0
 	if raw := c.QueryParam("limit"); raw != "" {
 		if limit, err = strconv.Atoi(raw); err != nil || limit < 1 {
-			return handleError(c, apierror.BadRequest(fmt.Sprintf("limit must be between 1 and %d", postgres.RepositoryAccessHistoryMaxLimit)))
+			return handleError(c, apierror.BadRequest(fmt.Sprintf("limit must be between 1 and %d", repository.RepositoryAccessHistoryMaxLimit)))
 		}
 	}
 	page, err := h.repo.History(c.Request().Context(), agentID, limit, c.QueryParam("cursor"))
@@ -74,8 +74,8 @@ func (h *AgentRepositoryAccessHandler) History(c echo.Context) error {
 
 // decodeRepositoryAccessPut is strict: unknown fields, a missing or null
 // expected_revision or repositories, and trailing data are refused.
-func decodeRepositoryAccessPut(c echo.Context) (postgres.AgentRepositoryAccessPut, error) {
-	var in postgres.AgentRepositoryAccessPut
+func decodeRepositoryAccessPut(c echo.Context) (repository.AgentRepositoryAccessPut, error) {
+	var in repository.AgentRepositoryAccessPut
 	bad := apierror.BadRequest("body must be {expected_revision: int, repositories: [{provider, host, project_path}]}")
 	data, err := io.ReadAll(http.MaxBytesReader(c.Response(), c.Request().Body, 1<<20))
 	if err != nil {

@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -65,7 +65,7 @@ func (in *Installer) exactTarget(ctx context.Context, id, version string) (*Entr
 	if rel.ArtifactSHA256 == nil || *rel.ArtifactSHA256 == "" {
 		return nil, apiErr(http.StatusUnprocessableEntity, CodeDigest, "the catalog gives no artifact digest for this version")
 	}
-	if !repoinstall.MeshAPICompatible(rel.MeshAPI, extensions.ExtensionsAPIVersion) {
+	if !repoinstall.MeshAPICompatibleHere(rel.MeshAPI) {
 		return nil, apiErr(http.StatusUnprocessableEntity, repoinstall.CodeIncompatible, fmt.Sprintf("needs Mesh API %s", rel.MeshAPI))
 	}
 	return &e, nil
@@ -101,7 +101,7 @@ func (in *Installer) InstallExact(ctx context.Context, actor uuid.UUID, id, vers
 		details, _ := json.Marshal(map[string]any{"version": rel.Version, "commit_sha": rel.CommitSHA, "artifact_sha256": *rel.ArtifactSHA256,
 			"trust": e.Trust, "source": "catalog", "catalog_scope": ScopeScoped})
 		if jerr := in.Journal.AppendJournal(ctx, &domain.InstanceExtensionJournalEntry{ActorID: &actor, ExtensionID: id, Action: domain.InstanceJournalInstalled, Details: details}); jerr != nil {
-			log.Printf("[extensions] journal installed %s: %v", id, jerr)
+			slog.Warn("extension exact install journal append failed", "extension_id", id, "error", jerr)
 		}
 	}
 	if in.OnChange != nil {

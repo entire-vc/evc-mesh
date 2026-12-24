@@ -29,14 +29,14 @@ const full = {
 
 const card = (task: Task) => render(<TaskCard task={task} />).container.firstElementChild as HTMLElement;
 
-// Alex's markup of the board card anatomy (24.10): 6 and 7 gone, 18 and 9 take their places,
+// Board card anatomy markup (24.10): 6 and 7 gone, 18 and 9 take their places,
 // 15 gone, 4/5 move to the bottom row, 17 and 20 follow the delegation mark.
 describe("board card block order", () => {
   it("draws the counters row under the title, then the runtime row, labels, and the bottom row", () => {
     const el = card(full);
     const [titleRow, counters, runtime, labels, bottom] = Array.from(el.children);
     expect(titleRow!.textContent).toContain("Layout card");
-    expect(titleRow!.querySelector("svg.lucide-git-branch")).toBeNull(); // Alex 25.10: not beside the title
+    expect(titleRow!.querySelector("svg.lucide-git-branch")).toBeNull(); // 25.10: not beside the title
     expect(counters!.textContent).toMatch(/2/);
     expect(counters!.querySelector("svg.lucide-git-branch")).not.toBeNull();
     expect(runtime!.textContent).toBe("Working");

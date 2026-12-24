@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"sync"
 
@@ -106,9 +106,9 @@ func BootstrapInstanceSettings(ctx context.Context, repo repository.InstanceExte
 			switch {
 			case row != nil:
 			case src.DefaultOn:
-				log.Printf("[extensions] %s: no instance setting and no MESH_* env — enabled by default at instance level", src.ExtensionID)
+				slog.Info("extension enabled by default at instance level (no instance setting and no MESH_* env)", "extension_id", src.ExtensionID)
 			default:
-				log.Printf("[extensions] %s: no instance setting and no MESH_* env — disabled at instance level", src.ExtensionID)
+				slog.Info("extension disabled at instance level (no instance setting and no MESH_* env)", "extension_id", src.ExtensionID)
 			}
 			continue
 		}
@@ -126,7 +126,7 @@ func BootstrapInstanceSettings(ctx context.Context, repo repository.InstanceExte
 			return fmt.Errorf("instance settings %q: %w", src.ExtensionID, err)
 		}
 		if inserted {
-			log.Printf("[extensions] %s: instance setting created from MESH_* env (source=env)", src.ExtensionID)
+			slog.Info("extension instance setting created from MESH_* env", "extension_id", src.ExtensionID, "source", "env")
 		}
 	}
 	return nil
@@ -136,15 +136,27 @@ func BootstrapInstanceSettings(ctx context.Context, repo repository.InstanceExte
 // For one release an extension with no row but with env still resolves from
 // env, with a warning; the fallback is removed in the following release.
 type DBInstanceStore struct {
-	Repo    repository.InstanceExtensionSettingRepository
-	Cfg     *config.Config
-	Sources []EnvSource
+	Repo      repository.InstanceExtensionSettingRepository
+	Cfg       *config.Config
+	Sources   []EnvSource
+	GetStored func(context.Context, string) (*domain.InstanceExtensionSetting, error)
 
 	warned sync.Map
 }
 
 func (s *DBInstanceStore) InstanceSetting(ctx context.Context, extensionID string) (*InstanceSetting, error) {
-	row, err := s.Repo.Get(ctx, extensionID)
+	return s.instanceSetting(ctx, extensionID, s.Repo.Get)
+}
+
+func (s *DBInstanceStore) storedInstanceSetting(ctx context.Context, extensionID string) (*InstanceSetting, error) {
+	if s.GetStored == nil {
+		return s.InstanceSetting(ctx, extensionID)
+	}
+	return s.instanceSetting(ctx, extensionID, s.GetStored)
+}
+
+func (s *DBInstanceStore) instanceSetting(ctx context.Context, extensionID string, get func(context.Context, string) (*domain.InstanceExtensionSetting, error)) (*InstanceSetting, error) {
+	row, err := get(ctx, extensionID)
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +178,7 @@ func (s *DBInstanceStore) InstanceSetting(ctx context.Context, extensionID strin
 			return nil, nil
 		}
 		if _, dup := s.warned.LoadOrStore(extensionID, true); !dup {
-			log.Printf("[extensions] WARNING: настройка %s взята из env, перенесите в настройки инстанса", extensionID)
+			slog.Warn("настройка взята из env, перенесите в настройки инстанса", "extension_id", extensionID)
 		}
 		return &InstanceSetting{Settings: settings, Enabled: enabled}, nil
 	}

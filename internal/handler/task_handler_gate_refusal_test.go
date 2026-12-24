@@ -137,7 +137,7 @@ func TestGateRefusal_NoLiveMarker_SaysNoWithdrawalPathExists(t *testing.T) {
 
 // Both non-empty reasons are time-based: the withdrawal unlocks on its own.
 // The message must say "wait", because the natural reading of a refusal is
-// "do something else", and doing something else here means pinging Pavel.
+// "do something else", and doing something else here means pinging the workspace owner.
 func TestGateRefusal_ReaffirmPending_TellsOwnerToRetryNotEscalate(t *testing.T) {
 	me := uuid.New()
 	code, msg, updated := runGateRefusal(t, me, ownerInfo(me, "Gary", false, "reaffirm_pending"))

@@ -29,20 +29,31 @@ func TestValidateManifestFailures(t *testing.T) {
 
 func TestMeshAPICompatibleOperators(t *testing.T) {
 	cases := []struct {
-		expr string
-		ver  int
-		want bool
+		expr         string
+		major, minor int
+		want         bool
 	}{
-		{"", 1, false}, {"x", 1, false}, {">=x", 1, false},
-		{">=1", 1, true}, {">=2", 1, false},
-		{"<=1", 1, true}, {"<=0", 1, false},
-		{">0", 1, true}, {">1", 1, false},
-		{"<2", 1, true}, {"<1", 1, false},
-		{"=1", 1, true}, {"1", 1, true}, {"2", 1, false},
-		{">=1 <3", 2, true}, {">=1 <2", 2, false},
+		{"", 1, 0, false}, {"x", 1, 0, false}, {">=x", 1, 0, false},
+		{">=1", 1, 0, true}, {">=2", 1, 0, false},
+		{"<=1", 1, 0, true}, {"<=0", 1, 0, false},
+		{">0", 1, 0, true}, {">1", 1, 0, false},
+		{"<2", 1, 0, true}, {"<1", 1, 0, false},
+		{"=1", 1, 0, true}, {"1", 1, 0, true}, {"2", 1, 0, false},
+		{">=1 <3", 2, 0, true}, {">=1 <2", 2, 0, false},
+		// A comparator without a minor compares the major only.
+		{">=1 <2", 1, 1, true}, {"=1", 1, 1, true}, {"1", 1, 1, true},
+		{"<=1", 1, 1, true}, {">1", 1, 1, false}, {"<1", 1, 1, false},
+		// With a minor, (major, minor) is compared.
+		{">=1.1 <2", 1, 1, true}, {">=1.1 <2", 1, 0, false}, {">=1.1 <2", 2, 0, false},
+		{">=1.1", 1, 2, true}, {">=1.1", 2, 0, true}, {">1.0", 1, 1, true}, {">1.1", 1, 1, false},
+		{"<1.1", 1, 0, true}, {"<1.1", 1, 1, false}, {"<=1.1", 1, 1, true},
+		{"=1.1", 1, 1, true}, {"1.1", 1, 1, true}, {"=1.0", 1, 1, false}, {"<2.0", 1, 9, true},
+		// Malformed versions never match.
+		{">=1.", 1, 1, false}, {">=.1", 1, 1, false}, {">=1.x", 1, 1, false}, {">=1.1.1", 1, 1, false},
+		{">=+1", 1, 1, false}, {">=1.-1", 1, 1, false}, {">=-1", 1, 1, false},
 	}
 	for _, c := range cases {
-		assert.Equal(t, c.want, MeshAPICompatible(c.expr, c.ver), "%q vs %d", c.expr, c.ver)
+		assert.Equal(t, c.want, MeshAPICompatible(c.expr, c.major, c.minor), "%q vs %d.%d", c.expr, c.major, c.minor)
 	}
 }
 

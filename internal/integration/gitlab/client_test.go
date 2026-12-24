@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/entire-vc/evc-mesh/internal/netutil"
 )
 
 func TestParseMergeRequestURL(t *testing.T) {
@@ -19,13 +21,13 @@ func TestParseMergeRequestURL(t *testing.T) {
 		wantIID     int
 		wantOK      bool
 	}{
-		{"plain", "https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/123", "entire-vc/evc-mesh", 123, true},
-		{"subgroup", "https://gitlab.example.invalid/entire-vc/team/sub/-/merge_requests/7", "entire-vc/team/sub", 7, true},
-		{"trailing slash", "https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/123/", "entire-vc/evc-mesh", 123, true},
-		{"diffs suffix", "https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/123/diffs", "entire-vc/evc-mesh", 123, true},
+		{"plain", "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/123", "entire-vc/evc-mesh", 123, true},
+		{"subgroup", "https://git.example.invalid/entire-vc/team/sub/-/merge_requests/7", "entire-vc/team/sub", 7, true},
+		{"trailing slash", "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/123/", "entire-vc/evc-mesh", 123, true},
+		{"diffs suffix", "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/123/diffs", "entire-vc/evc-mesh", 123, true},
 		{"different self-hosted host", "https://gitlab.example.org/o/r/-/merge_requests/1", "o/r", 1, true},
-		{"http scheme", "http://gitlab.example.invalid/o/r/-/merge_requests/1", "o/r", 1, true},
-		{"not an MR url", "https://gitlab.example.invalid/entire-vc/evc-mesh/-/commit/abc123", "", 0, false},
+		{"http scheme", "http://git.example.invalid/o/r/-/merge_requests/1", "o/r", 1, true},
+		{"not an MR url", "https://git.example.invalid/entire-vc/evc-mesh/-/commit/abc123", "", 0, false},
 		{"github pull url", "https://github.com/entire-vc/evc-mesh/pull/123", "", 0, false},
 		{"garbage", "not a url at all", "", 0, false},
 	}
@@ -42,6 +44,7 @@ func TestParseMergeRequestURL(t *testing.T) {
 }
 
 func TestClient_GetMergeRequestState_Merged(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// r.URL.Path is the DECODED path — net/http unescapes %2F back to
 		// '/' there. EscapedPath() is what actually went over the wire, and
@@ -63,6 +66,7 @@ func TestClient_GetMergeRequestState_Merged(t *testing.T) {
 }
 
 func TestClient_GetMergeRequestState_StillOpen(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"state": "opened"})
@@ -78,6 +82,7 @@ func TestClient_GetMergeRequestState_StillOpen(t *testing.T) {
 }
 
 func TestClient_GetMergeRequestState_NoAuthHeaderWithoutToken(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Empty(t, r.Header.Get("PRIVATE-TOKEN"))
 		w.Header().Set("Content-Type", "application/json")
@@ -91,6 +96,7 @@ func TestClient_GetMergeRequestState_NoAuthHeaderWithoutToken(t *testing.T) {
 }
 
 func TestClient_GetMergeRequestState_PrivateProjectWithoutTokenIs404(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	// GitLab deliberately doesn't distinguish "doesn't exist" from "not for
 	// you" on a private project — an unauthenticated (or wrongly-scoped)
 	// request gets a plain 404, same as a genuinely missing project/MR.
@@ -105,6 +111,7 @@ func TestClient_GetMergeRequestState_PrivateProjectWithoutTokenIs404(t *testing.
 }
 
 func TestClient_GetMergeRequestState_ErrorStatus(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
@@ -116,6 +123,7 @@ func TestClient_GetMergeRequestState_ErrorStatus(t *testing.T) {
 }
 
 func TestNewClient_TrimsTrailingSlashFromBaseURL(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	var gotPath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.EscapedPath()

@@ -3,6 +3,7 @@ package main
 import (
 	"github.com/entire-vc/evc-mesh/internal/handler"
 	mw "github.com/entire-vc/evc-mesh/internal/middleware"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 )
 
 // registerMemoryRoutes mounts memory, canonical updates and Spark catalog routes.
@@ -51,7 +52,12 @@ func registerMemoryRoutes(deps *apiDeps) {
 	// resolves its own base URL via sparkIntegrationResolver and refuses with a
 	// named reason when Spark is disabled for the resolved workspace, rather
 	// than 404ing the whole route the old cfg.Spark.Enabled gate produced.
-	sparkHandler := handler.NewSparkHandler(sparkIntegrationResolver, agentService, workspaceMemberRepo)
+	var workspaceRepo repository.WorkspaceRepository
+	if deps.workspaceRepo != nil {
+		workspaceRepo = deps.workspaceRepo
+	}
+	sparkHandler := handler.NewSparkHandler(sparkIntegrationResolver, agentService, workspaceMemberRepo).
+		WithWorkspaceRepo(workspaceRepo)
 	api.GET("/spark/agents", sparkHandler.Search)
 	api.GET("/spark/agents/popular", sparkHandler.Popular)
 	api.GET("/spark/agents/:agent_id", sparkHandler.GetByID)

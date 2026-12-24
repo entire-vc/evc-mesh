@@ -88,7 +88,7 @@ func TestDocumentCommentMentionRepo_InsertBatch_WritesOneRowPerRecipient(t *test
 
 	err := repo.InsertBatch(context.Background(), []domain.DocumentCommentMention{
 		{CommentID: commentID, MentionedID: agentID, MentionedKind: "agent", MentionedSlug: "dana", ExtractedAt: now},
-		{CommentID: commentID, MentionedID: userID, MentionedKind: "user", MentionedSlug: "pavel", ExtractedAt: now},
+		{CommentID: commentID, MentionedID: userID, MentionedKind: "user", MentionedSlug: "owner", ExtractedAt: now},
 	})
 
 	require.NoError(t, err)
@@ -101,7 +101,7 @@ func TestDocumentCommentMentionRepo_InsertBatch_WritesOneRowPerRecipient(t *test
 func TestDocumentCommentMentionRepo_InsertBatch_DoesNotResetSeenAt(t *testing.T) {
 	sql := captureSQL(t, false, func(repo *DocumentCommentMentionRepo) {
 		_ = repo.InsertBatch(context.Background(), []domain.DocumentCommentMention{{
-			CommentID: uuid.New(), MentionedID: uuid.New(), MentionedKind: "user", MentionedSlug: "pavel",
+			CommentID: uuid.New(), MentionedID: uuid.New(), MentionedKind: "user", MentionedSlug: "owner",
 		}})
 	})
 
@@ -116,7 +116,7 @@ func TestDocumentCommentMentionRepo_InsertBatch_SurfacesAWriteFailure(t *testing
 		WillReturnError(errDBUnavailable)
 
 	err := repo.InsertBatch(context.Background(), []domain.DocumentCommentMention{{
-		CommentID: uuid.New(), MentionedID: uuid.New(), MentionedKind: "user", MentionedSlug: "pavel",
+		CommentID: uuid.New(), MentionedID: uuid.New(), MentionedKind: "user", MentionedSlug: "owner",
 	}})
 
 	assert.ErrorIs(t, err, errDBUnavailable)
@@ -143,9 +143,9 @@ func TestDocumentCommentMentionRepo_List_ReturnsTheEnrichedRow(t *testing.T) {
 
 	mock.ExpectQuery("FROM document_comment_mentions dcm").
 		WillReturnRows(sqlmock.NewRows(documentMentionViewColumns).AddRow(
-			commentID, mentionedID, "user", "pavel", time.Now().UTC(), nil,
+			commentID, mentionedID, "user", "owner", time.Now().UTC(), nil,
 			documentID, "Runbook", "runbook", projectID,
-			"@pavel does this still hold?", authorID, "Ann",
+			"@owner does this still hold?", authorID, "Ann",
 		))
 
 	rows, err := repo.List(context.Background(), mentionedID, "user", repository.MentionFilter{})

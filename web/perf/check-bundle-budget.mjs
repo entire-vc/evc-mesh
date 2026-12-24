@@ -38,7 +38,7 @@ import { tmpdir } from "node:os";
 import { gzipSync } from "node:zlib";
 import { resolve, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const webRoot = resolve(__dirname, "..");
@@ -805,8 +805,8 @@ if (baseReportArg !== -1) {
 } else if (isMrPipeline) {
   const baseSha = process.env.CI_MERGE_REQUEST_DIFF_BASE_SHA;
   if (!baseSha) fail("merge request pipeline without CI_MERGE_REQUEST_DIFF_BASE_SHA — cannot find main's measurement");
-  const git = (args) =>
-    execSync(`git ${args.map((a) => `'${a}'`).join(" ")}`, { cwd: webRoot, stdio: ["ignore", "pipe", "pipe"] }).toString();
+  // No shell: baseSha comes from the CI environment and must never be parsed as a command line.
+  const git = (args) => execFileSync("git", args, { cwd: webRoot, stdio: ["ignore", "pipe", "pipe"] }).toString();
   let candidates;
   try {
     candidates = baselineCandidates(baseSha, git);

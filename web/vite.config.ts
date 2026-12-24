@@ -44,20 +44,16 @@ function swCacheVersion(): Plugin {
   };
 }
 
-/** The commit this build is made from: CI's own SHA first, local git second,
- * MESH_BUILD_SHA third.
- * CI_COMMIT_SHA is trusted only in this repo's own pipeline. The deploy
- * pipeline (entire-vc/deploy) builds evc-mesh from a checkout of its own, so
- * there CI_COMMIT_SHA is the deploy repo's commit — the stamp must come from
- * the checkout being built. web/perf/check-bundle-budget.mjs applies the same
- * rule, so the two agree on what HEAD means.
- * MESH_BUILD_SHA is for the Docker web stage, which has no .git: the image's
- * source-sha stage reads HEAD of the evc-mesh build context
- * (deploy/docker/mesh/resolve-source-sha.sh) and hands it over.
+/** The commit this build is made from: CI's own SHA first (when explicitly opted in
+ * via MESH_TRUST_CI_COMMIT_SHA=1), local git second, MESH_BUILD_SHA third.
+ * CI_COMMIT_SHA is trusted only when the pipeline explicitly opts in: external
+ * deploy pipelines build from a separate checkout where CI_COMMIT_SHA belongs to
+ * the deploy repository rather than the app checkout.
+ * MESH_BUILD_SHA is for container builds with no .git directory.
  * Only a full 40-hex SHA counts. null = unknown, and then no .build-sha is
  * written — which the check treats as a failure, not a pass. */
 function currentCommit(): string | null {
-  if (process.env.CI_COMMIT_SHA && process.env.CI_PROJECT_PATH === "entire-vc/evc-mesh") {
+  if (process.env.CI_COMMIT_SHA && process.env.MESH_TRUST_CI_COMMIT_SHA === "1") {
     return process.env.CI_COMMIT_SHA.trim();
   }
   try {
@@ -153,6 +149,20 @@ export default defineConfig({
             {
               name: "locale-ru",
               test: /src[\\/]locales[\\/]ru[\\/](?!common\.json)/,
+              includeDependenciesRecursively: false,
+            },
+            // The authenticated layout requests these namespaces together.
+            // Keep the shared and pre-layout auth strings separate.
+            {
+              name: "locale-en",
+              test: /src[\\/]locales[\\/]en[\\/](?!(?:common|apiErrors|misc|integrations)\.json)/,
+              includeDependenciesRecursively: false,
+            },
+            // Share compression across the registry, its descriptors and default views.
+            // Statistics also imports dashboard config and page data, so keep those separate.
+            {
+              name: "dashboard-host",
+              test: /src[\\/]core[\\/]dashboard[\\/](?:slots\.tsx|(?:index|registry|core-catalog|runner-quota-access)\.ts|core-widgets\.json|tasks[\\/]move-dialog\.tsx|widgets[\\/](?:[^\\/]+[\\/]index|(?:legacy|comms)[\\/](?:views|parts)|(?:agent-usage|agents|events)[\\/]schema|analytics[\\/](?:memory-types|metrics)|runner-quota[\\/]id)\.tsx?)$/,
               includeDependenciesRecursively: false,
             },
             // The small extension api/lib modules each shipped as a chunk of a

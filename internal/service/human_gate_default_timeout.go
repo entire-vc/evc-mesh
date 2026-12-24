@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -31,7 +31,7 @@ type defaultTimeoutTaskMover interface {
 // records it as a human_gate_decisions row (provenance=default_applied), releases the
 // gate as a CONSEQUENCE of that write (same contract as every other decision — the gate
 // never clears on its own, only as a side effect of a recorded answer), returns the task
-// to todo for its assignee, and broadcasts a workspace notification (reaching Pavel, and
+// to todo for its assignee, and broadcasts a workspace notification (reaching owner, and
 // the gate's own author when they are a subscribed user) that the default fired.
 //
 // Deliberately NOT the same mechanism as HumanGateSoftTimeoutService: that one only
@@ -116,7 +116,7 @@ func (s *humanGateDefaultTimeoutService) applyOne(ctx context.Context, c domain.
 		Quote:      &quote,
 	})
 	if err != nil {
-		log.Printf("[human-gate-default-timeout] WARNING: RecordHumanGateDecision on task %s failed: %v", c.TaskID, err)
+		slog.Warn("human gate default timeout: RecordHumanGateDecision failed", "task_id", c.TaskID, "error", err)
 		return false
 	}
 
@@ -142,7 +142,7 @@ func (s *humanGateDefaultTimeoutService) returnToTodo(ctx context.Context, taskI
 	}
 	task, err := s.taskMover.GetByID(ctx, taskID)
 	if err != nil || task == nil {
-		log.Printf("[human-gate-default-timeout] WARNING: task %s lookup before todo-return failed: %v", taskID, err)
+		slog.Warn("human gate default timeout: task lookup before todo-return failed", "task_id", taskID, "error", err)
 		return nil
 	}
 	if s.statusRepo == nil {
@@ -161,7 +161,7 @@ func (s *humanGateDefaultTimeoutService) returnToTodo(ctx context.Context, taskI
 		return task
 	}
 	if err := s.taskMover.MoveTask(ctx, taskID, MoveTaskInput{StatusID: &todoID}); err != nil {
-		log.Printf("[human-gate-default-timeout] WARNING: move task %s to todo failed: %v", taskID, err)
+		slog.Warn("human gate default timeout: move task to todo failed", "task_id", taskID, "error", err)
 	}
 	return task
 }

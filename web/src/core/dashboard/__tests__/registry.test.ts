@@ -21,7 +21,7 @@ describe("widget registry (folders)", () => {
     // The default dashboard (PRD 5.3) is the old four: the legacy group plus my-tasks, now in the tasks group.
     expect([...DEFAULT_CORE_WIDGET_IDS]).toEqual(["mentions", "triage", "my-tasks", "sessions"]);
     expect(WIDGETS.map((d) => d.id)).toEqual([
-      "mentions", "triage", "sessions", "agent-usage", "agents-active", "agents-status", "agents-summary", ...ANALYTICS, "my-comments", "recent-comments", "event-feed", "initiatives", "initiative", "my-tasks", "triage-queue", "task-list",
+      "mentions", "triage", "sessions", "agent-usage", "agents-active", "agents-status", "agents-summary", ...ANALYTICS, "my-comments", "recent-comments", "event-feed", "initiatives", "initiative", "runner-quota", "my-tasks", "triage-queue", "task-list",
     ]);
     for (const id of ["mentions", "triage", "sessions", "my-comments", "recent-comments"]) {
       expect(typeof peekWidgetView(id), id).toBe("function"); // legacy and comms views ship with the host: no load
@@ -38,11 +38,11 @@ describe("widget registry (folders)", () => {
   });
 
   it("a catalog-only group's widget is in the catalog, not on a dashboard that picks no widgets; picked, it shows", () => {
-    expect([...CATALOG_ONLY]).toEqual(["agent-usage", ...ANALYTICS, "event-feed", "initiatives", "initiative"]);
+    expect([...CATALOG_ONLY]).toEqual(["agent-usage", ...ANALYTICS, "event-feed", "initiatives", "initiative", "runner-quota"]);
     const none = resolveWidgets({});
     // no theme setting: the default dashboard is the four it always had, in their old order (PRD §5.3)
     expect(none.shown.map((d) => d.id)).toEqual(["mentions", "triage", "my-tasks", "sessions"]);
-    expect(none.available.map((d) => d.id)).toEqual(["agent-usage", "agents-active", "agents-status", "agents-summary", ...ANALYTICS, "my-comments", "recent-comments", "event-feed", "initiatives", "initiative", "triage-queue", "task-list"]);
+    expect(none.available.map((d) => d.id)).toEqual(["agent-usage", "agents-active", "agents-status", "agents-summary", ...ANALYTICS, "my-comments", "recent-comments", "event-feed", "initiatives", "initiative", "runner-quota", "triage-queue", "task-list"]);
     const picked = resolveWidgets({ settings: { widgets: ["event-feed", "mentions"] } });
     expect(picked.shown.map((d) => d.id)).toEqual(["event-feed", "mentions"]);
     // a non-core widget shows by default unless its id is catalog-only (positive control: the empty set)

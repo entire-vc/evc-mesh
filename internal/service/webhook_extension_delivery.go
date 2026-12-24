@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -86,7 +86,7 @@ func (e *extensionDelivery) consentAllows(ctx context.Context, conn *domain.Inte
 	}
 	c, err := e.consents.GetConsent(ctx, conn.WorkspaceID, string(conn.Provider))
 	if err != nil {
-		log.Printf("[webhook] extension consent check for connection %s: %v", conn.ID, err)
+		slog.Warn("webhook: extension consent check failed", "connection_id", conn.ID, "error", err)
 		return false
 	}
 	return c != nil && slices.Contains(c.Capabilities, want)
@@ -190,7 +190,7 @@ func (s *webhookService) connectionReceives(ctx context.Context, conn *domain.In
 	}
 	allowed, err := s.extScope.AllowsProject(ctx, conn.ID, pid)
 	if err != nil {
-		log.Printf("[webhook] extension project scope check for connection %s: %v", conn.ID, err)
+		slog.Warn("webhook: extension project scope check failed", "connection_id", conn.ID, "error", err)
 		return false
 	}
 	return allowed
@@ -207,7 +207,7 @@ func (s *webhookService) dispatchExtensions(ctx context.Context, workspaceID uui
 	payloadBytes = withWorkspaceID(payloadBytes, workspaceID)
 	subs, err := s.ext.subs.ListByEvent(ctx, event)
 	if err != nil {
-		log.Printf("[webhook] failed to list extension subscriptions for event %s: %v", event, err)
+		slog.Warn("webhook: failed to list extension subscriptions", "event", event, "error", err)
 		return
 	}
 	// ListByEvent spans every workspace; a connection belongs to exactly one,
@@ -274,7 +274,7 @@ func (s *webhookService) deliverToSubscription(workspaceID uuid.UUID, sub domain
 			ResponseBody: &failure, Success: false, Attempt: 1, CreatedAt: time.Now(), EventID: &eventID,
 		}
 		if err := s.repo.CreateDelivery(bgCtx, d); err != nil {
-			log.Printf("[webhook] failed to record delivery for subscription %s: %v", sub.ID, err)
+			slog.Warn("webhook: failed to record delivery for subscription", "subscription_id", sub.ID, "error", err)
 		}
 		return
 	}
@@ -288,7 +288,7 @@ func (s *webhookService) deliverToSubscription(workspaceID uuid.UUID, sub domain
 		Success: res.success, Attempt: res.attempts, CreatedAt: time.Now(), EventID: &eventID,
 	}
 	if err := s.repo.CreateDelivery(bgCtx, d); err != nil {
-		log.Printf("[webhook] failed to record delivery for subscription %s: %v", sub.ID, err)
+		slog.Warn("webhook: failed to record delivery for subscription", "subscription_id", sub.ID, "error", err)
 	}
 }
 
@@ -333,7 +333,7 @@ func (s *webhookService) publishToSubscription(workspaceID uuid.UUID, sub domain
 	defer cancel()
 	ws, err := s.ext.workspaces.GetByID(ctx, workspaceID)
 	if err != nil || ws == nil {
-		log.Printf("[webhook] nats delivery for subscription %s: workspace lookup failed", sub.ID)
+		slog.Warn("webhook: nats delivery workspace lookup failed", "subscription_id", sub.ID)
 		return
 	}
 	body, err := json.Marshal(extensionNATSEnvelope{
@@ -341,13 +341,13 @@ func (s *webhookService) publishToSubscription(workspaceID uuid.UUID, sub domain
 		Payload: payloadBytes, CreatedAt: time.Now().UTC(),
 	})
 	if err != nil {
-		log.Printf("[webhook] nats delivery for subscription %s: marshal failed: %v", sub.ID, err)
+		slog.Warn("webhook: nats delivery marshal failed", "subscription_id", sub.ID, "error", err)
 		return
 	}
 	subject := eventbus.ExtensionSubject(ws.Slug, sub.ConnectionID, event)
 	// The JetStream dedup id is per event and subscription: a republish of the
 	// same event to the same connection is dropped, another connection's copy is not.
 	if err := s.ext.nats.PublishExtensionEvent(ctx, subject, body, eventID.String()+":"+sub.ID.String()); err != nil {
-		log.Printf("[webhook] nats delivery for subscription %s failed: %v", sub.ID, err)
+		slog.Warn("webhook: nats delivery failed", "subscription_id", sub.ID, "error", err)
 	}
 }

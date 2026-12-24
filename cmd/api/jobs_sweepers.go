@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,7 +21,6 @@ func startSweepers(deps *apiDeps) {
 	taskStatusRepo := deps.taskStatusRepo
 	taskDependencyRepo := deps.taskDependencyRepo
 	commentRepo := deps.commentRepo
-	agentRepo := deps.agentRepo
 	activityLogRepo := deps.activityLogRepo
 	vcsLinkRepo := deps.vcsLinkRepo
 	agentEventsRepo := deps.agentEventsRepo
@@ -41,9 +40,9 @@ func startSweepers(deps *apiDeps) {
 			case <-ticker.C:
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				if n, sweepErr := agentEventsRepo.DeleteExpired(ctx); sweepErr != nil {
-					log.Printf("[agent-events-sweeper] ERROR: %v", sweepErr)
+					slog.Error("[agent-events-sweeper] failed", "error", sweepErr)
 				} else if n > 0 {
-					log.Printf("[agent-events-sweeper] Deleted %d expired events", n)
+					slog.Info("[agent-events-sweeper] deleted expired events", "count", n)
 				}
 				cancel()
 			case <-schedulerShutdownCh:
@@ -51,7 +50,7 @@ func startSweepers(deps *apiDeps) {
 			}
 		}
 	}()
-	log.Println("Agent events sweeper started (5m interval)")
+	slog.Info("Agent events sweeper started", "interval", "5m")
 
 	// 10b-upl. Two-step upload sweeper: an upload declared and never confirmed
 	// leaves a session row and possibly a staged object under uploads/; both go
@@ -67,9 +66,9 @@ func startSweepers(deps *apiDeps) {
 				case <-ticker.C:
 					ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 					if n, sweepErr := handler.SweepUploads(ctx, uploadRepo, uploadStore); sweepErr != nil {
-						log.Printf("[upload-sweeper] ERROR: %v", sweepErr)
+						slog.Error("[upload-sweeper] failed", "error", sweepErr)
 					} else if n > 0 {
-						log.Printf("[upload-sweeper] Removed %d expired upload sessions", n)
+						slog.Info("[upload-sweeper] removed expired upload sessions", "count", n)
 					}
 					cancel()
 				case <-schedulerShutdownCh:
@@ -77,7 +76,7 @@ func startSweepers(deps *apiDeps) {
 				}
 			}
 		}()
-		log.Println("Upload session sweeper started")
+		slog.Info("Upload session sweeper started")
 	}
 
 	// 10b-bis. Backlog promotion sweeper — auto-unparks ANY backlog task whose due_date
@@ -90,8 +89,13 @@ func startSweepers(deps *apiDeps) {
 	// one thing that writes that label), so 8 cards sat with an already-passed date and
 	// no promotion path. The freeze/human_gate/shipped/open-blocks guards that decide
 	// which candidates actually move live in the service, not the query.
+	var monitorOpts []service.MonitorPromotionOption
+	if deps.cfg != nil {
+		monitorOpts = append(monitorOpts, service.WithMonitorBacklogPromotionConfig(deps.cfg.BacklogPromotion))
+	}
 	monitorPromotionSvc := service.NewMonitorPromotionService(
 		taskRepo, taskStatusRepo, commentRepo, taskDependencyRepo, activityLogRepo, taskService,
+		monitorOpts...,
 	)
 	go func() {
 		ticker := time.NewTicker(60 * time.Second)
@@ -103,57 +107,18 @@ func startSweepers(deps *apiDeps) {
 				n, err := monitorPromotionSvc.SweepDueBacklogTasks(ctx)
 				cancel()
 				if err != nil {
-					log.Printf("[monitor-promotion] ERROR sweeping due backlog tasks: %v", err)
+					slog.Error("[monitor-promotion] sweeping due backlog tasks failed", "error", err)
 				} else if n > 0 {
-					log.Printf("[monitor-promotion] promoted %d due backlog task(s) to todo", n)
+					slog.Info("[monitor-promotion] promoted due backlog tasks to todo", "count", n)
 				}
 			case <-schedulerShutdownCh:
 				return
 			}
 		}
 	}()
-	log.Println("Backlog due-date promotion sweeper started (60s interval)")
+	slog.Info("Backlog due-date promotion sweeper started", "interval", "60s")
 
-	// 10b-quater. Backlog promotion ADVISORY sweeper
-	// (unit 1 of 4). Mirrors <ops-repo>/scripts/mesh-intake-sweep.py's backlog→todo decision
-	// server-side, log-only — it NEVER calls MoveTask. Runs alongside the live Python
-	// sweep for a 7-day parallel comparison; only after that comparison
-	// shows zero unexplained divergence does a LATER task flip this to
-	// enforcing and retire the sweep. Same 60s cadence as the monitor
-	// sweeper above so a day of logs lines up 1:1 with a day of sweep runs.
-	backlogPromotionAdvisorySvc := service.NewBacklogPromotionAdvisoryService(
-		taskRepo, taskStatusRepo, taskDependencyRepo, activityLogRepo, projectRepo,
-		service.WithLiftBlockersShadow(rulesService),
-		service.WithLaneAvailability(agentRepo),
-		service.WithCapacityBrake(4), // FLEET_BALANCE_DEV_CAP default in fleet-balancer.py
-	)
-	go func() {
-		ticker := time.NewTicker(60 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ticker.C:
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-				decisions, err := backlogPromotionAdvisorySvc.SweepAdvisory(ctx)
-				cancel()
-				if err != nil {
-					log.Printf("[backlog-promotion-advisory] ERROR sweeping backlog tasks: %v", err)
-					continue
-				}
-				var promotable int
-				for _, d := range decisions {
-					if d.Promote {
-						promotable++
-					}
-				}
-				log.Printf("[backlog-promotion-advisory] evaluated %d backlog task(s), %d advisory-promotable (advisory only, no moves made)",
-					len(decisions), promotable)
-			case <-schedulerShutdownCh:
-				return
-			}
-		}
-	}()
-	log.Println("Backlog promotion advisory sweeper started (60s interval, advisory-only)")
+	startBacklogPromotionAdvisorySweeper(deps)
 
 	// 10b-quater-bis. close_on_merge SHADOW sweeper: journals the
 	// close board-services would do for a merged-but-open card; never moves anything.
@@ -168,9 +133,9 @@ func startSweepers(deps *apiDeps) {
 				n, err := closeOnMergeShadowSvc.Sweep(ctx)
 				cancel()
 				if err != nil {
-					log.Printf("[close-on-merge-shadow] ERROR: %v", err)
+					slog.Error("[close-on-merge-shadow] failed", "error", err)
 				} else if n > 0 {
-					log.Printf("[close-on-merge-shadow] journaled %d card(s) (shadow, no moves)", n)
+					slog.Info("[close-on-merge-shadow] journaled cards (shadow, no moves)", "count", n)
 				}
 			case <-schedulerShutdownCh:
 				return
@@ -194,18 +159,18 @@ func startSweepers(deps *apiDeps) {
 					page, err := mergedAtSweeper.Tick(ctx)
 					cancel()
 					if err != nil {
-						log.Printf("[vcs-merged-at] ERROR: %v", err)
+						slog.Error("[vcs-merged-at] failed", "error", err)
 					} else if page.Filled > 0 {
-						log.Printf("[vcs-merged-at] filled merged_at on %d of %d link(s)", page.Filled, page.Seen)
+						slog.Info("[vcs-merged-at] filled merged_at", "filled", page.Filled, "seen", page.Seen)
 					}
 				case <-schedulerShutdownCh:
 					return
 				}
 			}
 		}()
-		log.Println("merged_at backfill sweeper started (2m interval, 6h rest after a full pass)")
+		slog.Info("merged_at backfill sweeper started", "interval", "2m", "rest_after_full_pass", "6h")
 	} else {
-		log.Println("[vcs-merged-at] WARN: vcs link service has no merged_at backfill; sweeper not started")
+		slog.Warn("[vcs-merged-at] vcs link service has no merged_at backfill; sweeper not started")
 	}
 
 	// 10b-ter. human_gate soft-timeout sweeper (contract
@@ -216,9 +181,9 @@ func startSweepers(deps *apiDeps) {
 	humanGateSoftWindow := humanGateSoftTimeoutWindow()
 	humanGateSoftTimeoutSvc := service.NewHumanGateSoftTimeoutService(taskRepo, commentRepo, humanGateSoftWindow)
 	if humanGateSoftWindow > 0 {
-		log.Printf("[human-gate-soft-timeout] window overridden via HUMAN_GATE_SOFT_TIMEOUT=%s", humanGateSoftWindow)
+		slog.Info("[human-gate-soft-timeout] window overridden via HUMAN_GATE_SOFT_TIMEOUT", "window", humanGateSoftWindow)
 	} else {
-		log.Printf("[human-gate-soft-timeout] window = default %s", service.DefaultHumanGateSoftTimeout)
+		slog.Info("[human-gate-soft-timeout] window using default", "window", service.DefaultHumanGateSoftTimeout)
 	}
 	go func() {
 		ticker := time.NewTicker(15 * time.Minute)
@@ -230,16 +195,16 @@ func startSweepers(deps *apiDeps) {
 				n, err := humanGateSoftTimeoutSvc.SweepExpiredSoftGates(ctx)
 				cancel()
 				if err != nil {
-					log.Printf("[human-gate-soft-timeout] ERROR sweeping expired soft gates: %v", err)
+					slog.Error("[human-gate-soft-timeout] sweeping expired soft gates failed", "error", err)
 				} else if n > 0 {
-					log.Printf("[human-gate-soft-timeout] released %d soft-classified gate(s)", n)
+					slog.Info("[human-gate-soft-timeout] released soft-classified gates", "count", n)
 				}
 			case <-schedulerShutdownCh:
 				return
 			}
 		}
 	}()
-	log.Println("human_gate soft-timeout sweeper started (15m interval)")
+	slog.Info("human_gate soft-timeout sweeper started", "interval", "15m")
 
 	// 10b-quater. human_gate default-on-timeout sweeper. Applies each
 	// expired gate's own stated recommended_default, records it as a decision, releases
@@ -262,23 +227,23 @@ func startSweepers(deps *apiDeps) {
 				// tag-only rule their current class, so a stated default that is
 				// already past its deadline is applied in this same pass.
 				if rn, rerr := commentService.ReconcileMarkerGateClasses(ctx); rerr != nil {
-					log.Printf("[human-gate-reclassify] ERROR: %v", rerr)
+					slog.Error("[human-gate-reclassify] failed", "error", rerr)
 				} else if rn > 0 {
-					log.Printf("[human-gate-reclassify] reclassified %d marker gate(s) soft", rn)
+					slog.Info("[human-gate-reclassify] reclassified marker gates soft", "count", rn)
 				}
 				n, err := humanGateDefaultTimeoutSvc.SweepExpiredDefaultGates(ctx)
 				cancel()
 				if err != nil {
-					log.Printf("[human-gate-default-timeout] ERROR sweeping expired default gates: %v", err)
+					slog.Error("[human-gate-default-timeout] sweeping expired default gates failed", "error", err)
 				} else if n > 0 {
-					log.Printf("[human-gate-default-timeout] applied %d recommended default(s)", n)
+					slog.Info("[human-gate-default-timeout] applied recommended defaults", "count", n)
 				}
 			case <-schedulerShutdownCh:
 				return
 			}
 		}
 	}()
-	log.Println("human_gate default-timeout sweeper started (15m interval)")
+	slog.Info("human_gate default-timeout sweeper started", "interval", "15m")
 
 	// 10c. Stale session sweeper — end agent sessions left active longer than 6h every hour.
 	go func() {
@@ -289,9 +254,9 @@ func startSweepers(deps *apiDeps) {
 			case <-ticker.C:
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				if n, sweepErr := sessionRepo.EndStale(ctx, 6*time.Hour); sweepErr != nil {
-					log.Printf("[session-sweeper] ERROR: %v", sweepErr)
+					slog.Error("[session-sweeper] failed", "error", sweepErr)
 				} else if n > 0 {
-					log.Printf("[session-sweeper] Ended %d stale sessions", n)
+					slog.Info("[session-sweeper] ended stale sessions", "count", n)
 				}
 				cancel()
 			case <-schedulerShutdownCh:
@@ -299,7 +264,7 @@ func startSweepers(deps *apiDeps) {
 			}
 		}
 	}()
-	log.Println("Stale session sweeper started (1h interval)")
+	slog.Info("Stale session sweeper started", "interval", "1h")
 
 	// 10z. Closed-card follow-up pending reconciler: drains
 	// closed_followup_pending — findings whose delivery survived the inline
@@ -321,15 +286,59 @@ func startSweepers(deps *apiDeps) {
 				delivered, retried, escalated, rerr := commentService.ReconcileClosedFollowUpPending(ctx)
 				cancel()
 				if rerr != nil {
-					log.Printf("[closed-followup-reconcile] ERROR: %v", rerr)
+					slog.Error("[closed-followup-reconcile] failed", "error", rerr)
 				} else {
-					log.Printf("[closed-followup-reconcile] pass: delivered=%d retried=%d escalated=%d",
-						delivered, retried, escalated)
+					slog.Info("[closed-followup-reconcile] pass", "delivered", delivered, "retried", retried, "escalated", escalated)
 				}
 			case <-schedulerShutdownCh:
 				return
 			}
 		}
 	}()
-	log.Printf("Closed-card follow-up reconciler started (%s interval)", service.ClosedFollowUpReconcileInterval)
+	slog.Info("Closed-card follow-up reconciler started", "interval", service.ClosedFollowUpReconcileInterval)
+}
+
+// startBacklogPromotionAdvisorySweeper runs the backlog promotion advisory sweeper
+// only when MESH_BACKLOG_PROMOTION_ADVISORY_ENABLED is explicitly enabled.
+func startBacklogPromotionAdvisorySweeper(deps *apiDeps) bool {
+	if deps == nil || deps.cfg == nil || !deps.cfg.BacklogPromotion.AdvisoryEnabled {
+		slog.Info("Backlog promotion advisory sweeper disabled", "env", "MESH_BACKLOG_PROMOTION_ADVISORY_ENABLED")
+		return false
+	}
+	backlogPromotionAdvisorySvc := service.NewBacklogPromotionAdvisoryService(
+		deps.taskRepo, deps.taskStatusRepo, deps.taskDependencyRepo, deps.activityLogRepo, deps.projectRepo,
+		service.WithBacklogPromotionConfig(deps.cfg.BacklogPromotion),
+		service.WithLiftBlockersShadow(deps.rulesService),
+		service.WithLaneAvailability(deps.agentRepo),
+		service.WithCapacityBrake(4), // FLEET_BALANCE_DEV_CAP default in fleet-balancer.py
+	)
+	shutdownCh := deps.schedulerShutdownCh
+	go func() {
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+				decisions, err := backlogPromotionAdvisorySvc.SweepAdvisory(ctx)
+				cancel()
+				if err != nil {
+					slog.Error("[backlog-promotion-advisory] sweeping backlog tasks failed", "error", err)
+					continue
+				}
+				var promotable int
+				for _, d := range decisions {
+					if d.Promote {
+						promotable++
+					}
+				}
+				slog.Info("[backlog-promotion-advisory] evaluated backlog tasks (advisory only, no moves made)",
+					"evaluated", len(decisions), "advisory_promotable", promotable)
+			case <-shutdownCh:
+				return
+			}
+		}
+	}()
+	slog.Info("Backlog promotion advisory sweeper started", "interval", "60s", "advisory_only", true)
+	return true
 }

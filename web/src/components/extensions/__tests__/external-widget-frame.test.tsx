@@ -23,7 +23,7 @@ import { resetWidgetLoadQueueForTests, widgetLoadQueueState, MAX_CONCURRENT_WIDG
 import { ExternalWidgetFrame, WIDGET_APP_READY_TIMEOUT_MS } from "../external-widget-frame";
 import { REVOKED_DELIVERY_GRACE_MS } from "@/lib/extension-frame-protocol";
 
-const ORIGIN = "https://hello.example.com";
+const ORIGIN = "https://mesh-ext-hello.example.invalid";
 const CTX = { token: "jwt.value.here", expires_at: "2099-01-01T00:00:00Z", frame_url: `${ORIGIN}/mesh/ui/widget`, origin: ORIGIN, title: "Reference widget" };
 
 // IntersectionObserver stub: the test decides which hosts are in view.

@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
@@ -18,14 +19,7 @@ const (
 )
 
 // ChatTurnOutcome is a turn the lifecycle moved, with what the owner must hear.
-type ChatTurnOutcome struct {
-	ChatEventEffects
-	State     string
-	ErrorCode *string
-	// Message is the user message whose status changed (expiry: not delivered;
-	// stop of a queued turn: cancelled).
-	UserMessage *ChatMessageRow
-}
+type ChatTurnOutcome = repository.ChatTurnOutcome
 
 // chatTurnDeadline is when a queued turn gives up waiting for a runner: the
 // workspace's current agent-chat offline_expiry_hours (integration config) counted from creation, so

@@ -14,7 +14,8 @@ import (
 	"github.com/entire-vc/evc-mesh/pkg/actorctx"
 )
 
-func writeTransitionAudit(ctx context.Context, tx *sqlx.Tx, task *domain.Task, oldVersion, newVersion int64, audit *domain.TransitionAudit) error {
+func writeTransitionAudit(ctx context.Context, tx *sqlx.Tx, task *domain.Task, oldVersion, newVersion int64,
+	audit *domain.TransitionAudit) error {
 	if len(audit.Entries) == 0 {
 		return fmt.Errorf("transition audit requires an action")
 	}
@@ -23,8 +24,8 @@ func writeTransitionAudit(ctx context.Context, tx *sqlx.Tx, task *domain.Task, o
 		return err
 	}
 	for _, entry := range audit.Entries {
-		id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(fmt.Sprintf("task:%s:%d:%s", task.ID, newVersion, entry.Action)))
-		changes := make(map[string]any, len(entry.Changes)+12)
+		id := taskTransitionEventID(task.ID, newVersion, entry.Action)
+		changes := make(map[string]any, len(entry.Changes)+10)
 		for k, v := range entry.Changes {
 			changes[k] = v
 		}
@@ -78,4 +79,8 @@ func writeTransitionAudit(ctx context.Context, tx *sqlx.Tx, task *domain.Task, o
 		}
 	}
 	return nil
+}
+
+func taskTransitionEventID(taskID uuid.UUID, version int64, action string) uuid.UUID {
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte(fmt.Sprintf("task:%s:%d:%s", taskID, version, action)))
 }

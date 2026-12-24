@@ -1,6 +1,7 @@
 # Comment Triage Enforcement (`❓ Blocking @user` → triage)
 
-Server-side, defense-in-depth enforcement of the documented blocking-question workflow: when an agent leaves a **blocking question** for a human
+Server-side, defense-in-depth enforcement of the workflow rule in
+`CLAUDE-workflow.md §0b`: when an agent leaves a **blocking question** for a human
 in a task comment, the task is automatically moved into the project's **triage**
 column so the blocker surfaces in the Triage Inbox instead of sitting silently in
 `in_progress`.
@@ -26,13 +27,13 @@ The blocking marker is matched **anchored to the start of a line**, case-insensi
 (?im)^\s*(?:❓\s*)?\*{0,2}\s*Blocking\s+@([a-z0-9][a-z0-9-]{0,38}[a-z0-9])\b
 ```
 
-- The `❓` emoji and the markdown bold (`**`) are both **optional** — `Blocking @pavel`,
-  `**Blocking @pavel**`, and `❓ **Blocking @pavel**` all match.
+- The `❓` emoji and the markdown bold (`**`) are both **optional** — `Blocking @owner`,
+  `**Blocking @owner**`, and `❓ **Blocking @owner**` all match.
 - The slug subpattern is identical to the `@mention` slug constraint
   (`agents.slug` / `users.username`): starts and ends with alphanumerics, may
   contain hyphens in the middle, 2–40 chars, **no underscore**.
 - `ℹ️ **FYI @user**` never matches (no `Blocking` keyword) → it is a pure no-op.
-- A **quoted** line (`> ❓ **Blocking @pavel**`) does **not** match — the leading
+- A **quoted** line (`> ❓ **Blocking @owner**`) does **not** match — the leading
   `>` is neither whitespace nor one of `❓`/`*`/`Blocking`, so the line anchor fails.
   This avoids false-positives when an agent quotes someone else's earlier question.
 
@@ -45,7 +46,7 @@ auto-move only happens when **all** of the following hold, checked in order:
 2. **Human gate** — at least one `@`-mentioned slug *anywhere in the body* resolves
    to a **user** (a human), not just agents. Agents are notified over SSE and do not
    need a triage move, so `❓ **Blocking @someAgent**` alone is a no-op (the mention
-   is still recorded). `❓ **Blocking @pavel @someAgent**` *does* trigger, because a
+   is still recorded). `❓ **Blocking @owner @someAgent**` *does* trigger, because a
    human is present.
 3. **Idempotency** — the task is **not** already in a `triage`, `done`, or
    `cancelled` category. This makes re-comments and double-fires from edits safe.
@@ -112,6 +113,18 @@ This dispatches:
 The event payload contains `task_id`, `task_title`, `project_id`, and `user_slug`
 (the username that triggered the block).
 
+### Channel decision
+
+| Option | Channels | Status |
+|--------|----------|--------|
+| **A** (selected) | In-app + Web Push | **Live** |
+| B | Telegram | Deferred |
+| C | No notification | Rejected |
+
+Option A was selected by Robin 2026-05-31 as the default after the 8-day review window
+elapsed with no response from the assignee. Telegram (Option B) is deferred — not
+rejected; add it here when the Telegram channel is wired to `NotificationService`.
+
 ### Push preference default
 
 `task.blocking_triage` defaults to **opt-in ON**: the event is included in the
@@ -170,5 +183,7 @@ assign the task to them) and the `delivered` reason `thread_only` (no turn is
 started for the lane). It is absent (not empty-string) on every other outcome.
 
 Full field reference: [`docs/mcp-reference.md`](../mcp-reference.md#13-add_comment).
-A mention alone does not prove that an agent will act. Inspect the returned
-`delivery` outcome rather than assuming that a handoff happened.
+See also the `mention-and-wake` skill, which documents that a mention alone
+does not wake a fiddler-fed agent lane — `delivery` is what now lets the
+comment's author *see* that in the response, instead of assuming the handoff
+happened.

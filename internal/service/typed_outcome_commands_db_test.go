@@ -184,7 +184,7 @@ func TestAskAgent_PersonIsNotAnAgentAndWritesNothing_DB(t *testing.T) {
 	x := newTypedCommandFixture(t)
 	ctx := x.checkout(t)
 	before := x.state(t)
-	for _, to := range []string{"alex", "@alex", uuid.NewString(), x.owner.String()} {
+	for _, to := range []string{"owner", "@owner", uuid.NewString(), x.owner.String()} {
 		_, err := x.cmds().AskAgent(ctx, x.task, AskAgentInput{To: to, Question: "merge now or after the release?"})
 		var oe *domain.OutcomeError
 		require.ErrorAs(t, err, &oe, to)
@@ -294,4 +294,74 @@ func (x *typedCommandFixture) activityCount(t *testing.T, action string) int {
 	var n int
 	require.NoError(t, x.f.db.Get(&n, `SELECT count(*) FROM activity_log WHERE entity_id=$1 AND action=$2`, x.task, action))
 	return n
+}
+
+// With the done-evidence gate wired (VCSLinkRepo + CommentRepo, as in prod),
+// finish_task(to="done") on a card with no prior comments/artifacts/VCS links
+// must succeed in one call using its atomic closing comment, while a card with
+// an open PR link must still be refused with DoneEvidenceError.
+func TestFinishTask_DoneGate_PassesWithoutPriorCommentAndBlocksOpenPR_DB(t *testing.T) {
+	x := newTypedCommandFixture(t)
+	ctx := x.checkout(t)
+
+	vcsRepo := postgres.NewVCSLinkRepo(x.f.db)
+	commentRepo := postgres.NewCommentRepo(x.f.db)
+	gatedSvc := NewTaskService(
+		x.repo,
+		postgres.NewTaskStatusRepo(x.f.db),
+		nil,
+		postgres.NewActivityLogRepo(x.f.db),
+		WithProjectRepo(postgres.NewProjectRepo(x.f.db)),
+		WithVCSLinkRepoTask(vcsRepo),
+		WithCommentRepoTask(commentRepo),
+	).(TypedOutcomeCommands)
+
+	// Case 1: no prior comments, no artifacts, no VCS links -> single finish_task closes card.
+	require.Zero(t, x.state(t).Comments)
+	res, err := gatedSvc.FinishTask(ctx, x.task, FinishTaskInput{
+		ResultKind: "ops",
+		Evidence:   "post_project_update published update #42",
+		To:         "done",
+	})
+	require.NoError(t, err)
+	after := x.state(t)
+	assert.Equal(t, x.done, after.StatusID)
+	assert.Equal(t, 1, after.Comments)
+	var body string
+	require.NoError(t, x.f.db.Get(&body, `SELECT body FROM comments WHERE id=$1`, res.CommentID))
+	assert.Contains(t, body, "post_project_update published update #42")
+
+	// Case 2: open PR link -> finish_task(to="done") is still blocked by DoneEvidenceError.
+	openPRTask := &domain.Task{
+		ID:            uuid.New(),
+		ProjectID:     x.f.projectID,
+		StatusID:      x.f.statusID,
+		Title:         "Task with open MR",
+		AssigneeType:  domain.AssigneeTypeUnassigned,
+		Priority:      domain.PriorityMedium,
+		CreatedByType: domain.ActorTypeSystem,
+	}
+	require.NoError(t, x.svc.Create(actorctx.WithActor(context.Background(), uuid.Nil, domain.ActorTypeSystem), openPRTask))
+	require.NoError(t, vcsRepo.Create(context.Background(), &domain.VCSLink{
+		ID:         uuid.New(),
+		TaskID:     openPRTask.ID,
+		Provider:   domain.VCSProviderGitLab,
+		LinkType:   domain.VCSLinkTypePR,
+		ExternalID: "1234",
+		URL:        "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/1234",
+		Title:      "feat: unmerged MR",
+		Status:     domain.VCSLinkStatusOpen,
+	}))
+
+	_, err = gatedSvc.FinishTask(agentContext(x.owner), openPRTask.ID, FinishTaskInput{
+		ResultKind: "change",
+		Evidence:   "tried closing before MR merge",
+		To:         "done",
+	})
+	var doneErr *DoneEvidenceError
+	require.ErrorAs(t, err, &doneErr)
+
+	var openPRStatus uuid.UUID
+	require.NoError(t, x.f.db.Get(&openPRStatus, `SELECT status_id FROM tasks WHERE id=$1`, openPRTask.ID))
+	assert.Equal(t, x.f.statusID, openPRStatus, "blocked finish_task must not change status")
 }

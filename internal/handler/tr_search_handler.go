@@ -3,7 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 
@@ -97,6 +97,6 @@ func searchShare(ctx context.Context, relayURL string, settings domain.TeamRelay
 	if err == nil || settings.ShareSlug == "" {
 		return docs, err
 	}
-	log.Printf("[tr-search] search by share id %s failed (%v); falling back to slug %s", settings.ShareID, err, settings.ShareSlug)
+	slog.Warn("tr-search search by share id failed, falling back to slug", "share_id", settings.ShareID, "share_slug", settings.ShareSlug, "error", err)
 	return teamrelay.SearchDocs(ctx, relayURL, settings.ShareSlug, agentKey, q, limit)
 }

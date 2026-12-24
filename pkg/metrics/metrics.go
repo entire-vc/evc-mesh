@@ -5,7 +5,7 @@
 package metrics
 
 import (
-	"log"
+	"log/slog"
 	"strconv"
 	"time"
 
@@ -380,8 +380,7 @@ func SetIntegrationEncryptionState(state string, required bool) {
 		return
 	}
 	IntegrationEncryptionActive.Set(0)
-	log.Printf("metrics: integration encryption INACTIVE (state=%s required=%t) — "+
-		"credentials are being stored as plaintext", state, required)
+	slog.Warn("integration encryption INACTIVE; credentials are being stored as plaintext", "state", state, "required", required)
 }
 
 // SetClientIPTrusted publishes whether mesh-api trusts its reverse-proxy

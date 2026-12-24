@@ -1,17 +1,32 @@
 package main
 
 import (
-	"log"
+	"log/slog"
 	"net"
+	"strings"
 
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"go.opentelemetry.io/contrib/instrumentation/github.com/labstack/echo/otelecho" //nolint:staticcheck // SA1019: otelecho middleware specified for Echo v4 tracing
 
 	"github.com/entire-vc/evc-mesh/internal/handler"
 	mw "github.com/entire-vc/evc-mesh/internal/middleware"
 	"github.com/entire-vc/evc-mesh/pkg/metrics"
 )
+
+func otelSkipper(c echo.Context) bool {
+	p := c.Path()
+	if p == "" {
+		p = c.Request().URL.Path
+	}
+	switch p {
+	case "/health", "/metrics", "/api/v1/healthz/version":
+		return true
+	default:
+		return false
+	}
+}
 
 // wireEcho creates the Echo instance with its global middleware and the
 // metrics, health and version endpoints.
@@ -53,7 +68,7 @@ func wireEcho(deps *apiDeps) {
 	for _, cidr := range cfg.RateLimit.TrustedProxies {
 		_, ipNet, err := net.ParseCIDR(cidr)
 		if err != nil {
-			log.Printf("[config] MESH_TRUSTED_PROXIES: ignoring invalid CIDR %q: %v", cidr, err)
+			slog.Warn("[config] MESH_TRUSTED_PROXIES: ignoring invalid CIDR", "cidr", cidr, "error", err)
 			continue
 		}
 		trustedProxyNets = append(trustedProxyNets, ipNet)
@@ -65,14 +80,13 @@ func wireEcho(deps *apiDeps) {
 			trustOpts = append(trustOpts, echo.TrustIPRange(ipNet))
 		}
 		e.IPExtractor = echo.ExtractIPFromXFFHeader(trustOpts...)
-		log.Printf("[config] MESH_TRUSTED_PROXIES configured (%d range(s)) — per-IP rate "+
-			"limiting on /auth/login is ACTIVE", len(trustedProxyNets))
+		slog.Info("[config] MESH_TRUSTED_PROXIES configured — per-IP rate limiting on /auth/login is ACTIVE", "ranges", len(trustedProxyNets))
 	} else {
 		// Loud degradation, not silent — per this file's own deep-verify
 		// discipline, a control nobody can see failing gets trusted and
 		// stops being checked. Surfaced three ways: this WARN, the /health
 		// field below, and the mesh_client_ip_trusted gauge on /metrics.
-		log.Printf("[config] MESH_TRUSTED_PROXIES is unset — client IP cannot be verified " +
+		slog.Warn("[config] MESH_TRUSTED_PROXIES is unset — client IP cannot be verified " +
 			"through the reverse-proxy chain, so /auth/login has NO per-IP rate-limit " +
 			"granularity (it is disabled, not silently shared across every client); the " +
 			"public OAuth endpoints likewise lose per-IP limits, and DCR / first-seen client " +
@@ -87,6 +101,13 @@ func wireEcho(deps *apiDeps) {
 	// Prometheus metrics — registered early so every request is counted.
 	e.Use(mw.Metrics())
 
+	if cfg.OTel.Enabled() {
+		e.Use(otelecho.Middleware(
+			cfg.OTel.ServiceName,
+			otelecho.WithSkipper(otelSkipper),
+		))
+	}
+
 	// Deletes upload temp files that net/http misses once auth has swapped
 	// the request for a WithContext copy.
 	e.Use(mw.MultipartCleanup())
@@ -96,8 +117,13 @@ func wireEcho(deps *apiDeps) {
 		LogStatus:  true,
 		LogLatency: true,
 		LogValuesFunc: func(c echo.Context, v middleware.RequestLoggerValues) error {
+			ctx := c.Request().Context()
 			for _, line := range accessLogLines(c.Request().Method, redactRequestURI(v.URI), v.Status, v.Latency) {
-				log.Print(line)
+				if strings.HasPrefix(line, "WARN ") {
+					slog.WarnContext(ctx, line)
+				} else {
+					slog.InfoContext(ctx, line)
+				}
 			}
 			return nil
 		},
@@ -121,7 +147,7 @@ func wireEcho(deps *apiDeps) {
 	// MESH_CORS_ORIGINS at its default wildcard silently blocks credentialed
 	// cross-origin login, not same-origin login.
 	if len(cfg.CORS.AllowOrigins) == 1 && cfg.CORS.AllowOrigins[0] == "*" {
-		log.Printf("[config] MESH_CORS_ORIGINS is unset (default \"*\") — cross-origin login/refresh " +
+		slog.Warn("[config] MESH_CORS_ORIGINS is unset (default \"*\") — cross-origin login/refresh " +
 			"will not work (browsers refuse credentialed requests against a wildcard origin). " +
 			"Same-origin deployments (frontend served from the API's own host) are unaffected.")
 	}

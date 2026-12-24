@@ -36,6 +36,14 @@ const alarmLabelsSet = `labels=CASE WHEN $14::timestamptz IS NULL THEN labels EL
 // at one SQL linearization point. It never copies title, gates or other fields
 // from the caller's snapshot. All legacy writes also invalidate task.version.
 func (r *TaskRepo) UpdateTransition(ctx context.Context, task *domain.Task, input domain.TaskTransition) error {
+	var requiresMeshArtifact bool
+	if input.Finish != nil && input.Finish.Prechange != nil {
+		var err error
+		requiresMeshArtifact, err = r.prechangeManifestRequired(ctx, task.ID, input.Finish.Prechange.PrechangeProof)
+		if err != nil {
+			return err
+		}
+	}
 	var queryer sqlx.QueryerContext = r.db
 	var tx *sqlx.Tx
 	var lockedConflict *domain.TaskConflict
@@ -177,6 +185,11 @@ func (r *TaskRepo) UpdateTransition(ctx context.Context, task *domain.Task, inpu
 		return err
 	}
 	if input.Finish != nil {
+		if input.Finish.Prechange != nil {
+			if err := validatePrechangeReview(ctx, tx, task, input.Finish.Prechange, requiresMeshArtifact); err != nil {
+				return err
+			}
+		}
 		if err := writeTaskFinish(ctx, tx, task.ID, input.Finish); err != nil {
 			return err
 		}

@@ -16,6 +16,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/entire-vc/evc-mesh/internal/netutil"
 )
 
 const (
@@ -99,16 +101,22 @@ func (a *sparkAssetDetail) toManifest() AgentManifest {
 // Client wraps HTTP calls to the Spark agent catalog API.
 type Client struct {
 	baseURL    string
+	initErr    error
 	httpClient *http.Client
 }
 
 // NewClient creates a new Spark catalog client with the given base URL.
 func NewClient(baseURL string) *Client {
+	u, err := netutil.ValidateHTTPURL(baseURL)
+	if err != nil {
+		return &Client{
+			initErr:    fmt.Errorf("spark: invalid base URL: %w", err),
+			httpClient: netutil.NewSafeHTTPClientFromEnv(defaultTimeout),
+		}
+	}
 	return &Client{
-		baseURL: strings.TrimRight(baseURL, "/"),
-		httpClient: &http.Client{
-			Timeout: defaultTimeout,
-		},
+		baseURL:    strings.TrimRight(u.String(), "/"),
+		httpClient: netutil.NewSafeHTTPClientFromEnv(defaultTimeout),
 	}
 }
 
@@ -195,6 +203,12 @@ func (c *Client) ListPopular(ctx context.Context, limit int) ([]AgentManifest, e
 // get performs an HTTP GET request and decodes the JSON response into dest.
 // Returns an error if the request fails, the response is non-2xx, or decoding fails.
 func (c *Client) get(ctx context.Context, endpoint string, dest any) error {
+	if c.initErr != nil {
+		return c.initErr
+	}
+	if _, err := netutil.ValidateHTTPURL(endpoint); err != nil {
+		return fmt.Errorf("invalid endpoint: %w", err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
 	if err != nil {
 		return fmt.Errorf("build request: %w", err)

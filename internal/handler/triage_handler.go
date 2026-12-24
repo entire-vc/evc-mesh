@@ -34,7 +34,8 @@ func NewTriageHandler(svc service.TriageService) *TriageHandler {
 // read: a "triage" status category or a live human gate.
 //
 // Query: project_id (one project), hard_gates_only=true (live hard gates only),
-// page / page_size (limit). total_count is the number of matches.
+// gates_only=true (live human gates of any class, without plain triage-category
+// cards), page / page_size (limit). total_count is the number of matches.
 func (h *TriageHandler) List(c echo.Context) error {
 	wsID, err := uuid.Parse(c.Param("ws_id"))
 	if err != nil {
@@ -55,6 +56,9 @@ func (h *TriageHandler) List(c echo.Context) error {
 		return err
 	}
 	if q.HardGatesOnly, err = optionalBoolParam(c, "hard_gates_only"); err != nil {
+		return err
+	}
+	if q.GatesOnly, err = optionalBoolParam(c, "gates_only"); err != nil {
 		return err
 	}
 
@@ -84,6 +88,8 @@ const taskQueryMaxLimit = 50
 //   - due_before   — RFC 3339 time or YYYY-MM-DD (start of that day, UTC)
 //   - gated        — true: only the triage queue (triage category or a live human gate)
 //   - hard_gates_only — true: only live hard human gates
+//   - runtime_kind — comma list of working|waiting|queued|stopped: effective
+//     runtime_state kind (a live checkout with nothing stored counts as working)
 //   - sort         — updated (default) | priority | due_date | triage
 //   - limit / page_size (1-50, default 50), page
 func (h *TriageHandler) Query(c echo.Context) error {
@@ -135,6 +141,15 @@ func (h *TriageHandler) Query(c echo.Context) error {
 				return apierror.ValidationError(map[string]string{"priority": fmt.Sprintf("unknown priority %q", part)})
 			}
 			q.Priorities = append(q.Priorities, p)
+		}
+	}
+	if raw := c.QueryParam("runtime_kind"); raw != "" {
+		for _, part := range strings.Split(raw, ",") {
+			k := domain.RuntimeKind(strings.TrimSpace(part))
+			if !domain.ValidRuntimeKind(k) {
+				return apierror.ValidationError(map[string]string{"runtime_kind": fmt.Sprintf("unknown runtime_kind %q", part)})
+			}
+			q.RuntimeKinds = append(q.RuntimeKinds, k)
 		}
 	}
 	if raw := c.QueryParam("due_before"); raw != "" {

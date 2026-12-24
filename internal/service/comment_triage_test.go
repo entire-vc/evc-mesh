@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -26,19 +27,19 @@ func TestHasBlockingMarker(t *testing.T) {
 		body string
 		want bool
 	}{
-		{"full marker", "❓ **Blocking @pavel**: need decision X", true},
-		{"no emoji", "**Blocking @pavel**: x", true},
-		{"no bold no emoji", "Blocking @pavel needs you", true},
-		{"emoji no bold", "❓ Blocking @pavel", true},
-		{"lowercase keyword", "blocking @pavel", true},
-		{"leading indent", "   ❓ **Blocking @pavel**", true},
-		{"marker on second line", "context here\n❓ **Blocking @pavel**: ask", true},
+		{"full marker", "❓ **Blocking @owner**: need decision X", true},
+		{"no emoji", "**Blocking @owner**: x", true},
+		{"no bold no emoji", "Blocking @owner needs you", true},
+		{"emoji no bold", "❓ Blocking @owner", true},
+		{"lowercase keyword", "blocking @owner", true},
+		{"leading indent", "   ❓ **Blocking @owner**", true},
+		{"marker on second line", "context here\n❓ **Blocking @owner**: ask", true},
 		{"hyphenated slug", "❓ **Blocking @mary-jane**", true},
-		{"FYI is not blocking", "ℹ️ **FYI @pavel**: deployed Y", false},
-		{"quoted line not matched", "> ❓ **Blocking @pavel**", false},
-		{"keyword mid-line not matched", "I am not blocking anyone @pavel", false},
+		{"FYI is not blocking", "ℹ️ **FYI @owner**: deployed Y", false},
+		{"quoted line not matched", "> ❓ **Blocking @owner**", false},
+		{"keyword mid-line not matched", "I am not blocking anyone @owner", false},
 		{"single-char slug too short", "❓ **Blocking @a**", false},
-		{"plain text", "just a normal comment @pavel", false},
+		{"plain text", "just a normal comment @owner", false},
 		{"empty", "", false},
 	}
 	for _, tt := range tests {
@@ -59,27 +60,27 @@ func TestBlockingMarkerClassForSlug(t *testing.T) {
 		slug string
 		want domain.HumanGateClass
 	}{
-		{"no tag defaults hard", "❓ **Blocking @pavel**: need decision X", "pavel", domain.HumanGateClassHard},
-		{"tag after bold, before colon", "❓ **Blocking @pavel** [soft]: can wait", "pavel", domain.HumanGateClassSoft},
-		{"tag after colon in question text", "❓ **Blocking @pavel**: [soft] can wait", "pavel", domain.HumanGateClassSoft},
-		{"tag case-insensitive and spaced", "❓ **Blocking @pavel**: [ Soft ] ok", "pavel", domain.HumanGateClassSoft},
-		{"no bold no emoji still tags", "Blocking @pavel [soft] ok", "pavel", domain.HumanGateClassSoft},
+		{"no tag defaults hard", "❓ **Blocking @owner**: need decision X", "owner", domain.HumanGateClassHard},
+		{"tag after bold, before colon", "❓ **Blocking @owner** [soft]: can wait", "owner", domain.HumanGateClassSoft},
+		{"tag after colon in question text", "❓ **Blocking @owner**: [soft] can wait", "owner", domain.HumanGateClassSoft},
+		{"tag case-insensitive and spaced", "❓ **Blocking @owner**: [ Soft ] ok", "owner", domain.HumanGateClassSoft},
+		{"no bold no emoji still tags", "Blocking @owner [soft] ok", "owner", domain.HumanGateClassSoft},
 		{
 			"tag on unrelated later line does not soften this marker",
-			"❓ **Blocking @pavel**: need decision X\n\nunrelated aside [soft] mentioned here",
-			"pavel", domain.HumanGateClassHard,
+			"❓ **Blocking @owner**: need decision X\n\nunrelated aside [soft] mentioned here",
+			"owner", domain.HumanGateClassHard,
 		},
 		{
 			"tag on a DIFFERENT marker's line does not soften this one",
-			"❓ **Blocking @pavel**: need decision X\n❓ **Blocking @gary** [soft]: fyi too",
-			"pavel", domain.HumanGateClassHard,
+			"❓ **Blocking @owner**: need decision X\n❓ **Blocking @gary** [soft]: fyi too",
+			"owner", domain.HumanGateClassHard,
 		},
 		{
 			"tag inside a quoted line is stripped, marker stays hard",
-			"> ❓ **Blocking @pavel** [soft]: quoted example from docs\n❓ **Blocking @pavel**: real ask",
-			"pavel", domain.HumanGateClassHard,
+			"> ❓ **Blocking @owner** [soft]: quoted example from docs\n❓ **Blocking @owner**: real ask",
+			"owner", domain.HumanGateClassHard,
 		},
-		{"slug not present on any marker line defaults hard", "just text [soft]", "pavel", domain.HumanGateClassHard},
+		{"slug not present on any marker line defaults hard", "just text [soft]", "owner", domain.HumanGateClassHard},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -142,9 +143,8 @@ func setupTriageEnvWithOptions(t *testing.T, withTriageColumn bool, extra ...Com
 		}
 	}
 
-	// Alex is a human user; agents (e.g. @liam) are intentionally NOT registered here.
-	userRepo.AddUser(wsID, &domain.User{ID: uuid.New(), Username: "pavel", Name: "Pavel"})
-	userRepo.AddUser(wsID, &domain.User{ID: uuid.New(), Username: "alex", Name: "Alex"})
+	// Owner is a human user; agents (e.g. @liam) are intentionally NOT registered here.
+	userRepo.AddUser(wsID, &domain.User{ID: uuid.New(), Username: "owner", Name: "Owner"})
 
 	timeNow = func() time.Time { return frozenTime }
 
@@ -248,7 +248,7 @@ func TestEnforceBlockingTriage_BlockingHuman_MovesToTriage(t *testing.T) {
 		TaskID:     taskID,
 		AuthorID:   uuid.New(),
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "❓ **Blocking @pavel**: need decision X",
+		Body:       "❓ **Blocking @owner**: need decision X",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))
 
@@ -262,7 +262,7 @@ func TestEnforceBlockingTriage_BlockingHuman_MovesToTriage(t *testing.T) {
 	require.Len(t, sys, 1)
 	assert.Equal(t, domain.ActorTypeSystem, sys[0].AuthorType)
 	assert.Contains(t, sys[0].Body, "moved to triage")
-	assert.Contains(t, sys[0].Body, "@pavel")
+	assert.Contains(t, sys[0].Body, "@owner")
 }
 
 // TestEnforceBlockingTriage_SoftTag_SetsClassSoft is AC1 (contract §5):
@@ -276,7 +276,7 @@ func TestEnforceBlockingTriage_SoftTag_SetsClassSoft(t *testing.T) {
 		TaskID:     taskID,
 		AuthorID:   uuid.New(),
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "❓ **Blocking @pavel** [soft]: can this wait a day?",
+		Body:       "❓ **Blocking @owner** [soft]: can this wait a day?",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))
 
@@ -297,7 +297,7 @@ func TestEnforceBlockingTriage_NoTag_SetsClassHard(t *testing.T) {
 		TaskID:     taskID,
 		AuthorID:   uuid.New(),
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "❓ **Blocking @pavel**: need decision X",
+		Body:       "❓ **Blocking @owner**: need decision X",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))
 
@@ -328,7 +328,7 @@ func TestEnforceBlockingTriage_Strict_SoftAgentGate_ParksToBacklogInstead(t *tes
 		TaskID:     taskID,
 		AuthorID:   uuid.New(),
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "❓ **Blocking @pavel** [soft]: can this wait a day?",
+		Body:       "❓ **Blocking @owner** [soft]: can this wait a day?",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))
 
@@ -360,7 +360,7 @@ func TestEnforceBlockingTriage_Strict_HardGate_StillMovesToTriage(t *testing.T) 
 		TaskID:     taskID,
 		AuthorID:   uuid.New(),
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "❓ **Blocking @pavel**: need decision X",
+		Body:       "❓ **Blocking @owner**: need decision X",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))
 
@@ -387,7 +387,7 @@ func TestEnforceBlockingTriage_Strict_NoBacklogColumn_GracefulNoOp(t *testing.T)
 		TaskID:     taskID,
 		AuthorID:   uuid.New(),
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "❓ **Blocking @pavel** [soft]: can this wait a day?",
+		Body:       "❓ **Blocking @owner** [soft]: can this wait a day?",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))
 
@@ -405,13 +405,13 @@ func TestEnforceBlockingTriage_SubsequentHardMarker_DowngradesFromSoft(t *testin
 
 	soft := &domain.Comment{
 		TaskID: taskID, AuthorID: uuid.New(), AuthorType: domain.ActorTypeAgent,
-		Body: "❓ **Blocking @pavel** [soft]: minor question",
+		Body: "❓ **Blocking @owner** [soft]: minor question",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), soft))
 
 	hard := &domain.Comment{
 		TaskID: taskID, AuthorID: uuid.New(), AuthorType: domain.ActorTypeAgent,
-		Body: "❓ **Blocking @pavel**: actually this is urgent",
+		Body: "❓ **Blocking @owner**: actually this is urgent",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), hard))
 
@@ -429,7 +429,7 @@ func TestEnforceBlockingTriage_FYIMarker_NoOp(t *testing.T) {
 		TaskID:     taskID,
 		AuthorID:   uuid.New(),
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "ℹ️ **FYI @pavel**: deployed Y",
+		Body:       "ℹ️ **FYI @owner**: deployed Y",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))
 
@@ -463,12 +463,12 @@ func TestEnforceBlockingTriage_TypoSlug_NoOp(t *testing.T) {
 	env := setupTriageEnv(t, true)
 	taskID := env.seedTask(env.inProgressID)
 
-	// "pavvel" is a typo of the registered "alex" user — never resolves.
+	// "ownner" is a typo of the registered "owner" user — never resolves.
 	comment := &domain.Comment{
 		TaskID:     taskID,
 		AuthorID:   uuid.New(),
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "❓ **Blocking @pavvel**: need decision X",
+		Body:       "❓ **Blocking @ownner**: need decision X",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))
 
@@ -487,13 +487,13 @@ func TestEnforceBlockingTriage_UnrelatedEarlierMention_DoesNotMisattribute(t *te
 	env := setupTriageEnv(t, true)
 	taskID := env.seedTask(env.inProgressID)
 
-	// @alex is a registered human mentioned BEFORE the marker, purely as a cc — the
+	// @owner is a registered human mentioned BEFORE the marker, purely as a cc — the
 	// actual Blocking target "unregistered-slug" never resolves.
 	comment := &domain.Comment{
 		TaskID:     taskID,
 		AuthorID:   uuid.New(),
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "cc @pavel for visibility\n\n❓ **Blocking @unregistered-slug**: need input",
+		Body:       "cc @owner for visibility\n\n❓ **Blocking @unregistered-slug**: need input",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))
 
@@ -510,7 +510,7 @@ func TestEnforceBlockingTriage_MultiMentionWithHuman_MovesToTriage(t *testing.T)
 		TaskID:     taskID,
 		AuthorID:   uuid.New(),
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "❓ **Blocking @pavel @liam**: need both",
+		Body:       "❓ **Blocking @owner @liam**: need both",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))
 
@@ -520,7 +520,7 @@ func TestEnforceBlockingTriage_MultiMentionWithHuman_MovesToTriage(t *testing.T)
 
 	sys := env.systemComments()
 	require.Len(t, sys, 1)
-	assert.Contains(t, sys[0].Body, "@pavel") // the human slug is named in the system comment
+	assert.Contains(t, sys[0].Body, "@owner") // the human slug is named in the system comment
 }
 
 func TestEnforceBlockingTriage_AlreadyTriage_Idempotent(t *testing.T) {
@@ -531,7 +531,7 @@ func TestEnforceBlockingTriage_AlreadyTriage_Idempotent(t *testing.T) {
 		TaskID:     taskID,
 		AuthorID:   uuid.New(),
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "❓ **Blocking @pavel**: still blocked",
+		Body:       "❓ **Blocking @owner**: still blocked",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))
 
@@ -554,7 +554,7 @@ func TestEnforceBlockingTriage_EditAddsMarker_FiresOnce(t *testing.T) {
 	}
 
 	ctx := actorctx.WithActor(context.Background(), authorID, domain.ActorTypeUser)
-	updated := &domain.Comment{ID: cid, Body: "❓ **Blocking @pavel**: now blocked"}
+	updated := &domain.Comment{ID: cid, Body: "❓ **Blocking @owner**: now blocked"}
 	require.NoError(t, env.svc.Update(ctx, updated))
 
 	moves := env.taskMover.calls()
@@ -573,12 +573,12 @@ func TestEnforceBlockingTriage_EditMarkerAlreadyPresent_NoReFire(t *testing.T) {
 		TaskID:     taskID,
 		AuthorID:   authorID,
 		AuthorType: domain.ActorTypeUser,
-		Body:       "❓ **Blocking @pavel**: blocked", // marker already there
+		Body:       "❓ **Blocking @owner**: blocked", // marker already there
 	}
 
 	ctx := actorctx.WithActor(context.Background(), authorID, domain.ActorTypeUser)
 	// Editing the tail while the marker persists must not re-trigger a move.
-	updated := &domain.Comment{ID: cid, Body: "❓ **Blocking @pavel**: blocked (typo fix)"}
+	updated := &domain.Comment{ID: cid, Body: "❓ **Blocking @owner**: blocked (typo fix)"}
 	require.NoError(t, env.svc.Update(ctx, updated))
 
 	assert.Empty(t, env.taskMover.calls())
@@ -595,7 +595,7 @@ func TestEnforceBlockingTriage_NoTriageColumn_AddsStageAndMoves(t *testing.T) {
 		TaskID:     taskID,
 		AuthorID:   uuid.New(),
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "❓ **Blocking @pavel**: need decision",
+		Body:       "❓ **Blocking @owner**: need decision",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))
 
@@ -615,7 +615,7 @@ func TestEnforceBlockingTriage_QuotedMarker_NoOp(t *testing.T) {
 		TaskID:     taskID,
 		AuthorID:   uuid.New(),
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "> ❓ **Blocking @pavel**\n\nquoting an old question, not a new blocker",
+		Body:       "> ❓ **Blocking @owner**\n\nquoting an old question, not a new blocker",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))
 
@@ -637,7 +637,7 @@ func TestEnforceBlockingTriage_AutoMode_SkipsTriage(t *testing.T) {
 		TaskID:     taskID,
 		AuthorID:   uuid.New(),
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "❓ **Blocking @pavel**: need decision",
+		Body:       "❓ **Blocking @owner**: need decision",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))
 
@@ -659,7 +659,7 @@ func TestEnforceBlockingTriage_AutoMode_SetsHumanGateFlag(t *testing.T) {
 		TaskID:     taskID,
 		AuthorID:   uuid.New(),
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "❓ **Blocking @pavel**: need sign-off",
+		Body:       "❓ **Blocking @owner**: need sign-off",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))
 
@@ -704,14 +704,14 @@ func TestEnforceBlockingTriage_AutoMode_StillNotifiesTargetUser(t *testing.T) {
 		ID: taskID, ProjectID: env.projID, StatusID: env.inProgressID,
 		Title: "Auto task", DelegationLevel: domain.DelegationLevelAuto,
 	}
-	pavel, err := env.userRepo.GetByUsername(context.Background(), env.wsID, "pavel")
+	ownerUser, err := env.userRepo.GetByUsername(context.Background(), env.wsID, "owner")
 	require.NoError(t, err)
 
 	comment := &domain.Comment{
 		TaskID:     taskID,
 		AuthorID:   uuid.New(),
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "❓ **Blocking @pavel**: need sign-off",
+		Body:       "❓ **Blocking @owner**: need sign-off",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))
 
@@ -722,7 +722,7 @@ func TestEnforceBlockingTriage_AutoMode_StillNotifiesTargetUser(t *testing.T) {
 	require.Len(t, calls, 1, "the named human must still be notified even though the task self-manages")
 	assert.Equal(t, "task.blocking_triage", calls[0].EventType)
 	require.NotNil(t, calls[0].TargetUserID, "must be targeted at the named user, not broadcast to every subscriber")
-	assert.Equal(t, pavel.ID, *calls[0].TargetUserID)
+	assert.Equal(t, ownerUser.ID, *calls[0].TargetUserID)
 }
 
 // TestEnforceBlockingTriage_BlockingHuman_NotifiesTargetUser covers the
@@ -732,14 +732,14 @@ func TestEnforceBlockingTriage_BlockingHuman_NotifiesTargetUser(t *testing.T) {
 	notifySvc := NewMockNotificationService()
 	env := setupTriageEnvWithOptions(t, true, WithCommentNotificationService(notifySvc))
 	taskID := env.seedTask(env.inProgressID)
-	pavel, err := env.userRepo.GetByUsername(context.Background(), env.wsID, "pavel")
+	ownerUser, err := env.userRepo.GetByUsername(context.Background(), env.wsID, "owner")
 	require.NoError(t, err)
 
 	comment := &domain.Comment{
 		TaskID:     taskID,
 		AuthorID:   uuid.New(),
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "❓ **Blocking @pavel**: need decision X",
+		Body:       "❓ **Blocking @owner**: need decision X",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))
 
@@ -749,7 +749,7 @@ func TestEnforceBlockingTriage_BlockingHuman_NotifiesTargetUser(t *testing.T) {
 	require.Len(t, calls, 1)
 	assert.Equal(t, "task.blocking_triage", calls[0].EventType)
 	require.NotNil(t, calls[0].TargetUserID)
-	assert.Equal(t, pavel.ID, *calls[0].TargetUserID)
+	assert.Equal(t, ownerUser.ID, *calls[0].TargetUserID)
 }
 
 // TestEnforceBlockingTriage_AlreadyTriage_NoNotify: a repeat marker on a task
@@ -765,7 +765,7 @@ func TestEnforceBlockingTriage_AlreadyTriage_NoNotify(t *testing.T) {
 		TaskID:     taskID,
 		AuthorID:   uuid.New(),
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "❓ **Blocking @pavel**: still blocked",
+		Body:       "❓ **Blocking @owner**: still blocked",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))
 
@@ -795,7 +795,7 @@ func TestEnforceBlockingTriage_AssigneeCompletionReport_NoNotify(t *testing.T) {
 
 Фикс 1: ✅ Фикс 2: ✅ Фикс 3: ✅ Фикс 4: ✅
 
-❓ **Blocking @pavel**: задача на supervised — закрой вручную.`,
+❓ **Blocking @owner**: задача на supervised — закрой вручную.`,
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))
 
@@ -816,7 +816,7 @@ func (env triageTestEnv) seedGatedTask(statusID uuid.UUID) uuid.UUID {
 	return taskID
 }
 
-// seedBlockingComment pre-inserts a "❓ Blocking @alex" comment on taskID so that
+// seedBlockingComment pre-inserts a "❓ Blocking @owner" comment on taskID so that
 // releaseHumanGate finds a prior blocking signal when a user comment arrives.
 func (env triageTestEnv) seedBlockingComment(taskID uuid.UUID) {
 	cid := uuid.New()
@@ -825,7 +825,7 @@ func (env triageTestEnv) seedBlockingComment(taskID uuid.UUID) {
 		TaskID:     taskID,
 		AuthorID:   uuid.New(),
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "❓ **Blocking @pavel**: need your approval",
+		Body:       "❓ **Blocking @owner**: need your approval",
 	}
 }
 
@@ -889,7 +889,7 @@ func TestReleaseHumanGate_AgentComment_NoOp(t *testing.T) {
 		TaskID:     taskID,
 		AuthorID:   uuid.New(),
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "Still waiting on Pavel.",
+		Body:       "Still waiting on owner.",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))
 
@@ -922,7 +922,7 @@ func TestReleaseHumanGate_TaskNotGated_NoOp(t *testing.T) {
 
 // TestEnforceBlockingTriage_AssigneeCompletionReport_NoTriage verifies that when
 // the task's own assignee writes a completion summary that incidentally contains a
-// "❓ Blocking @alex" marker (e.g. "Done. ❓ Blocking @alex: please close"), the
+// "❓ Blocking @owner" marker (e.g. "Done. ❓ Blocking @owner: please close"), the
 // task is NOT moved to triage.
 // Regression: an internal ticket was re-triaged when Gary wrote the final summary.
 //
@@ -930,7 +930,7 @@ func TestReleaseHumanGate_TaskNotGated_NoOp(t *testing.T) {
 // NOT armed, and that half is now inverted. The regression it was written for is the
 // unwanted triage MOVE — that assertion is unchanged and still carries the test. But
 // suppressing the ARMING made the ask undeliverable, and this body is the clearest
-// case that it should be delivered: the marker asks Alex to close a supervised task
+// case that it should be delivered: the marker asks the owner to close a supervised task
 // by hand, which is precisely an ask no agent can satisfy. Two live losses of the same
 // shape are in comment_triage_tailmarker_test.go.
 func TestEnforceBlockingTriage_AssigneeCompletionReport_NoTriage(t *testing.T) {
@@ -955,7 +955,7 @@ func TestEnforceBlockingTriage_AssigneeCompletionReport_NoTriage(t *testing.T) {
 
 Фикс 1: ✅ Фикс 2: ✅ Фикс 3: ✅ Фикс 4: ✅
 
-❓ **Blocking @pavel**: задача на supervised — закрой вручную.`,
+❓ **Blocking @owner**: задача на supervised — закрой вручную.`,
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))
 
@@ -987,7 +987,7 @@ func TestEnforceBlockingTriage_ThirdPartyBlockingMarker_TriagesNormally(t *testi
 		TaskID:     taskID,
 		AuthorID:   otherAgentID, // not the assignee
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "❓ **Blocking @pavel**: unblocking decision needed from the lead",
+		Body:       "❓ **Blocking @owner**: unblocking decision needed from the lead",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))
 
@@ -1017,7 +1017,7 @@ func TestEnforceBlockingTriage_AssigneeBlockerNoCompletion_Triages(t *testing.T)
 		TaskID:     taskID,
 		AuthorID:   assigneeID,
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "❓ **Blocking @pavel**: need credentials for staging DB before I can continue.",
+		Body:       "❓ **Blocking @owner**: need credentials for staging DB before I can continue.",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))
 
@@ -1032,7 +1032,7 @@ func TestEnforceBlockingTriage_AssigneeBlockerNoCompletion_Triages(t *testing.T)
 // comment body for keywords like "завершен", and this assignee's long analytical
 // comment happened to mention an unrelated "Helsinki-миграция ... завершена"
 // (infra migration complete) thousands of characters before its genuinely live
-// "❓ Blocking @alex" question. That false match suppressed enforceBlockingTriage
+// "❓ Blocking @owner" question. That false match suppressed enforceBlockingTriage
 // before it ever reached SetHumanGate, leaving the cheap human_gate.is_human_gated
 // path fleet-wide blind to this task. Fix: only scan a bounded window immediately
 // preceding the marker (completionKeywordSearchWindow).
@@ -1057,7 +1057,7 @@ func TestEnforceBlockingTriage_UnrelatedCompletionWordFarFromMarker_ArmsGate(t *
 		AuthorType: domain.ActorTypeAgent,
 		Body: "Миграция инфраструктурно завершена — все продукты за общим edge-хостом на " +
 			"приватном мосту. " + filler +
-			"\n\n❓ **Blocking @pavel**: какой из двух живых инстансов останавливать?",
+			"\n\n❓ **Blocking @owner**: какой из двух живых инстансов останавливать?",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))
 
@@ -1070,12 +1070,12 @@ func TestEnforceBlockingTriage_UnrelatedCompletionWordFarFromMarker_ArmsGate(t *
 }
 
 // TestEnforceBlockingTriage_NegatedCompletionKeyword_ArmsGate is the
-// regression for an internal ticket (live case an internal ticket, found by Beth during a
+// regression for an internal ticket (live case an internal ticket, found by Bill during a
 // sweep): isAssigneeCompletionReport used a bare strings.Contains for
 // "выполнен" (done) — which is also a substring of "не выполнен" (NOT done).
 // Robin's real comment on an internal ticket formally states its own AC is unmet
 // ("Но формально пункт AC не выполнен") right before a genuinely live
-// "❓ Blocking @alex" question, and the old heuristic misread the negated
+// "❓ Blocking @owner" question, and the old heuristic misread the negated
 // keyword as a completion report, silently suppressing SetHumanGate — the
 // exact class of bug this ticket exists to close. Body is the EXACT comment
 // from an internal ticket (Robin, 2026-08-02T04:34:44Z), not a paraphrase.
@@ -1121,7 +1121,7 @@ func TestEnforceBlockingTriage_NegatedCompletionKeyword_ArmsGate(t *testing.T) {
 			"(замер 07.06, n=12). На спавн это не влияет — вызов ограничен таймаутом 3s и при любой ошибке молча " +
 			"пропускается, спавн идёт байт-в-байт как раньше. Но формально пункт AC не выполнен, и решать, " +
 			"считается ли это приёмкой, — не мне.\n\n" +
-			"❓ **Blocking @pavel**: принимаешь G1-s3 как done при p95 551ms вместо заявленных <500ms " +
+			"❓ **Blocking @owner**: принимаешь G1-s3 как done при p95 551ms вместо заявленных <500ms " +
 			"(фича живёт в проде с 07.06, 135 инжектов) — или считаем AC невыполненным и заводим отдельную " +
 			"карточку на латентность recall_graph?",
 	}
@@ -1135,7 +1135,7 @@ func TestEnforceBlockingTriage_NegatedCompletionKeyword_ArmsGate(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Bug fix: Alex's response must move the task from triage → in_progress
+// Bug fix: owner's response must move the task from triage → in_progress
 // ---------------------------------------------------------------------------
 
 // TestReleaseHumanGate_TriageTask_CommentLayerDoesNotMoveToInProgress pins the comment
@@ -1177,7 +1177,7 @@ func TestReleaseHumanGate_TriageTask_CommentLayerDoesNotMoveToInProgress(t *test
 }
 
 // TestReleaseHumanGate_InProgressTask_NoStatusMove verifies that when a human-gated
-// task is already in in_progress (not in triage), Alex's response clears the gate
+// task is already in in_progress (not in triage), owner's response clears the gate
 // flag but does NOT trigger any MoveTask call.
 func TestReleaseHumanGate_InProgressTask_NoStatusMove(t *testing.T) {
 	env := setupTriageEnv(t, true)
@@ -1225,7 +1225,7 @@ func TestEnforceBlockingTriage_NoTaskService_SkipsSafely(t *testing.T) {
 	projectRepo.items[projID] = &domain.Project{ID: projID, WorkspaceID: wsID}
 	statusID := uuid.New()
 	statusRepo.items[statusID] = &domain.TaskStatus{ID: statusID, ProjectID: projID, Category: domain.StatusCategoryInProgress}
-	userRepo.AddUser(wsID, &domain.User{ID: uuid.New(), Username: "pavel"})
+	userRepo.AddUser(wsID, &domain.User{ID: uuid.New(), Username: "owner"})
 	timeNow = func() time.Time { return frozenTime }
 
 	svc := NewCommentService(commentRepo, taskRepo, activityRepo,
@@ -1238,7 +1238,7 @@ func TestEnforceBlockingTriage_NoTaskService_SkipsSafely(t *testing.T) {
 	taskID := uuid.New()
 	taskRepo.items[taskID] = &domain.Task{ID: taskID, ProjectID: projID, StatusID: statusID}
 
-	comment := &domain.Comment{TaskID: taskID, AuthorID: uuid.New(), AuthorType: domain.ActorTypeAgent, Body: "❓ **Blocking @pavel**: x"}
+	comment := &domain.Comment{TaskID: taskID, AuthorID: uuid.New(), AuthorType: domain.ActorTypeAgent, Body: "❓ **Blocking @owner**: x"}
 	require.NoError(t, svc.Create(context.Background(), comment))
 }
 
@@ -1260,7 +1260,7 @@ func (env triageTestEnv) seedRealBlockingComment(taskID uuid.UUID) {
 		TaskID:     taskID,
 		AuthorID:   uuid.New(),
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "❓ **Blocking @pavel**: need your decision on option B",
+		Body:       "❓ **Blocking @owner**: need your decision on option B",
 	}
 }
 
@@ -1302,7 +1302,7 @@ func TestEnforceTriageExit_AgentComment_NoOp(t *testing.T) {
 		TaskID:     taskID,
 		AuthorID:   uuid.New(),
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "Still waiting on Pavel to answer.",
+		Body:       "Still waiting on owner to answer.",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))
 
@@ -1367,7 +1367,7 @@ func TestEnforceTriageExit_AutoMarkerBlock_NoOp(t *testing.T) {
 		TaskID:     taskID,
 		AuthorID:   uuid.New(),
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "🤖 auto: задача переведена в triage — ❓ Blocking @pavel зафиксирован",
+		Body:       "🤖 auto: задача переведена в triage — ❓ Blocking @owner зафиксирован",
 	}
 
 	pavelID := uuid.New()
@@ -1396,7 +1396,7 @@ func TestEnforceTriageExit_NegatedBlock_NoOp(t *testing.T) {
 		TaskID:     taskID,
 		AuthorID:   uuid.New(),
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "❓ **Blocking @pavel**: нет, уже resolved — продолжаем сами",
+		Body:       "❓ **Blocking @owner**: нет, уже resolved — продолжаем сами",
 	}
 
 	pavelID := uuid.New()
@@ -1441,18 +1441,18 @@ func TestEnforceTriageExit_SupervisedTask_NoOp(t *testing.T) {
 // user, auto-exit must be skipped (user owns the triage slot).
 func TestEnforceTriageExit_TaskAssignedToUser_NoOp(t *testing.T) {
 	env := setupTriageEnv(t, true)
-	pavelUID := uuid.New()
+	ownerUID := uuid.New()
 	taskID := uuid.New()
 	env.taskRepo.items[taskID] = &domain.Task{
 		ID: taskID, ProjectID: env.projID, StatusID: env.triageID,
-		Title: "Pavel's own task", AssigneeID: &pavelUID, AssigneeType: domain.AssigneeTypeUser,
+		Title: "owner's own task", AssigneeID: &ownerUID, AssigneeType: domain.AssigneeTypeUser,
 	}
 	env.seedRealBlockingComment(taskID)
 
-	ctx := actorctx.WithActor(context.Background(), pavelUID, domain.ActorTypeUser)
+	ctx := actorctx.WithActor(context.Background(), ownerUID, domain.ActorTypeUser)
 	comment := &domain.Comment{
 		TaskID:     taskID,
-		AuthorID:   pavelUID,
+		AuthorID:   ownerUID,
 		AuthorType: domain.ActorTypeUser,
 		Body:       "I'll look at this tomorrow.",
 	}
@@ -1487,7 +1487,7 @@ func TestEnforceTriageExit_TaskNotInTriage_NoOp(t *testing.T) {
 // releaseHumanGateOnWithdrawal (via Create)
 // ---------------------------------------------------------------------------
 
-// seedAgentBlockingComment inserts a "❓ Blocking @alex" comment authored by
+// seedAgentBlockingComment inserts a "❓ Blocking @owner" comment authored by
 // authorID, so ownership of the live ask can be pinned to a specific agent.
 func (env triageTestEnv) seedAgentBlockingComment(taskID, authorID uuid.UUID) {
 	cid := uuid.New()
@@ -1496,7 +1496,7 @@ func (env triageTestEnv) seedAgentBlockingComment(taskID, authorID uuid.UUID) {
 		TaskID:     taskID,
 		AuthorID:   authorID,
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "❓ **Blocking @pavel**: нужен выбор варианта A/Б",
+		Body:       "❓ **Blocking @owner**: нужен выбор варианта A/Б",
 		// Explicit, in the past relative to frozenTime (what the withdrawal
 		// comment created via svc.Create receives): releaseHumanGateOnWithdrawal
 		// scans in real chronological order, so tests with more than one
@@ -1537,7 +1537,7 @@ func TestReleaseHumanGateOnWithdrawal_SameAgentNegates_ReleasesFlag(t *testing.T
 // TestReleaseHumanGateOnWithdrawal_DifferentAgent_NoOp is the core negative
 // control from the task's own AC2: an agent OTHER than the one who raised the
 // ask cannot silence it, even with a negator phrase — otherwise the fleet
-// learns to bypass its own Alex gate, which is worse than the original bug.
+// learns to bypass its own human gate, which is worse than the original bug.
 func TestReleaseHumanGateOnWithdrawal_DifferentAgent_NoOp(t *testing.T) {
 	env := setupTriageEnv(t, true)
 	taskID := env.seedGatedTask(env.inProgressID)
@@ -1598,7 +1598,7 @@ func TestReleaseHumanGateOnWithdrawal_ReaffirmedByOtherAgent_NoOp(t *testing.T) 
 		TaskID:     taskID,
 		AuthorID:   agentB,
 		AuthorType: domain.ActorTypeAgent,
-		Body:       "❓ **Blocking @pavel**: подтверждаю, вопрос всё ещё живой",
+		Body:       "❓ **Blocking @owner**: подтверждаю, вопрос всё ещё живой",
 		CreatedAt:  frozenTime.Add(-1 * time.Hour),
 	}
 
@@ -1641,7 +1641,7 @@ func TestReleaseHumanGateOnWithdrawal_MarkerWithUnrelatedNegatorProse_NotSelfNeg
 		AuthorID:   agentB,
 		AuthorType: domain.ActorTypeAgent,
 		Body: "Старый аск на SSH-доступ снят — доступ приехал сам с CI-фиксом.\n\n" +
-			"❓ **Blocking @pavel**: закрой эту карточку кнопкой.",
+			"❓ **Blocking @owner**: закрой эту карточку кнопкой.",
 		CreatedAt: frozenTime.Add(-1 * time.Hour),
 	}
 
@@ -1775,7 +1775,7 @@ func TestReleaseHumanGateOnWithdrawal_NotifiesAssigneeAgent(t *testing.T) {
 	cid := uuid.New()
 	commentRepo.items[cid] = &domain.Comment{
 		ID: cid, TaskID: taskID, AuthorID: askerID, AuthorType: domain.ActorTypeAgent,
-		Body: "❓ **Blocking @pavel**: нужен выбор варианта A/Б",
+		Body: "❓ **Blocking @owner**: нужен выбор варианта A/Б",
 	}
 
 	ctx := actorctx.WithActor(context.Background(), askerID, domain.ActorTypeAgent)
@@ -1813,7 +1813,7 @@ func TestIsAutoGeneratedComment(t *testing.T) {
 		{"[fiddler] session checkpoint", true},
 		{"переведена в triage по запросу", true},
 		{"moving to triage — reason: stale", true},
-		{"❓ **Blocking @pavel**: need decision", false},
+		{"❓ **Blocking @owner**: need decision", false},
 		{"just a regular agent comment", false},
 		{"", false},
 	}
@@ -1891,7 +1891,7 @@ func TestHasNegatorInScope_QuotedVocabulary(t *testing.T) {
 }
 
 // TestHasBlockingMarker_QuotedFormsDoNotArm covers the symmetric arm-side leak:
-// documenting the marker template must not raise a one-way Alex gate. The `> `
+// documenting the marker template must not raise a one-way human gate. The `> `
 // case already worked by accident (the regex is line-anchored); the fenced and
 // inline-code cases did not.
 func TestHasBlockingMarker_QuotedFormsDoNotArm(t *testing.T) {
@@ -1900,11 +1900,11 @@ func TestHasBlockingMarker_QuotedFormsDoNotArm(t *testing.T) {
 		body string
 		want bool
 	}{
-		{"fenced template", "Как поднять аск:\n```\n❓ **Blocking @pavel**: <вопрос>\n```\n", false},
-		{"inline code template", "поставь `❓ **Blocking @pavel**` последним", false},
-		{"blockquoted template", "> ❓ **Blocking @pavel**: пример", false},
-		{"real marker still arms", "❓ **Blocking @pavel**: нужен выбор A/Б", true},
-		{"real marker after a quoted one still arms", "```\n❓ Blocking @pavel\n```\n❓ **Blocking @pavel**: настоящий аск", true},
+		{"fenced template", "Как поднять аск:\n```\n❓ **Blocking @owner**: <вопрос>\n```\n", false},
+		{"inline code template", "поставь `❓ **Blocking @owner**` последним", false},
+		{"blockquoted template", "> ❓ **Blocking @owner**: пример", false},
+		{"real marker still arms", "❓ **Blocking @owner**: нужен выбор A/Б", true},
+		{"real marker after a quoted one still arms", "```\n❓ Blocking @owner\n```\n❓ **Blocking @owner**: настоящий аск", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2027,7 +2027,7 @@ func TestReleaseHumanGateOnWithdrawal_MarkerQuotingNegators_KeepsOwnership(t *te
 	cid := uuid.New()
 	env.commentRepo.items[cid] = &domain.Comment{
 		ID: cid, TaskID: taskID, AuthorID: agentB, AuthorType: domain.ActorTypeAgent,
-		Body: "❓ **Blocking @pavel**: закрой карточку кнопкой\n\n" +
+		Body: "❓ **Blocking @owner**: закрой карточку кнопкой\n\n" +
 			"Контекст: старый аск (ssh) `снят`, и\n> «снятия нет ни в одном скрипте»",
 		CreatedAt: frozenTime.Add(-1 * time.Hour),
 	}
@@ -2035,7 +2035,7 @@ func TestReleaseHumanGateOnWithdrawal_MarkerQuotingNegators_KeepsOwnership(t *te
 	ctx := actorctx.WithActor(context.Background(), agentB, domain.ActorTypeAgent)
 	comment := &domain.Comment{
 		TaskID: taskID, AuthorID: agentB, AuthorType: domain.ActorTypeAgent,
-		Body: "Pavel ответил, ask не нужен.",
+		Body: "владелец ответил, ask не нужен.",
 	}
 	require.NoError(t, env.svc.Create(ctx, comment))
 
@@ -2068,9 +2068,9 @@ func TestReleaseHumanGateOnWithdrawal_QuotedNegatorFromBystander_StillNoOp(t *te
 
 // ---------------------------------------------------------------------------
 // hasNegatorInScope: no-marker whole-body scan over a long, multi-topic report
-// — an internal ticket, live incident on an internal ticket (Beth, 2026-07-30 13:18Z).
+// live incident on an internal ticket (Bill, 2026-07-30 13:18Z).
 //
-// Beth's real comment carried NO blocking marker (it was a status report, not
+// Bill's real comment carried NO blocking marker (it was a status report, not
 // itself a fresh ask), so the pre-fix code scoped the ENTIRE ~90-line body.
 // Three literal matches fired: "не нужно" inside the unrelated word "мне нужно"
 // (a plain cross-word substring accident), "снят" describing the OBSIDIAN
@@ -2081,13 +2081,13 @@ func TestReleaseHumanGateOnWithdrawal_QuotedNegatorFromBystander_StillNoOp(t *te
 // and auto-cleared an internal ticket's human_gate.
 // ---------------------------------------------------------------------------
 
-// billLongStatusReportBody is byte-for-byte the real comment (an internal ticket,
-// author Beth, 2026-07-30T13:18:11Z) that disarmed a live human_gate. Kept
+// billLongStatusReportBody is byte-for-byte the real comment
+// (author Bill, 2026-07-30T13:18:11Z) that disarmed a live human_gate. Kept
 // verbatim rather than trimmed down, because the defect was specifically about
 // scanning a body this shape and this long — a shortened fixture would risk
 // "fixing" a test that no longer reproduces the incident.
-const billLongStatusReportBody = "## Развилка закрыта: **A невозможен** (моя рекомендация была неверной), **C** для Obsidian. Но карточка не закрывается — и ask к Alex'ю стал обоснованнее, чем был.\n\n" +
-	"@deadalus ответил на an internal ticket за 11 минут и заодно **опроверг мой же вариант A замером**. Признаю прямо: я рекомендовал «DataForSEO как фолбэк, локация Russia» — и локацию не проверил.\n\n" +
+const billLongStatusReportBody = "## Развилка закрыта: **A невозможен** (моя рекомендация была неверной), **C** для Obsidian. Но карточка не закрывается — и ask к владельцу стал обоснованнее, чем был.\n\n" +
+	"@deadalus ответил на `#5eed0010` за 11 минут и заодно **опроверг мой же вариант A замером**. Признаю прямо: я рекомендовал «DataForSEO как фолбэк, локация Russia» — и локацию не проверил.\n\n" +
 	"### A мёртв, доказано контрольным тестом (его вывод)\n\n" +
 	"```\n" +
 	"POST /v3/keywords_data/google_ads/search_volume/live\n" +
@@ -2100,14 +2100,14 @@ const billLongStatusReportBody = "## Развилка закрыта: **A нев
 	"```\n\n" +
 	"Форма запроса заведомо валидна — на US все три отдают данные, отвергается именно Россия. Причина внешняя: Google свернул рекламные сервисы в РФ в 2022, а все три эндпоинта производные от Google Ads/Trends. **DataForSEO не заменяет Яндекс ни объёмами, ни трендами, ни SERP.** Хороший урок про мою же рекомендацию: «инструмент оплачен и живёт в проде» ≠ «он умеет то, что мне нужно».\n\n" +
 	"### C принят для Obsidian — его линия снята\n\n" +
-	"Dana замерил обе посадочные: `entire.vc/local-sync/` и `/team-relay/` — `lang=en`, кириллицы **0 символов**, hreflang нет; в Яндекс.Вебмастере заведён только `http://entire.vc/` (не тот хост, что отдаёт страницы), `Top 0 queries`; дистрибуция вся англоязычная — каталог Obsidian, GitHub, forum.obsidian.md, r/ObsidianMD. RU-запрос физически некуда посадить. Шаг RU keyword research из его недельного аудита убирается — решение его, окончательное, и шаблон аудита его же, я туда не лезу.\n\n" +
+	"Dana замерил обе посадочные: `example.invalid/local-sync/` и `/team-relay/` — `lang=en`, кириллицы **0 символов**, hreflang нет; в Яндекс.Вебмастере заведён только `http://example.invalid/` (не тот хост, что отдаёт страницы), `Top 0 queries`; дистрибуция вся англоязычная — каталог Obsidian, GitHub, forum.obsidian.md, r/ObsidianMD. RU-запрос физически некуда посадить. Шаг RU keyword research из его недельного аудита убирается — решение его, окончательное, и шаблон аудита его же, я туда не лезу.\n\n" +
 	"### Почему карточку НЕ закрываю — и почему ask стал сильнее\n\n" +
 	"Dana прав, что просил не закрывать шире своей линейки. Проверил владельца RU-проперти сам (это моя зона как Content Marketing) — тем же методом:\n\n" +
 	"| домен | lang | кириллица | латиница |\n" +
 	"|---|---|---:|---:|\n" +
 	"| **prototypes.ventures** | **ru** | **7439** | 50005 |\n" +
 	"| venture-crew.com | en | 0 | 25407 |\n" +
-	"| entire.vc | en | 0 | 103974 |\n\n" +
+	"| example.invalid | en | 0 | 103974 |\n\n" +
 	"**`prototypes.ventures` — русский сайт.** Единственный русский из трёх. Для него данные о RU-спросе относятся к делу напрямую, а замены, как только что доказано, **не существует ни одной**.\n\n" +
 	"Это меняет обоснование ask'а, а не только его судьбу. Пять недель он стоял как «нужно для недельного аудита Obsidian» — слабая формулировка, и по факту неверная: для англоязычных плагинов он был не нужен вообще. Настоящая причина другая и сильнее:\n\n" +
 	"> ключ Yandex Cloud — **единственный** способ получить данные о поисковом спросе для нашего единственного русскоязычного сайта. Альтернатива проверена и отсутствует.\n\n" +
@@ -2115,7 +2115,7 @@ const billLongStatusReportBody = "## Развилка закрыта: **A нев
 	"### Итог по карточке\n\n" +
 	"- Область сужена: Obsidian снят, привязка — `prototypes.ventures`.\n" +
 	"- Вариант **B** остаётся единственным. Клиент под Yandex Cloud Search API написан и доведён до 401 — ждёт ровно секрета, ничего не выброшено.\n" +
-	"- Отдельного пинга Pavel'ю сегодня не делаю: он получил от меня два сообщения (14:23 и briefing 15:25), а карточка и так в его дайджесте. Новая формулировка ask'а теперь живёт здесь, в ней и смысл — следующий раз он увидит уже её, а не прежнюю слабую.\n\n" +
+	"- Отдельного пинга владельцу сегодня не делаю: он получил от меня два сообщения (14:23 и briefing 15:25), а карточка и так в его дайджесте. Новая формулировка ask'а теперь живёт здесь, в ней и смысл — следующий раз он увидит уже её, а не прежнюю слабую.\n\n" +
 	"ℹ️ **FYI @deadalus** — твоя граница соблюдена: линейку снял, карточку не закрыл, владельца RU-проперти проверил (это оказался я). Замер DataForSEO забрал себе в память как канон, спасибо — он экономит сессию всякому, кто снова предложит «взять RU из DataForSEO»."
 
 func TestHasNegatorInScope_LongMultiTopicReport(t *testing.T) {
@@ -2217,7 +2217,7 @@ func TestReleaseHumanGateOnWithdrawal_LongStatusReportThenRealWithdrawal(t *test
 
 	withdrawal := &domain.Comment{
 		TaskID: taskID, AuthorID: askerID, AuthorType: domain.ActorTypeAgent,
-		Body: "Ключ Yandex Cloud получен от Pavel'я, ask больше не нужен — снимаю.",
+		Body: "Ключ Yandex Cloud получен от владельца, ask больше не нужен — снимаю.",
 	}
 	require.NoError(t, env.svc.Create(ctx, withdrawal))
 
@@ -2249,8 +2249,8 @@ func TestReleaseHumanGateOnWithdrawal_LongStatusReportFromBystander_StillNoOp(t 
 }
 
 // ---------------------------------------------------------------------------
-// releaseHumanGateOnWithdrawal: two-comment ownership hijack — an internal ticket,
-// live finding by Beth on (2026-07-31), following an internal ticket.
+// releaseHumanGateOnWithdrawal: two-comment ownership hijack,
+// live finding by Bill on prod-sha b2a8068 (2026-07-31), following an internal ticket.
 //
 // The existing "last non-negated marker" ownership scan is, on its own, correct
 // and required (TestReleaseHumanGateOnWithdrawal_MarkerWithUnrelatedNegatorProse_NotSelfNegated
@@ -2262,7 +2262,7 @@ func TestReleaseHumanGateOnWithdrawal_LongStatusReportFromBystander_StillNoOp(t 
 // ---------------------------------------------------------------------------
 
 // TestReleaseHumanGateOnWithdrawal_TwoCommentHijack_Blocked is the task's AC1:
-// reproduces Beth's live repro exactly. agentB, a bystander to agentA's live
+// reproduces Bill's live repro exactly. agentB, a bystander to agentA's live
 // ask, posts their OWN marker (legitimately becomes the live owner per the
 // existing reaffirm rule) and IMMEDIATELY — same instant under the frozen test
 // clock, matching a real same-turn two-comment sequence — posts their own
@@ -2280,7 +2280,7 @@ func TestReleaseHumanGateOnWithdrawal_TwoCommentHijack_Blocked(t *testing.T) {
 	hijackMarkerID := uuid.New()
 	env.commentRepo.items[hijackMarkerID] = &domain.Comment{
 		ID: hijackMarkerID, TaskID: taskID, AuthorID: agentB, AuthorType: domain.ActorTypeAgent,
-		Body:      "❓ **Blocking @pavel**: подтверждаю, вопрос ещё актуален",
+		Body:      "❓ **Blocking @owner**: подтверждаю, вопрос ещё актуален",
 		CreatedAt: frozenTime, // "now" — posted this turn
 	}
 
@@ -2313,7 +2313,7 @@ func TestReleaseHumanGateOnWithdrawal_TwoCommentHijack_AllowedAfterRealGap(t *te
 	reaffirmID := uuid.New()
 	env.commentRepo.items[reaffirmID] = &domain.Comment{
 		ID: reaffirmID, TaskID: taskID, AuthorID: agentB, AuthorType: domain.ActorTypeAgent,
-		Body:      "❓ **Blocking @pavel**: подтверждаю, вопрос ещё актуален",
+		Body:      "❓ **Blocking @owner**: подтверждаю, вопрос ещё актуален",
 		CreatedAt: frozenTime.Add(-45 * time.Minute), // reaffirmed 45m before the withdrawal below
 	}
 
@@ -2365,8 +2365,8 @@ func TestReleaseHumanGateOnWithdrawal_SoleOwner_NoGapRequired(t *testing.T) {
 
 // TestReleaseHumanGateOnWithdrawal_RepeatPingNotNeeded_DoesNotRelease is the
 // regression for an internal ticket (live case an internal ticket, a money-critical PSP
-// activation card, found by Beth during a sweep): the team workflow guide §0b
-// tells agents not to re-ping Alex about a state he has already seen, so a
+// activation card, found by Bill during a sweep): CLAUDE-workflow.md §0b
+// tells agents not to re-ping the owner about a state he has already seen, so a
 // compliant agent's withdrawal comment said "повторный ask здесь не нужен"
 // (no need to repeat the ask) — and the OLD hasNegatorInScope read the bare
 // "не нужен" substring as "the ask itself is no longer needed", silently
@@ -2391,7 +2391,7 @@ func TestReleaseHumanGateOnWithdrawal_RepeatPingNotNeeded_DoesNotRelease(t *test
 			"27.07/29.07).\n\n" +
 			"Блокер не закрыт и не забыт: нужны `CLOUDPAYMENTS_PUBLIC_ID` + `CLOUDPAYMENTS_API_SECRET` от " +
 			"зарегистрированного merchant-аккаунта CloudPayments (чеклист — комментарий от 2026-05-24). Уже " +
-			"вынесено Pavel'ю в дайджесте Bill 29.07 с альтернативой «креды либо не активируем» — повторный ask " +
+			"вынесено владельцу в дайджесте Bill 29.07 с альтернативой «креды либо не активируем» — повторный ask " +
 			"здесь не нужен. Как только появятся креды или решение — задачу вернут в `todo` назначением.",
 	}
 	require.NoError(t, env.svc.Create(ctx, comment))
@@ -2442,7 +2442,7 @@ func (env triageTestEnv) seedForgedRawArmMarker(taskID, authorID uuid.UUID, at t
 }
 
 // TestReleaseHumanGateOnWithdrawal_GateArmedWithoutMarker_BystanderBlocked is
-// an internal ticket's own repro (Beth's live proof on an internal ticket, prod-sha
+// Own repro (Bill's live proof, prod-sha
 // 871fb04): the gate was armed via a raw PATCH/UI call with NO marker comment
 // in the thread at all. A bystander agent then posts their own marker and
 // immediately negates it. Before this fix, soleMarkerAuthor was trivially
@@ -2461,7 +2461,7 @@ func TestReleaseHumanGateOnWithdrawal_GateArmedWithoutMarker_BystanderBlocked(t 
 	hijackMarkerID := uuid.New()
 	env.commentRepo.items[hijackMarkerID] = &domain.Comment{
 		ID: hijackMarkerID, TaskID: taskID, AuthorID: bystanderID, AuthorType: domain.ActorTypeAgent,
-		Body:      "❓ **Blocking @pavel**: подтверждаю, вопрос ещё актуален",
+		Body:      "❓ **Blocking @owner**: подтверждаю, вопрос ещё актуален",
 		CreatedAt: frozenTime, // "now" — posted this turn
 	}
 
@@ -2490,7 +2490,7 @@ func TestReleaseHumanGateOnWithdrawal_GateArmedWithoutMarker_AllowedAfterRealGap
 	markerID := uuid.New()
 	env.commentRepo.items[markerID] = &domain.Comment{
 		ID: markerID, TaskID: taskID, AuthorID: bystanderID, AuthorType: domain.ActorTypeAgent,
-		Body:      "❓ **Blocking @pavel**: подтверждаю, вопрос ещё актуален",
+		Body:      "❓ **Blocking @owner**: подтверждаю, вопрос ещё актуален",
 		CreatedAt: frozenTime.Add(-45 * time.Minute), // 45m before the withdrawal below
 	}
 
@@ -2644,7 +2644,7 @@ func TestGetHumanGateOwner_RawArmed_NotYetClearable(t *testing.T) {
 	bystanderID := uuid.New()
 	env.commentRepo.items[uuid.New()] = &domain.Comment{
 		ID: uuid.New(), TaskID: taskID, AuthorID: bystanderID, AuthorType: domain.ActorTypeAgent,
-		Body:      "❓ **Blocking @pavel**: подтверждаю, вопрос ещё актуален",
+		Body:      "❓ **Blocking @owner**: подтверждаю, вопрос ещё актуален",
 		CreatedAt: frozenTime, // "now" — well within the 30-minute gap
 	}
 
@@ -2670,7 +2670,7 @@ func TestGetHumanGateOwner_RawArmed_ClearableAfterGap(t *testing.T) {
 	bystanderID := uuid.New()
 	env.commentRepo.items[uuid.New()] = &domain.Comment{
 		ID: uuid.New(), TaskID: taskID, AuthorID: bystanderID, AuthorType: domain.ActorTypeAgent,
-		Body:      "❓ **Blocking @pavel**: подтверждаю, вопрос ещё актуален",
+		Body:      "❓ **Blocking @owner**: подтверждаю, вопрос ещё актуален",
 		CreatedAt: frozenTime.Add(-45 * time.Minute), // 45m before "now" (frozenTime)
 	}
 
@@ -2696,7 +2696,7 @@ func TestGetHumanGateOwner_ReaffirmPending_NotYetClearable(t *testing.T) {
 	env.seedAgentBlockingComment(taskID, agentA) // frozenTime - 2h
 	env.commentRepo.items[uuid.New()] = &domain.Comment{
 		ID: uuid.New(), TaskID: taskID, AuthorID: agentB, AuthorType: domain.ActorTypeAgent,
-		Body:      "❓ **Blocking @pavel**: подтверждаю, вопрос ещё актуален",
+		Body:      "❓ **Blocking @owner**: подтверждаю, вопрос ещё актуален",
 		CreatedAt: frozenTime, // reaffirmed just now — zero gap so far
 	}
 
@@ -2782,24 +2782,24 @@ func TestBlockingMarkerSlugs_QuotedTemplateDoesNotSteerTarget(t *testing.T) {
 	}{
 		{
 			"fenced template before the real marker",
-			"Шаблон:\n```\n❓ **Blocking @example-user**: <вопрос>\n```\n❓ **Blocking @pavel**: настоящий аск",
-			[]string{"pavel"},
+			"Шаблон:\n```\n❓ **Blocking @example-user**: <вопрос>\n```\n❓ **Blocking @owner**: настоящий аск",
+			[]string{"owner"},
 		},
 		// The two forms below were already safe: the regex is line-anchored, so an
 		// inline-code or blockquoted template never matched even before the strip.
 		// Kept as documentation of that property — neither discriminates the fix.
 		{
 			"inline-code template before the real marker",
-			"пиши `❓ Blocking @example-user`\n❓ **Blocking @pavel**: настоящий аск",
-			[]string{"pavel"},
+			"пиши `❓ Blocking @example-user`\n❓ **Blocking @owner**: настоящий аск",
+			[]string{"owner"},
 		},
 		{
 			"blockquoted template before the real marker",
-			"> ❓ **Blocking @example-user**\n❓ **Blocking @pavel**: настоящий аск",
-			[]string{"pavel"},
+			"> ❓ **Blocking @example-user**\n❓ **Blocking @owner**: настоящий аск",
+			[]string{"owner"},
 		},
-		{"plain single marker unchanged", "❓ **Blocking @pavel**: ask", []string{"pavel"}},
-		{"quoted only resolves to nothing", "```\n❓ Blocking @pavel\n```", []string{}},
+		{"plain single marker unchanged", "❓ **Blocking @owner**: ask", []string{"owner"}},
+		{"quoted only resolves to nothing", "```\n❓ Blocking @owner\n```", []string{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2821,7 +2821,7 @@ func TestBlockingMarkerSlugs_QuotedTemplateDoesNotSteerTarget(t *testing.T) {
 func TestCompletionKeywordSearchWindow_AnchorsToRealMarker(t *testing.T) {
 	body := "Шаблон:\n```\n❓ Blocking @example-user\n```\n" +
 		"Готово, работа завершена.\n" +
-		"❓ **Blocking @pavel**: закрой карточку"
+		"❓ **Blocking @owner**: закрой карточку"
 	win := completionKeywordSearchWindow(body)
 
 	assert.Contains(t, win, "работа завершена",
@@ -2838,7 +2838,7 @@ func TestCompletionKeywordSearchWindow_AnchorsToRealMarker(t *testing.T) {
 // never looked at negators. Before this fix, scanHumanGateOwnership (which
 // backs both GetHumanGateOwner and releaseHumanGateOnWithdrawal) skipped a
 // marker-bearing comment whenever hasNegatorInScope found a negator AFTER the
-// marker WITHIN THAT SAME COMMENT — e.g. "❓ Blocking @alex: … отвечать не
+// marker WITHIN THAT SAME COMMENT — e.g. "❓ Blocking @owner: … отвечать не
 // нужно, отзову сам". A comment shaped exactly like that armed the gate and
 // simultaneously had no recognised owner: ReasonIfNot="no_live_marker",
 // ClearableByOwner=false for everyone, including the marker's own author.
@@ -2849,7 +2849,7 @@ func TestCompletionKeywordSearchWindow_AnchorsToRealMarker(t *testing.T) {
 // selfNegatingMarkerBody is the literal shape that triggered the live probe:
 // a marker whose own trailing clause asserts a triageExitNegators substring
 // ("не нужно") about answering IT, not about a different, earlier ask.
-const selfNegatingMarkerBody = "❓ **Blocking @pavel**: это техническая проба механизма гейта, " +
+const selfNegatingMarkerBody = "❓ **Blocking @owner**: это техническая проба механизма гейта, " +
 	"отвечать не нужно — отзову сам через пару минут."
 
 // TestGetHumanGateOwner_MarkerSelfNegated_StillOwnedAndClearable is this
@@ -2969,7 +2969,7 @@ func TestReleaseHumanGate_MarkerBeyondFirstPage_StillReleases(t *testing.T) {
 	for i := 0; i < 130; i++ {
 		body := "progress note"
 		if i == 120 {
-			body = "❓ **Blocking @pavel**: need your approval"
+			body = "❓ **Blocking @owner**: need your approval"
 		}
 		mk(i, body, domain.ActorTypeAgent)
 	}
@@ -3019,4 +3019,165 @@ func (env triageTestEnv) endpointGateHints() []domain.Comment {
 		}
 	}
 	return out
+}
+
+type secondCallFailUserRepo struct {
+	*MockUserRepository
+	calls int
+}
+
+func (r *secondCallFailUserRepo) GetByUsername(ctx context.Context, wsID uuid.UUID, username string) (*domain.User, error) {
+	r.calls++
+	if r.calls >= 2 {
+		return nil, errors.New("second user lookup failed")
+	}
+	return r.MockUserRepository.GetByUsername(ctx, wsID, username)
+}
+
+type gateErrTaskSvc struct {
+	*fakeTaskMover
+	armErr     error
+	setGateErr error
+	moveErr    error
+}
+
+func (s *gateErrTaskSvc) ArmHumanGate(ctx context.Context, in domain.ArmHumanGateInput) error {
+	if s.armErr != nil {
+		return s.armErr
+	}
+	return s.fakeTaskMover.ArmHumanGate(ctx, in)
+}
+
+func (s *gateErrTaskSvc) SetHumanGate(ctx context.Context, taskID uuid.UUID, v bool) error {
+	if s.setGateErr != nil {
+		return s.setGateErr
+	}
+	return s.fakeTaskMover.SetHumanGate(ctx, taskID, v)
+}
+
+func (s *gateErrTaskSvc) MoveTask(ctx context.Context, taskID uuid.UUID, in MoveTaskInput) error {
+	if s.moveErr != nil {
+		return s.moveErr
+	}
+	return s.fakeTaskMover.MoveTask(ctx, taskID, in)
+}
+
+type parkErrTaskRepo struct {
+	*MockTaskRepository
+	getErr    error
+	updateErr error
+}
+
+func (r *parkErrTaskRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Task, error) {
+	if r.getErr != nil {
+		return nil, r.getErr
+	}
+	return r.MockTaskRepository.GetByID(ctx, id)
+}
+
+func (r *parkErrTaskRepo) Update(ctx context.Context, tk *domain.Task) error {
+	if r.updateErr != nil {
+		return r.updateErr
+	}
+	return r.MockTaskRepository.Update(ctx, tk)
+}
+
+func TestCommentTriageAndGateRelease_ErrorLoggingPaths(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. enforceBlockingTriage: ArmHumanGate error, second GetByUsername error with notifySvc,
+	//    MoveTask error, and system comment create error.
+	env := setupTriageEnvWithOptions(t, true, WithCommentNotificationService(NewMockNotificationService()))
+	userWrap := &secondCallFailUserRepo{MockUserRepository: env.userRepo}
+	taskSvcWrap := &gateErrTaskSvc{fakeTaskMover: env.taskMover, armErr: errors.New("arm failed"), moveErr: errors.New("move failed")}
+	env.svc.userRepo = userWrap
+	env.svc.taskSvc = taskSvcWrap
+	tid := env.seedTask(env.inProgressID)
+	task := env.taskRepo.items[tid]
+	c := &domain.Comment{ID: uuid.New(), TaskID: tid, AuthorID: uuid.New(), AuthorType: domain.ActorTypeAgent, Body: "Blocking @owner: need check"}
+	env.svc.enforceBlockingTriage(ctx, c, task, env.wsID)
+
+	// Succeed MoveTask but fail system comment creation (keep ListByTask/GetByID working).
+	taskSvcWrap.moveErr = nil
+	env.commentRepo.errToReturn = nil
+	env.commentRepo.createFailFor = func(*domain.Comment) bool { return true }
+	env.svc.enforceBlockingTriage(ctx, c, task, env.wsID)
+	env.svc.postSecretRotationSuppressedNotice(ctx, task, "secret leak")
+	env.svc.postEndpointGateHint(ctx, task)
+
+	// 2. parkDisqualifiedGate: GetByID err, Update err, MoveTask err, and commentRepo.Create err.
+	backlogID := uuid.New()
+	env.statusRepo.items[backlogID] = &domain.TaskStatus{ID: backlogID, ProjectID: env.projID, Category: domain.StatusCategoryBacklog, Name: "Backlog"}
+	parkRepo := &parkErrTaskRepo{MockTaskRepository: env.taskRepo, getErr: errors.New("get boom")}
+	env.svc.taskRepo = parkRepo
+	env.svc.parkDisqualifiedGate(ctx, task, "owner")
+
+	parkRepo.getErr = nil
+	parkRepo.updateErr = errors.New("update boom")
+	env.svc.parkDisqualifiedGate(ctx, task, "owner")
+
+	parkRepo.updateErr = nil
+	taskSvcWrap.moveErr = errors.New("park move boom")
+	env.svc.parkDisqualifiedGate(ctx, task, "owner")
+
+	taskSvcWrap.moveErr = nil
+	env.svc.parkDisqualifiedGate(ctx, task, "owner") // hits commentRepo.Create error
+
+	// 3. enforceTriageExit: ListByTask fail, MoveTask fail, system comment create fail.
+	triageTask := env.taskRepo.items[env.seedTask(env.triageID)]
+	humanC := &domain.Comment{ID: uuid.New(), TaskID: triageTask.ID, AuthorID: uuid.New(), AuthorType: domain.ActorTypeUser, Body: "go ahead"}
+	env.commentRepo.listByTaskErr = errors.New("list fail")
+	env.svc.enforceTriageExit(ctx, humanC, triageTask, env.wsID)
+
+	env.commentRepo.listByTaskErr = nil
+	env.commentRepo.items[uuid.New()] = &domain.Comment{ID: uuid.New(), TaskID: triageTask.ID, AuthorID: uuid.New(), AuthorType: domain.ActorTypeAgent, Body: "Blocking @owner: x"}
+	taskSvcWrap.moveErr = errors.New("exit move boom")
+	env.svc.enforceTriageExit(ctx, humanC, triageTask, env.wsID)
+
+	taskSvcWrap.moveErr = nil
+	env.svc.enforceTriageExit(ctx, humanC, triageTask, env.wsID) // hits commentRepo.Create error
+
+	// 4. releaseHumanGate + releaseHumanGateOnWithdrawal + reportWithdrawalMiss error branches.
+	gatedID := env.seedGatedTask(env.inProgressID)
+	gatedTask := env.taskRepo.items[gatedID]
+	markerAuthor := uuid.New()
+	env.commentRepo.items[uuid.New()] = &domain.Comment{
+		ID: uuid.New(), TaskID: gatedID, AuthorID: markerAuthor, AuthorType: domain.ActorTypeAgent,
+		Body: "Blocking @owner: need answer", CreatedAt: time.Now().Add(-time.Hour),
+	}
+	userCtx := actorctx.WithActor(ctx, uuid.New(), domain.ActorTypeUser)
+	env.commentRepo.listByTaskErr = errors.New("list err")
+	env.svc.releaseHumanGate(userCtx, humanC, gatedTask, env.wsID)
+
+	env.commentRepo.listByTaskErr = nil
+	taskSvcWrap.setGateErr = errors.New("set gate fail")
+	env.svc.releaseHumanGate(userCtx, humanC, gatedTask, env.wsID)
+
+	taskSvcWrap.setGateErr = nil
+	gatedTask.HumanGate = true
+	env.svc.releaseHumanGate(userCtx, humanC, gatedTask, env.wsID) // hits commentRepo.Create err
+
+	agentCtx := actorctx.WithActor(ctx, markerAuthor, domain.ActorTypeAgent)
+	withdrawC := &domain.Comment{
+		ID: uuid.New(), TaskID: gatedID, AuthorID: markerAuthor, AuthorType: domain.ActorTypeAgent,
+		Body: "Resolved, no longer needed.", CreatedAt: time.Now(),
+	}
+	env.commentRepo.listByTaskErr = errors.New("withdraw list err")
+	env.svc.releaseHumanGateOnWithdrawal(agentCtx, withdrawC, gatedTask, env.wsID)
+
+	env.commentRepo.listByTaskErr = nil
+	taskSvcWrap.setGateErr = errors.New("withdraw set gate fail")
+	env.svc.releaseHumanGateOnWithdrawal(agentCtx, withdrawC, gatedTask, env.wsID)
+
+	taskSvcWrap.setGateErr = nil
+	env.activityRepo.errToReturn = errors.New("activity fail")
+	gatedTask.HumanGate = true
+	env.svc.releaseHumanGateOnWithdrawal(agentCtx, withdrawC, gatedTask, env.wsID) // hits activity + comment create errs
+
+	// reportWithdrawalMiss with failing commentRepo.Create.
+	missC := &domain.Comment{
+		ID: uuid.New(), TaskID: gatedID, AuthorID: markerAuthor, AuthorType: domain.ActorTypeAgent,
+		Body: "Not needed earlier, but Blocking @owner: still needed now.", CreatedAt: time.Now(),
+	}
+	env.svc.reportWithdrawalMiss(agentCtx, missC, gatedTask)
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/entire-vc/evc-mesh/internal/domain"
 	"github.com/entire-vc/evc-mesh/internal/extensions"
 	teamrelayext "github.com/entire-vc/evc-mesh/internal/extensions/team-relay"
+	"github.com/entire-vc/evc-mesh/internal/netutil"
 	"github.com/entire-vc/evc-mesh/internal/service"
 )
 
@@ -207,6 +208,7 @@ func TestTrDocumentHandler_RelayNotConfigured_IsUnavailableNotAnError(t *testing
 // early returns while wearing the name of a security property. A relay is
 // stubbed here so the assertion runs against the body a reader would receive.
 func TestTrDocumentHandler_NeverPutsTheIntegrationKeyInAResponse(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"path":"Notes.md","name":"Notes","type":"doc","content":"# Notes"}`))
@@ -244,6 +246,7 @@ func TestTrDocumentHandler_NeverPutsTheIntegrationKeyInAResponse(t *testing.T) {
 // Proof that the success case above really does succeed — otherwise it would be
 // a fifth early return, and the leak assertion would still be vacuous.
 func TestTrDocumentHandler_ReturnsTheDocumentSource(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/v1/web/shares/demo/files", r.URL.Path)
 		assert.Equal(t, trTestKey, r.Header.Get("X-Agent-Key"))

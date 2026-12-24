@@ -46,19 +46,27 @@ GO_ENV_KEYS = (
 )
 
 
-def command(*args: str) -> str:
+def command(*args: str, repo: str = '.') -> str:
     try:
         return subprocess.run(args, check=True, capture_output=True,
-                              text=True).stdout.strip()
+                              text=True, cwd=repo).stdout.strip()
     except (OSError, subprocess.CalledProcessError) as exc:
         raise ValueError(f'could not inspect {args[0]} toolchain or checkout') from exc
 
 
-def test_flags() -> list[str]:
-    module = command('go', 'list', '-m', '-f', '{{.Path}}')
+def test_flags(repo: str = '.') -> list[str]:
+    module = command('go', 'list', '-m', '-f', '{{.Path}}', repo=repo)
     if not module or any(char.isspace() for char in module):
         raise ValueError('could not resolve a single module for coverage')
     return [flag.replace('{module}', module) for flag in TEST_FLAGS]
+
+
+def test_configuration(packages: list[str] | None = None, *, repo: str = '.') -> dict:
+    return {
+        'go_version': command('go', 'version', repo=repo),
+        'go_env': json.loads(command('go', 'env', '-json', *GO_ENV_KEYS, repo=repo)),
+        'test_args': [*(packages or FULL_SUITE), *test_flags(repo)],
+    }
 
 
 def contract(packages: list[str] | None = None) -> dict:
@@ -72,9 +80,7 @@ def contract(packages: list[str] | None = None) -> dict:
         'schema': 1,
         'commit_sha': sha,
         'pipeline_id': pipeline,
-        'go_version': command('go', 'version'),
-        'go_env': json.loads(command('go', 'env', '-json', *GO_ENV_KEYS)),
-        'test_args': [*(packages or FULL_SUITE), *test_flags()],
+        **test_configuration(packages),
     }
 
 

@@ -12,6 +12,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 )
 
 // LeadAcceptRepo stores lead-accept principals, their operator audit and the
@@ -24,6 +25,8 @@ import (
 type LeadAcceptRepo struct {
 	db *sqlx.DB
 }
+
+var _ repository.LeadAcceptRepository = (*LeadAcceptRepo)(nil)
 
 // NewLeadAcceptRepo creates a LeadAcceptRepo.
 func NewLeadAcceptRepo(db *sqlx.DB) *LeadAcceptRepo { return &LeadAcceptRepo{db: db} }
@@ -97,8 +100,15 @@ func checkReaderBinding(ctx context.Context, tx *sqlx.Tx, in LeadAcceptIssue) er
 	if in.Request == nil {
 		return operatorErr("a reader needs --request-file")
 	}
-	if in.Request.Project != domain.LeadAcceptProject {
-		return operatorErr("request.project must be %s", domain.LeadAcceptProject)
+	expectedProject := domain.LeadAcceptProjectFromEnv()
+	if expectedProject == "" {
+		return operatorErr("lead-accept project is not configured")
+	}
+	if in.Request.Project != expectedProject {
+		return operatorErr("request.project must be %s", expectedProject)
+	}
+	if in.WorkspaceID == uuid.Nil || in.EvidenceProjectID == uuid.Nil {
+		return operatorErr("lead-accept workspace and evidence project are not configured")
 	}
 	var ok bool
 	if err := tx.GetContext(ctx, &ok, `SELECT EXISTS (SELECT 1 FROM projects WHERE id = $1 AND workspace_id = $2)`,
@@ -315,16 +325,7 @@ func (r *LeadAcceptRepo) Audit(ctx context.Context, principalID uuid.UUID) ([]Ga
 // --- observations ----------------------------------------------------------
 
 // LeadAcceptObservation is one stored registry observation.
-type LeadAcceptObservation struct {
-	ObservationID uuid.UUID       `db:"observation_id" json:"observation_id"`
-	PrincipalID   uuid.UUID       `db:"principal_id" json:"principal_id"`
-	ObservedAt    time.Time       `db:"observed_at" json:"observed_at"`
-	ReceivedAt    time.Time       `db:"received_at" json:"received_at"`
-	OK            bool            `db:"ok" json:"ok"`
-	InSync        bool            `db:"in_sync" json:"in_sync"`
-	ErrorStep     *string         `db:"error_step" json:"error_step,omitempty"`
-	Body          json.RawMessage `db:"body" json:"-"`
-}
+type LeadAcceptObservation = repository.LeadAcceptObservation
 
 const leadAcceptObservationCols = `observation_id, principal_id, observed_at, received_at, ok, in_sync, error_step, body`
 
@@ -369,13 +370,7 @@ func (r *LeadAcceptRepo) ObservationCount(ctx context.Context) (int, error) {
 }
 
 // LeadAcceptRefusal is a refusal of an attestation (its error_code).
-type LeadAcceptRefusal struct {
-	Code    string
-	Message string
-	Context map[string]any
-}
-
-func (e *LeadAcceptRefusal) Error() string { return e.Code + ": " + e.Message }
+type LeadAcceptRefusal = repository.LeadAcceptRefusal
 
 // AcceptObservation runs the intake checks of one attestation in one
 // transaction, serialised against every other intake, in the contract's
@@ -449,10 +444,7 @@ func (r *LeadAcceptRepo) AcceptObservation(ctx context.Context, principalID uuid
 // --- evidence --------------------------------------------------------------
 
 // LeadAcceptTaskScope is where an evidence task lives.
-type LeadAcceptTaskScope struct {
-	ProjectID   uuid.UUID `db:"project_id"`
-	WorkspaceID uuid.UUID `db:"workspace_id"`
-}
+type LeadAcceptTaskScope = repository.LeadAcceptTaskScope
 
 // TaskScope returns the project and workspace of a live (not deleted) task,
 // or nil.
@@ -471,18 +463,7 @@ func (r *LeadAcceptRepo) TaskScope(ctx context.Context, taskID uuid.UUID) (*Lead
 }
 
 // LeadAcceptComment is a comment evidence record.
-type LeadAcceptComment struct {
-	ID         uuid.UUID `db:"id"`
-	TaskID     uuid.UUID `db:"task_id"`
-	AuthorID   uuid.UUID `db:"author_id"`
-	AuthorType string    `db:"author_type"`
-	AuthorName *string   `db:"author_name"`
-	Body       string    `db:"body"`
-	SystemCode *string   `db:"system_code"`
-	IsInternal bool      `db:"is_internal"`
-	CreatedAt  time.Time `db:"created_at"`
-	UpdatedAt  time.Time `db:"updated_at"`
-}
+type LeadAcceptComment = repository.LeadAcceptComment
 
 const leadAcceptActorName = `CASE
 		WHEN %[1]s = 'agent' THEN (SELECT name FROM agents WHERE id = %[2]s)
@@ -510,17 +491,7 @@ func (r *LeadAcceptRepo) Comment(ctx context.Context, id uuid.UUID) (*LeadAccept
 }
 
 // LeadAcceptArtifact is an artifact evidence record.
-type LeadAcceptArtifact struct {
-	ID             uuid.UUID `db:"id"`
-	TaskID         uuid.UUID `db:"task_id"`
-	Name           string    `db:"name"`
-	StorageKey     string    `db:"storage_key"`
-	SizeBytes      int64     `db:"size_bytes"`
-	UploadedBy     uuid.UUID `db:"uploaded_by"`
-	UploadedByType string    `db:"uploaded_by_type"`
-	UploaderName   *string   `db:"uploader_name"`
-	CreatedAt      time.Time `db:"created_at"`
-}
+type LeadAcceptArtifact = repository.LeadAcceptArtifact
 
 // Artifact returns an artifact by id, or nil.
 func (r *LeadAcceptRepo) Artifact(ctx context.Context, id uuid.UUID) (*LeadAcceptArtifact, error) {
@@ -540,12 +511,7 @@ func (r *LeadAcceptRepo) Artifact(ctx context.Context, id uuid.UUID) (*LeadAccep
 
 // LeadAcceptReceipt is a gate-intake receipt of an approval with the
 // description of the card it opened (empty when the card is deleted or gone).
-type LeadAcceptReceipt struct {
-	PrincipalID   uuid.UUID `db:"principal_id"`
-	RequestSHA256 string    `db:"request_sha256"`
-	TaskID        uuid.UUID `db:"task_id"`
-	Description   string    `db:"description"`
-}
+type LeadAcceptReceipt = repository.LeadAcceptReceipt
 
 // GateIntakeReceipts returns every gate-intake receipt of approvalID (one per
 // gate-intake principal), oldest first.

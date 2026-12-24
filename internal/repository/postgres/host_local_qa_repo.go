@@ -12,6 +12,7 @@ import (
 	"github.com/lib/pq"
 
 	"github.com/entire-vc/evc-mesh/internal/hostlocalqa"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
@@ -25,6 +26,8 @@ type HostLocalQARepo struct {
 	now    func() time.Time
 }
 
+var _ repository.HostLocalQARepository = (*HostLocalQARepo)(nil)
+
 func NewHostLocalQARepo(db *sqlx.DB, policy *hostlocalqa.Policy) *HostLocalQARepo {
 	return &HostLocalQARepo{db: db, policy: policy, now: time.Now}
 }
@@ -33,6 +36,17 @@ func NewHostLocalQARepo(db *sqlx.DB, policy *hostlocalqa.Policy) *HostLocalQARep
 func (r *HostLocalQARepo) WithClock(now func() time.Time) *HostLocalQARepo {
 	r.now = now
 	return r
+}
+
+func errHostLocalQADisabled() error {
+	return apierror.ForbiddenWithDetails("host-local QA assignment is not enabled", "host_local_qa_disabled")
+}
+
+func (r *HostLocalQARepo) requirePolicy() error {
+	if r == nil || r.policy == nil {
+		return errHostLocalQADisabled()
+	}
+	return nil
 }
 
 func errHostLocalQADenied() error {
@@ -50,20 +64,7 @@ func errHostLocalQAConflict(details string) error {
 }
 
 // HostLocalQAReceiver is an admission as its owner sees it.
-type HostLocalQAReceiver struct {
-	ID                uuid.UUID            `json:"receiver_id"`
-	AdmissionRevision int64                `json:"admission_revision"`
-	WorkspaceID       uuid.UUID            `json:"workspace_id"`
-	AgentID           uuid.UUID            `json:"agent_id"`
-	RunnerID          uuid.UUID            `json:"runner_id"`
-	SchemaVersion     int                  `json:"schema_version"`
-	Capability        string               `json:"capability"`
-	PolicySHA256      string               `json:"policy_sha256"`
-	Target            hostlocalqa.Target   `json:"target"`
-	Producer          hostlocalqa.Producer `json:"producer"`
-	Expires           int64                `json:"expires"`
-	Senders           []uuid.UUID          `json:"allowed_sender_agent_ids"`
-}
+type HostLocalQAReceiver = repository.HostLocalQAReceiver
 
 // Register creates or re-admits a receiver and bumps the admission revision.
 // Queued deliveries addressed to an older revision fail as admission_stale: a
@@ -71,6 +72,9 @@ type HostLocalQAReceiver struct {
 // ws, agent and runner are the authenticated values; the caller has verified
 // that the body's target matches them and the policy.
 func (r *HostLocalQARepo) Register(ctx context.Context, ws, agent, runner uuid.UUID, reg *hostlocalqa.Registration) (*HostLocalQAReceiver, error) {
+	if err := r.requirePolicy(); err != nil {
+		return nil, err
+	}
 	if reason := hostlocalqa.ExpiryError(reg.Expires, r.now()); reason != "" {
 		return nil, apierror.BadRequestWithDetails("expires is outside the allowed window", reason)
 	}
@@ -126,6 +130,9 @@ func (r *HostLocalQARepo) Register(ctx context.Context, ws, agent, runner uuid.U
 // (delivery_uncertain): it may have been injected. Revocation touches nothing
 // else: not the legacy admission, the producer, a ledger or any target file.
 func (r *HostLocalQARepo) Revoke(ctx context.Context, ws, agent, runner, receiver uuid.UUID) error {
+	if err := r.requirePolicy(); err != nil {
+		return err
+	}
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return err
@@ -153,24 +160,7 @@ func (r *HostLocalQARepo) Revoke(ctx context.Context, ws, agent, runner, receive
 
 // HostLocalQAReceipt is the transport receipt. It never carries the text, a
 // transcript or a credential.
-type HostLocalQAReceipt struct {
-	DeliveryID        uuid.UUID            `json:"delivery_id"`
-	RequestID         uuid.UUID            `json:"request_id"`
-	SchemaVersion     int                  `json:"schema_version"`
-	Capability        string               `json:"capability"`
-	Target            hostlocalqa.Target   `json:"target"`
-	Producer          hostlocalqa.Producer `json:"producer"`
-	ReceiverID        uuid.UUID            `json:"receiver_id"`
-	AdmissionRevision int64                `json:"admission_revision"`
-	PolicySHA256      string               `json:"policy_sha256"`
-	TextSHA256        string               `json:"text_sha256"`
-	Expires           int64                `json:"expires"`
-	State             string               `json:"state"`
-	ReceivedAt        *time.Time           `json:"received_at"`
-	AcknowledgedAt    *time.Time           `json:"acknowledged_at"`
-	ResultCommentURL  *string              `json:"result_comment_url"`
-	ErrorCode         *string              `json:"error_code"`
-}
+type HostLocalQAReceipt = repository.HostLocalQAReceipt
 
 type hostLocalQARow struct {
 	ID               uuid.UUID  `db:"id"`
@@ -233,7 +223,10 @@ func lockRequest(ctx context.Context, tx *sqlx.Tx, ws, sender, request uuid.UUID
 // Send queues one delivery. created=false is an identical replay. Order: replay
 // of the same request (any envelope change is request_conflict), cross-capability
 // conflict, server-clock expiry, then the exact active receiver.
-func (r *HostLocalQARepo) Send(ctx context.Context, ws, sender uuid.UUID, env *hostlocalqa.Envelope) (*HostLocalQAReceipt, bool, error) {
+func (r *HostLocalQARepo) Send(ctx context.Context, ws, sender uuid.UUID, env *hostlocalqa.Envelope) (outRec *HostLocalQAReceipt, created bool, retErr error) {
+	if err := r.requirePolicy(); err != nil {
+		return nil, false, err
+	}
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return nil, false, err
@@ -322,7 +315,7 @@ func (r *HostLocalQARepo) Send(ctx context.Context, ws, sender uuid.UUID, env *h
 }
 
 func (r *HostLocalQARepo) senderAllowed(list pq.StringArray, sender uuid.UUID) bool {
-	if !r.policy.SenderAllowed(sender) {
+	if r.policy == nil || !r.policy.SenderAllowed(sender) {
 		return false
 	}
 	for _, a := range list {
@@ -336,6 +329,9 @@ func (r *HostLocalQARepo) senderAllowed(list pq.StringArray, sender uuid.UUID) b
 // Get returns the receipt of a delivery the caller sent; another sender's and an
 // unknown id are the same 404. Never carries text.
 func (r *HostLocalQARepo) Get(ctx context.Context, ws, sender, delivery uuid.UUID) (*HostLocalQAReceipt, error) {
+	if err := r.requirePolicy(); err != nil {
+		return nil, err
+	}
 	if err := r.expireDue(ctx, r.db, `d.id = $2 AND d.workspace_id = $3 AND d.sender_agent_id = $4`, delivery, ws, sender); err != nil {
 		return nil, err
 	}
@@ -351,17 +347,15 @@ func (r *HostLocalQARepo) Get(ctx context.Context, ws, sender, delivery uuid.UUI
 
 // HostLocalQAQueued is one delivery as the receiver polls it: the sender envelope
 // (including the exact text) plus delivery_id and created_at, and nothing else.
-type HostLocalQAQueued struct {
-	hostlocalqa.Envelope
-	Text       string    `json:"text"`
-	DeliveryID uuid.UUID `json:"delivery_id"`
-	CreatedAt  time.Time `json:"created_at"`
-}
+type HostLocalQAQueued = repository.HostLocalQAQueued
 
 // Pending lists queued deliveries of the exact current, unexpired, unrevoked
 // admission of the calling runner. A delivery that is no longer queued
 // (possibly injected) is never listed again.
 func (r *HostLocalQARepo) Pending(ctx context.Context, ws, agent, runner uuid.UUID, hostID, sessionID string) ([]HostLocalQAQueued, error) {
+	if err := r.requirePolicy(); err != nil {
+		return nil, err
+	}
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -415,6 +409,9 @@ func (r *HostLocalQARepo) Pending(ctx context.Context, ws, agent, runner uuid.UU
 // acknowledged is a 409. Repeating the current state is a no-op. Becoming
 // received needs an unexpired delivery.
 func (r *HostLocalQARepo) Ack(ctx context.Context, ws, agent, runner, delivery uuid.UUID, b *hostlocalqa.Binding) (*HostLocalQAReceipt, error) {
+	if err := r.requirePolicy(); err != nil {
+		return nil, err
+	}
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -480,20 +477,7 @@ func (r *HostLocalQARepo) Ack(ctx context.Context, ws, agent, runner, delivery u
 }
 
 // HostLocalQACheck is the authoritative guard answer.
-type HostLocalQACheck struct {
-	Active            bool                 `json:"active"`
-	ReceiverID        uuid.UUID            `json:"receiver_id"`
-	AdmissionRevision int64                `json:"admission_revision"`
-	DeliveryID        uuid.UUID            `json:"delivery_id"`
-	RequestID         uuid.UUID            `json:"request_id"`
-	Capability        string               `json:"capability"`
-	PolicySHA256      string               `json:"policy_sha256"`
-	TextSHA256        string               `json:"text_sha256"`
-	Target            hostlocalqa.Target   `json:"target"`
-	Producer          hostlocalqa.Producer `json:"producer"`
-	Expires           int64                `json:"expires"`
-	CheckedAt         string               `json:"checked_at"`
-}
+type HostLocalQACheck = repository.HostLocalQACheck
 
 // Check answers whether the stored assignment is active right now, from current
 // authoritative state: the receiver admission is unrevoked, unexpired, at the
@@ -503,6 +487,9 @@ type HostLocalQACheck struct {
 // equals the stored envelope. Anything else is the same 403. It writes nothing:
 // checking is replay-safe and never marks anything installed or loaded.
 func (r *HostLocalQARepo) Check(ctx context.Context, ws, agent, runner, delivery uuid.UUID, b *hostlocalqa.Binding) (*HostLocalQACheck, error) {
+	if err := r.requirePolicy(); err != nil {
+		return nil, err
+	}
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return nil, err

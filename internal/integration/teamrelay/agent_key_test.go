@@ -9,11 +9,14 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/entire-vc/evc-mesh/internal/netutil"
 )
 
 // --- DescribeAgentKey (an internal ticket AC4, evc-team-relay#230) --------
 
 func TestDescribeAgentKey_ReadsExpiryScopesAndHitsTheWebRouter(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	var gotPath string
 	var gotKeyHeader string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -43,6 +46,7 @@ func TestDescribeAgentKey_ReadsExpiryScopesAndHitsTheWebRouter(t *testing.T) {
 }
 
 func TestDescribeAgentKey_NoExpiryIsNilNotZeroTime(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"id":"key-1","label":null,"share_id":"share-1","scopes":["write"],"expires_at":null,"last_used_at":null}`))
 	}))
@@ -57,6 +61,7 @@ func TestDescribeAgentKey_NoExpiryIsNilNotZeroTime(t *testing.T) {
 // Same 403-disambiguation contract as the sync-protocol routes — this route
 // resolves the key through the same underlying check on the Team Relay side.
 func TestDescribeAgentKey_ExpiredKeyIsErrKeyExpired(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"error":{"code":403,"message":"Agent key has expired","request_id":"req-3"}}`))
@@ -86,6 +91,7 @@ func shareOfKeyRelay(t *testing.T, status int, body string) *httptest.Server {
 }
 
 func TestShareOfAgentKey_ReadsTheKeysShare(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := shareOfKeyRelay(t, http.StatusOK, `{"id":"k1","share_id":"share-1",
 		"share":{"id":"share-1","kind":"folder","path":"/Vault/Mesh Docs/","web_slug":"mesh-docs"}}`)
 
@@ -109,6 +115,7 @@ func TestKeyShareName_TellsSharesApart(t *testing.T) {
 
 // An older relay names only share_id; a share object without an id inherits it.
 func TestShareOfAgentKey_ShareIDWithoutShareObject(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	share, err := ShareOfAgentKey(context.Background(), shareOfKeyRelay(t, http.StatusOK, `{"share_id":"share-1"}`).URL, "the-key")
 	require.NoError(t, err)
 	assert.Equal(t, "share-1", share.ID)
@@ -121,6 +128,7 @@ func TestShareOfAgentKey_ShareIDWithoutShareObject(t *testing.T) {
 }
 
 func TestShareOfAgentKey_Errors(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	cases := []struct {
 		name   string
 		status int
@@ -146,6 +154,7 @@ func TestShareOfAgentKey_Errors(t *testing.T) {
 }
 
 func TestShareOfAgentKey_NoRelayOrUnreachable(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	_, err := ShareOfAgentKey(context.Background(), "", "the-key")
 	require.Error(t, err)
 

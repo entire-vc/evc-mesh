@@ -2,7 +2,7 @@ package middleware
 
 import (
 	"bytes"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -63,13 +63,13 @@ func TestSpawnerAuth_MalformedKeyRejected(t *testing.T) {
 	assert.False(t, reached)
 }
 
-// captureLog returns what fn wrote through the standard logger.
+// captureLog returns what fn wrote through slog.Default().
 func captureLog(t *testing.T, fn func()) string {
 	t.Helper()
 	var buf bytes.Buffer
-	prev := log.Writer()
-	log.SetOutput(&buf)
-	t.Cleanup(func() { log.SetOutput(prev) })
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
 	fn()
 	return buf.String()
 }
@@ -77,7 +77,7 @@ func captureLog(t *testing.T, fn func()) string {
 func TestLogSpawnerAllowlist_EmptySaysEndpointRefusesAll(t *testing.T) {
 	t.Setenv(EnvSpawnerAgentIDs, "")
 	out := captureLog(t, LogSpawnerAllowlist)
-	assert.Contains(t, out, EnvSpawnerAgentIDs+" not set")
+	assert.Contains(t, out, EnvSpawnerAgentIDs)
 	assert.Contains(t, out, "refuse every request")
 }
 
@@ -85,7 +85,8 @@ func TestLogSpawnerAllowlist_CountsValidAgents(t *testing.T) {
 	// The garbage entry is skipped, so the count is the two valid ids.
 	t.Setenv(EnvSpawnerAgentIDs, "2b7f0a4e-6c1d-4f43-9e55-0d3b8a1c7e90, not-a-uuid ,7d0c1e2f-3a4b-4c5d-8e6f-9a0b1c2d3e4f")
 	out := captureLog(t, LogSpawnerAllowlist)
-	assert.Contains(t, out, EnvSpawnerAgentIDs+" lists 2 agent(s)")
+	assert.Contains(t, out, EnvSpawnerAgentIDs)
+	assert.Contains(t, out, "agent_count=2")
 	assert.Contains(t, out, "agent-key path active")
 	assert.NotContains(t, out, "refuse every request")
 }

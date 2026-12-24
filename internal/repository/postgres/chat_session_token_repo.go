@@ -81,6 +81,7 @@ func (r *ChatSessionTokenRepo) Issue(ctx context.Context, t *domain.ChatSessionT
 
 	// A takeover under a newer epoch cuts every older-epoch token off at once: the
 	// overlap below exists for the holder's own renewal, never for a runner that lost the session.
+	// Cut off at the caller's clock: IsUsable judges revoked_at by that clock.
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE chat_session_tokens
 		   SET revoked_at = $2, revoked_reason = $4
@@ -103,9 +104,16 @@ func (r *ChatSessionTokenRepo) Issue(ctx context.Context, t *domain.ChatSessionT
 		return err
 	}
 
+	// issued_at is the database's clock, not the caller's (t.IssuedAt is not
+	// stored). The memory-write audit (ChatAuditRepo.MemoryWrites) attributes a
+	// revision to the token issued last before memory_revisions.created_at, which
+	// DEFAULT now() stamps; a caller clock running ahead of the database put
+	// issued_at after the token's own first writes and the audit lost them.
+	// Taken under the session lock, so the order of issued_at within a session is
+	// the order of issue.
 	if _, err := tx.NamedExecContext(ctx, `
 		INSERT INTO chat_session_tokens (`+chatSessionTokenCols+`)
-		VALUES (:id, :token_hash, :user_id, :agent_id, :workspace_id, :project_id, :chat_thread_id, :chat_session_id, :runner_id, :execution_epoch, :issued_at, :expires_at, :revoked_at, :revoked_reason)`, t); err != nil {
+		VALUES (:id, :token_hash, :user_id, :agent_id, :workspace_id, :project_id, :chat_thread_id, :chat_session_id, :runner_id, :execution_epoch, clock_timestamp(), :expires_at, :revoked_at, :revoked_reason)`, t); err != nil {
 		return err
 	}
 	return tx.Commit()

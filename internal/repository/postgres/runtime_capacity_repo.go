@@ -129,7 +129,8 @@ func (r *RuntimeRepo) Capacity(ctx context.Context, ws uuid.UUID, actor RuntimeA
  count(*) FILTER (WHERE t.checkout_expires IS NULL OR t.checkout_expires>now()) AS live,
  count(*) FILTER (WHERE t.checkout_expires<=now()) AS stale
  FROM tasks t WHERE t.checked_out_by=ANY($1) AND t.deleted_at IS NULL
- AND NOT EXISTS (SELECT 1 FROM runtime_reservations r WHERE r.task_id=t.id AND r.agent_id=t.checked_out_by AND `+runtimeActiveReservation+`)
+ AND NOT EXISTS (SELECT 1 FROM runtime_reservations r WHERE r.task_id=t.id AND r.agent_id=t.checked_out_by
+  AND r.ops_prechange_owner_id IS NULL AND r.w3_writer_reservation_id IS NULL AND `+runtimeActiveReservation+`)
  GROUP BY t.checked_out_by`, idArray)
 	if err != nil {
 		return nil, err
@@ -162,7 +163,8 @@ func (r *RuntimeRepo) Capacity(ctx context.Context, ws uuid.UUID, actor RuntimeA
  WHERE p.workspace_id=$1 AND p.deleted_at IS NULL AND t.deleted_at IS NULL
  AND t.assignee_type='agent' AND t.assignee_id=ANY($2)
  AND s.category IN ('triage','todo','in_progress') AND t.checked_out_by IS NULL
- AND NOT EXISTS (SELECT 1 FROM runtime_reservations r WHERE r.task_id=t.id AND `+runtimeActiveReservation+`)
+ AND NOT EXISTS (SELECT 1 FROM runtime_reservations r WHERE r.task_id=t.id
+  AND r.ops_prechange_owner_id IS NULL AND r.w3_writer_reservation_id IS NULL AND `+runtimeActiveReservation+`)
 )
 SELECT agent_id,
  count(*) FILTER (WHERE NOT (gate OR triage OR parked OR deps OR later)) AS ready,

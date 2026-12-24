@@ -2,7 +2,8 @@ package main
 
 import (
 	"context"
-	"log"
+	"log/slog"
+	"os"
 	"time"
 
 	"github.com/entire-vc/evc-mesh/internal/config"
@@ -16,15 +17,18 @@ import (
 func configureOIDC(cfg *config.Config, oauthService service.OAuthService) {
 	keys, err := service.LoadOIDCKeySet(cfg.OIDC.SigningKeyFile, cfg.OIDC.PublishedKeyFiles)
 	if err != nil {
-		log.Fatalf("[oidc] %v", err) //nolint:gocritic // startup: a configured key must be usable
+		slog.Error("[oidc] failed to load OIDC key set", "error", err)
+		os.Exit(1) //nolint:gocritic // startup: a configured key must be usable
 	}
 	clients, err := service.ParseOIDCClients(cfg.OIDC.ClientsJSON)
 	if err != nil {
-		log.Fatalf("[oidc] %v", err)
+		slog.Error("[oidc] failed to parse OIDC clients", "error", err)
+		os.Exit(1)
 	}
 	configurable, ok := oauthService.(service.OIDCConfigurable)
 	if !ok {
-		log.Fatal("[oidc] the OAuth service cannot be configured for OpenID Connect")
+		slog.Error("[oidc] the OAuth service cannot be configured for OpenID Connect")
+		os.Exit(1)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	err = configurable.ConfigureOIDC(ctx, service.OIDCSettings{
@@ -34,14 +38,18 @@ func configureOIDC(cfg *config.Config, oauthService service.OAuthService) {
 	})
 	cancel()
 	if err != nil {
-		log.Fatalf("[oidc] %v", err)
+		slog.Error("[oidc] failed to configure OpenID Connect", "error", err)
+		os.Exit(1)
 	}
 	if keys == nil {
 		if len(clients) > 0 {
-			log.Printf("[oidc] WARNING: MESH_OIDC_CLIENTS lists %d client(s) but MESH_OIDC_SIGNING_KEY_FILE is not set: OpenID Connect stays off", len(clients))
+			slog.Warn("[oidc] MESH_OIDC_CLIENTS is set but MESH_OIDC_SIGNING_KEY_FILE is not set: OpenID Connect stays off", "clients", len(clients))
 		}
 		return
 	}
-	log.Printf("[oidc] OpenID Connect on: issuer %s, signing kid %s, %d published key(s), %d static client(s)",
-		cfg.Email.BaseURL, keys.ActiveKID(), len(keys.JWKS().Keys), len(clients))
+	slog.Info("[oidc] OpenID Connect on",
+		"issuer", cfg.Email.BaseURL,
+		"signing_kid", keys.ActiveKID(),
+		"published_keys", len(keys.JWKS().Keys),
+		"static_clients", len(clients))
 }

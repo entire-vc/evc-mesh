@@ -45,4 +45,6 @@ var apiModules = []func(*apiDeps){
 	// routes for every credential, an mgi_ token included (e.Use runs in order).
 	registerLeadAcceptRoutes,
 	registerGateIntakeRoutes,
+	registerUserTokenRoutes,
+	registerDeviceAuthRoutes,
 }

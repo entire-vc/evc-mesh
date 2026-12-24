@@ -198,7 +198,7 @@ for (const width of [1440, 393]) test.describe(`agent statistics ${width}`, () =
   test("quota lines, missing source and who spent the same period", async ({ page }, info) => {
     const net = await stand(page); await page.goto(START);
     await view(page, width, "quota", "Subscription limits");
-    await expect(page.getByTestId("quota-near")).toHaveText("1 of 1"); // M = pools with the weekly window: kimi/alex has none (Doc §3.2 v4)
+    await expect(page.getByTestId("quota-near")).toHaveText("1 of 1"); // M = pools with the weekly window: kimi/acct has none (Doc §3.2 v4)
     await expect(page.getByText("No weekly window; monthly 33%", { exact: true }).filter({ visible: true })).toBeVisible();
     await expect(page.locator('svg[aria-label]')).toBeVisible();
     await noOverflow(page);
@@ -265,7 +265,7 @@ for (const width of [1440, 393]) test.describe(`agent statistics ${width}`, () =
   });
 });
 
-/** Prod-shaped answers: eight models folded to `top` with an uncounted `__other__`, a rolling limits period. */
+/** Prod-shaped answers (#2a0c9f56): eight models folded to `top` with an uncounted `__other__`, a rolling limits period. */
 async function ruStand(page: Page) {
   const requests: URL[] = [];
   await page.route("**/api/v1/workspaces/*/analytics/usage?**", (r) => {

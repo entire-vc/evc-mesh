@@ -15,22 +15,22 @@ import (
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
 	mw "github.com/entire-vc/evc-mesh/internal/middleware"
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
-type RuntimeHandler struct{ repo *postgres.RuntimeRepo }
+type RuntimeHandler struct{ repo repository.RuntimeRepository }
 
-func NewRuntimeHandler(repo *postgres.RuntimeRepo) *RuntimeHandler {
+func NewRuntimeHandler(repo repository.RuntimeRepository) *RuntimeHandler {
 	return &RuntimeHandler{repo: repo}
 }
 
-func runtimeActor(c echo.Context) postgres.RuntimeActor {
+func runtimeActor(c echo.Context) repository.RuntimeActor {
 	user, _ := mw.GetUserID(c)
 	agent, _ := mw.GetAgentID(c)
 	authWS, _ := mw.GetAgentAuthWorkspaceID(c)
 	_, connector := mw.GetOAuthConnectorUserID(c)
-	return postgres.RuntimeActor{UserID: user, AgentID: agent, AuthWorkspaceID: authWS, Connector: connector}
+	return repository.RuntimeActor{UserID: user, AgentID: agent, AuthWorkspaceID: authWS, AuthGrantID: mw.AgentKeyGrantID(c), Connector: connector}
 }
 
 func runtimeWorkspace(c echo.Context) (uuid.UUID, error) {
@@ -87,7 +87,7 @@ func (h *RuntimeHandler) Save(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
-	var input postgres.RuntimeSave
+	var input repository.RuntimeSave
 	// enabled is still accepted but ignored: the Runner is switched only by
 	// POST /extensions/runner/enable|disable.
 	if err = runtimeBody(c, &input, "if_revision", "config"); err != nil {
@@ -106,7 +106,7 @@ func (h *RuntimeHandler) Restore(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
-	var input postgres.RuntimeRestore
+	var input repository.RuntimeRestore
 	if err = runtimeBody(c, &input, "if_revision", "revision"); err != nil {
 		return handleError(c, err)
 	}
@@ -234,7 +234,7 @@ func (h *RuntimeHandler) Binding(c echo.Context) error {
 // narrowBindingForReceiver limits the raw binding of a view read by a workspace
 // other than the resource owner to what its admission permits: the owner's full
 // profile list and the policy entries of other profiles stay with the owner.
-func narrowBindingForReceiver(v *postgres.RuntimeBindingView) *postgres.RuntimeBindingView {
+func narrowBindingForReceiver(v *repository.RuntimeBindingView) *repository.RuntimeBindingView {
 	out := *v
 	admitted := func(ref string) bool { return slices.Contains(v.Admission.PermittedProfiles, ref) }
 	keep := func(refs []string) []string {
@@ -248,6 +248,7 @@ func narrowBindingForReceiver(v *postgres.RuntimeBindingView) *postgres.RuntimeB
 	}
 	b := v.Binding
 	b.PermittedProfiles = keep(b.PermittedProfiles)
+	b.KeepReservationLimits(b.PermittedProfiles)
 	b.Policy.PrimaryProfiles = keep(b.Policy.PrimaryProfiles)
 	b.Policy.QuotaEdges = map[string][]string{}
 	for from, targets := range v.Binding.Policy.QuotaEdges {
@@ -277,11 +278,57 @@ func (h *RuntimeHandler) Admit(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
-	var input postgres.RuntimeAdmissionInput
+	var input repository.RuntimeAdmissionInput
 	if err = runtimeBody(c, &input, "if_revision", "enabled", "permitted_profiles"); err != nil {
 		return handleError(c, err)
 	}
 	value, err := h.repo.Admit(c.Request().Context(), owner, ws, c.Param("binding_id"), runtimeActor(c), input)
+	if err != nil {
+		return handleError(c, err)
+	}
+	return c.JSON(http.StatusOK, value)
+}
+
+func (h *RuntimeHandler) TaskAdmission(c echo.Context) error {
+	ws, err := runtimeWorkspace(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	owner, err := runtimeOwner(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	task, err := uuid.Parse(c.QueryParam("task_id"))
+	if err != nil || task == uuid.Nil {
+		return handleError(c, apierror.BadRequest("invalid task_id"))
+	}
+	actor := runtimeActor(c)
+	if actor.AgentID != uuid.Nil && !mw.MayAccessTask(c, task) {
+		return handleError(c, apierror.NotFound("Task"))
+	}
+	value, err := h.repo.TaskAdmission(c.Request().Context(), owner, ws, c.Param("binding_id"), actor, c.QueryParam("profile_id"), task)
+	if err != nil {
+		return handleError(c, err)
+	}
+	c.Response().Header().Set("Cache-Control", "private, no-store")
+	return c.JSON(http.StatusOK, value)
+}
+
+func (h *RuntimeHandler) SetTaskAdmission(c echo.Context) error {
+	ws, err := runtimeWorkspace(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	owner, err := runtimeOwner(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	var input repository.RuntimeTaskAdmissionInput
+	err = runtimeBody(c, &input, "if_revision", "if_catalog_revision", "agent_id", "task_id", "profile_id", "model", "enabled")
+	if err != nil {
+		return handleError(c, err)
+	}
+	value, err := h.repo.SetTaskAdmission(c.Request().Context(), owner, ws, c.Param("binding_id"), runtimeActor(c), input)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -299,11 +346,31 @@ func (h *RuntimeHandler) SetPolicy(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
-	var input postgres.RuntimePolicySave
+	var input repository.RuntimePolicySave
 	if err = runtimeBody(c, &input, "if_revision", "policy"); err != nil {
 		return handleError(c, err)
 	}
 	value, err := h.repo.SetBindingPolicy(c.Request().Context(), owner, ws, c.Param("binding_id"), runtimeActor(c), input)
+	if err != nil {
+		return handleError(c, err)
+	}
+	return c.JSON(http.StatusOK, value)
+}
+
+func (h *RuntimeHandler) SetReservationLimit(c echo.Context) error {
+	ws, err := runtimeWorkspace(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	owner, err := runtimeOwner(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	var input repository.RuntimeReservationLimitSave
+	if err = runtimeBody(c, &input, "if_revision", "profile_ref", "max_concurrency"); err != nil {
+		return handleError(c, err)
+	}
+	value, err := h.repo.SetBindingReservationLimit(c.Request().Context(), owner, ws, c.Param("binding_id"), runtimeActor(c), input)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -371,6 +438,48 @@ func runtimeReservationScope(c echo.Context, withID bool) (ws, owner, id uuid.UU
 		}
 	}
 	return
+}
+
+// AssignOpsPrechange records the source owner's independent reviewer assignment.
+func (h *RuntimeHandler) AssignOpsPrechange(c echo.Context) error {
+	ws, owner, _, err := runtimeReservationScope(c, false)
+	if err != nil {
+		return handleError(c, err)
+	}
+	var input domain.RuntimeOpsPrechangeInput
+	if err = runtimeBody(c, &input, "task_id", "reviewer_id", "profile_id", "request_id"); err != nil {
+		return handleError(c, err)
+	}
+	if !mw.MayAccessTask(c, input.TaskID) {
+		return handleError(c, apierror.NotFound("Task"))
+	}
+	value, err := h.repo.AssignOpsPrechange(c.Request().Context(), owner, ws, c.Param("binding_id"), runtimeActor(c), input)
+	if err != nil {
+		return handleError(c, err)
+	}
+	return c.JSON(http.StatusOK, value)
+}
+
+func (h *RuntimeHandler) CheckW3Capacity(c echo.Context) error {
+	ws, owner, _, err := runtimeReservationScope(c, false)
+	if err != nil {
+		return handleError(c, err)
+	}
+	var input domain.RuntimeW3CapacityInput
+	if err = runtimeBody(c, &input, "profile_id", "task_id", "checkout_generation", "checkout_request_id",
+		"w3_writer_reservation_id", "worker_ref", "expected_catalog_revision", "expected_catalog_digest",
+		"expected_admission_revision", "expected_profile_revision", "expected_pool_set_digest"); err != nil {
+		return handleError(c, err)
+	}
+	if !mw.MayAccessTask(c, input.TaskID) {
+		return handleError(c, apierror.NotFound("Task"))
+	}
+	result, err := h.repo.CheckW3Capacity(c.Request().Context(), owner, ws, c.Param("binding_id"), runtimeActor(c), input)
+	if err != nil {
+		return handleError(c, err)
+	}
+	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
+	return c.JSON(http.StatusOK, result)
 }
 
 // AcquireReservation atomically reserves identity cap, task writer, worker and
@@ -450,6 +559,32 @@ func (h *RuntimeHandler) ReleaseReservation(c echo.Context) error {
 	return c.JSON(http.StatusOK, value)
 }
 
+func (h *RuntimeHandler) ListReservations(c echo.Context) error {
+	ws, owner, _, err := runtimeReservationScope(c, false)
+	if err != nil {
+		return handleError(c, err)
+	}
+	var taskID *uuid.UUID
+	if vals, ok := c.QueryParams()["task_id"]; ok {
+		if len(vals) != 1 {
+			return handleError(c, apierror.BadRequest("invalid task_id"))
+		}
+		id, parseErr := uuid.Parse(vals[0])
+		if parseErr != nil || id == uuid.Nil {
+			return handleError(c, apierror.BadRequest("invalid task_id"))
+		}
+		taskID = &id
+	}
+	items, err := h.repo.ListReservations(c.Request().Context(), owner, ws, c.Param("binding_id"), taskID, runtimeActor(c))
+	if err != nil {
+		return handleError(c, err)
+	}
+	if items == nil {
+		items = []*domain.RuntimeReservation{}
+	}
+	return c.JSON(http.StatusOK, map[string]any{"items": items})
+}
+
 func (h *RuntimeHandler) GetReservation(c echo.Context) error {
 	ws, owner, id, err := runtimeReservationScope(c, true)
 	if err != nil {
@@ -527,7 +662,7 @@ func (h *RuntimeHandler) AgentExecutions(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
-	filter := postgres.ExecutionFilter{Cursor: c.QueryParam("cursor")}
+	filter := repository.ExecutionFilter{Cursor: c.QueryParam("cursor")}
 	for name, target := range map[string]**uuid.UUID{"project_id": &filter.ProjectID, "agent_id": &filter.AgentID} {
 		if raw := c.QueryParam(name); raw != "" {
 			id, perr := uuid.Parse(raw)

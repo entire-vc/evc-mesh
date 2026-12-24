@@ -3,7 +3,7 @@ package middleware
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -65,7 +65,7 @@ func GateIntakeGuard(auth GateIntakeAuthenticator) echo.MiddlewareFunc {
 				if errors.Is(err, domain.ErrGateIntakeUnauthorized) {
 					return unauthorizedJSON(c, gateIntakeUnauthorizedMessage)
 				}
-				log.Printf("[gate-intake] authentication lookup failed: %v", err)
+				slog.Error("gate-intake authentication lookup failed", "error", err)
 				return c.JSON(http.StatusServiceUnavailable, apierror.ServiceUnavailable("Gate intake is temporarily unavailable"))
 			}
 			if c.Request().Method != GateIntakeRouteMethod || c.Path() != GateIntakeRoutePath {

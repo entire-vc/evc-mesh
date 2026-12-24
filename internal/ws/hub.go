@@ -5,7 +5,7 @@ package ws
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -40,24 +40,24 @@ func (h *Hub) Run(ctx context.Context) {
 	pubsub := h.rdb.PSubscribe(ctx, "ws:*")
 	defer func() {
 		if err := pubsub.Close(); err != nil {
-			log.Printf("[ws-hub] Error closing Redis pub/sub: %v", err)
+			slog.Warn("ws hub error closing Redis pub/sub", "error", err)
 		}
 	}()
 
 	// Wait for subscription confirmation.
 	_, err := pubsub.Receive(ctx)
 	if err != nil {
-		log.Printf("[ws-hub] Failed to subscribe to Redis pub/sub: %v", err)
+		slog.Error("ws hub failed to subscribe to Redis pub/sub", "error", err)
 		return
 	}
-	log.Println("[ws-hub] Subscribed to Redis pub/sub pattern ws:*")
+	slog.Info("ws hub subscribed to Redis pub/sub", "pattern", "ws:*")
 
 	redisCh := pubsub.Channel()
 
 	for {
 		select {
 		case <-ctx.Done():
-			log.Println("[ws-hub] Shutting down")
+			slog.Info("ws hub shutting down")
 			// Close all client connections.
 			h.clients.Range(func(_, value any) bool {
 				client := value.(*Client)
@@ -68,12 +68,12 @@ func (h *Hub) Run(ctx context.Context) {
 
 		case client := <-h.register:
 			h.clients.Store(client.ID, client)
-			log.Printf("[ws-hub] Client %s registered (user=%s)", client.ID, client.UserID)
+			slog.Info("ws hub client registered", "client_id", client.ID, "user_id", client.UserID)
 
 		case client := <-h.unregister:
 			if _, loaded := h.clients.LoadAndDelete(client.ID); loaded {
 				close(client.Send)
-				log.Printf("[ws-hub] Client %s unregistered", client.ID)
+				slog.Info("ws hub client unregistered", "client_id", client.ID)
 			}
 
 		case msg := <-redisCh:
@@ -97,7 +97,7 @@ func (h *Hub) fanOut(msg *redis.Message) {
 	}
 
 	if err := json.Unmarshal([]byte(msg.Payload), &event); err != nil {
-		log.Printf("[ws-hub] Failed to parse event payload: %v", err)
+		slog.Warn("ws hub failed to parse event payload", "error", err)
 		return
 	}
 
@@ -111,7 +111,7 @@ func (h *Hub) fanOut(msg *redis.Message) {
 
 	outBytes, err := json.Marshal(outMsg)
 	if err != nil {
-		log.Printf("[ws-hub] Failed to marshal outgoing message: %v", err)
+		slog.Error("ws hub failed to marshal outgoing message", "error", err)
 		return
 	}
 
@@ -160,7 +160,7 @@ func (h *Hub) fanOut(msg *redis.Message) {
 		case client.Send <- outBytes:
 		default:
 			// Client send buffer is full; drop the message.
-			log.Printf("[ws-hub] Dropping message for slow client %s", client.ID)
+			slog.Warn("ws hub dropping message for slow client", "client_id", client.ID)
 		}
 
 		return true

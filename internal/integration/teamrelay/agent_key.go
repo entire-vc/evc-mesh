@@ -54,11 +54,12 @@ type AgentKeyDescription struct {
 // keyExpiredMessage) are identical because both routers resolve the key
 // through the same underlying check.
 func DescribeAgentKey(ctx context.Context, relayURL, shareID, agentKey string) (*AgentKeyDescription, error) {
-	if relayURL == "" {
-		return nil, fmt.Errorf("teamrelay: relay URL not configured")
+	baseURL, err := validateRelayBaseURL(relayURL)
+	if err != nil {
+		return nil, err
 	}
 
-	endpoint := fmt.Sprintf("%s/v1/web/shares/%s/agent-key", strings.TrimRight(relayURL, "/"), url.PathEscape(shareID))
+	endpoint := fmt.Sprintf("%s/v1/web/shares/%s/agent-key", baseURL, url.PathEscape(shareID))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
 	if err != nil {
 		return nil, fmt.Errorf("teamrelay: build agent-key request: %w", err)
@@ -110,10 +111,11 @@ type keyShareResponse struct {
 // UUID. A relay without the route answers 404 (ErrNotFound); the caller then
 // falls back to a share it already knows.
 func ShareOfAgentKey(ctx context.Context, relayURL, agentKey string) (*KeyShare, error) {
-	if relayURL == "" {
-		return nil, fmt.Errorf("teamrelay: relay URL not configured")
+	baseURL, err := validateRelayBaseURL(relayURL)
+	if err != nil {
+		return nil, err
 	}
-	endpoint := strings.TrimRight(relayURL, "/") + "/v1/web/agent-key"
+	endpoint := baseURL + "/v1/web/agent-key"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
 	if err != nil {
 		return nil, fmt.Errorf("teamrelay: build agent-key request: %w", err)

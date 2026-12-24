@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
@@ -29,7 +29,7 @@ func RunTaskOutbox(ctx context.Context, repo taskOutboxDelivery, publish func(co
 			found, err := repo.DeliverNext(deliveryCtx, publish)
 			cancel()
 			if err != nil {
-				log.Printf("[task-outbox] delivery remains pending: %v", err)
+				slog.Warn("task outbox: delivery remains pending", "error", err)
 				break
 			}
 			if !found {

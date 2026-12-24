@@ -19,14 +19,15 @@ func newVersionHandler(sparkInstance func(ctx context.Context) (string, bool)) e
 			sparkURL, sparkEnabled = sparkInstance(c.Request().Context())
 		}
 		return c.JSON(200, map[string]any{
-			"commit":         BuildSHA,
-			"build_time":     BuildTime,
-			"version":        BuildVersion,
-			"environment":    BuildEnv,
-			"service":        "evc-mesh-api",
-			"spark_enabled":  sparkEnabled,
-			"spark_url":      sparkURL,
-			"extensions_api": extensions.ExtensionsAPIVersion,
+			"commit":                 BuildSHA,
+			"build_time":             BuildTime,
+			"version":                BuildVersion,
+			"environment":            BuildEnv,
+			"service":                "evc-mesh-api",
+			"spark_enabled":          sparkEnabled,
+			"spark_url":              sparkURL,
+			"extensions_api":         extensions.ExtensionsAPIVersion,
+			"extensions_api_version": extensions.ExtensionsAPIFull,
 		})
 	}
 }

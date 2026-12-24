@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -318,4 +319,28 @@ func TestForeignRepoMention_OldNativeRepoSurvivesManyNewerLinksOfAnotherRepo(t *
 
 	assert.True(t, res.Transitioned, "an old native repository is still the project's")
 	assert.Equal(t, domain.StatusCategoryDone, h.status(card))
+}
+
+type errProjectRepoUsageLinks struct {
+	*fakeVCSLinkRepo
+	usageErr error
+}
+
+func (e errProjectRepoUsageLinks) ProjectRepoUsage(context.Context, uuid.UUID, string) (uses, hasAny bool, err error) {
+	return false, false, e.usageErr
+}
+
+func TestForeignRepoMention_ErrorLoggingPaths(t *testing.T) {
+	ctx := context.Background()
+	h := newForeignRepoHarness(t)
+	card := h.makeTask(t, domain.StatusCategoryReview)
+	h.commentSvc.createErr = errors.New("foreign comment boom")
+
+	svcUsageErr := NewVCSLinkService(errProjectRepoUsageLinks{fakeVCSLinkRepo: h.repo, usageErr: errors.New("usage lookup boom")},
+		WithVCSTaskRepo(h.taskRepo), WithVCSStatusRepo(h.statusRepo),
+		WithVCSTaskService(h.taskSvc), WithVCSCommentService(h.commentSvc),
+	).(*vcsLinkService)
+	assert.False(t, svcUsageErr.isForeignRepoMention(ctx, card.ID, domain.VCSProviderGitLab, "org/repo", foreignRepoHost+"/-/merge_requests/1"))
+
+	_ = svcUsageErr.finishForeignMention(ctx, card.ID, true, "MR !1", "sha1", "org/repo", "gitlab-webhook")
 }

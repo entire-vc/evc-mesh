@@ -72,9 +72,11 @@ type installRequest struct {
 	// service pins to it and refuses any other version afterwards.
 	SignatureVersion int `json:"signature_version,omitempty"`
 	// Settings are the workspace settings the manifest declares
-	// (settings.workspace), without the x-secret fields. Omitted when there
-	// are none, so an extension without workspace settings gets the old body.
-	Settings map[string]any `json:"settings,omitempty"`
+	// (settings.workspace), without the x-secret fields, as encoded JSON so
+	// an empty set (none saved, or all reset to defaults) still goes out as
+	// "settings":{} (mesh_api 1.1); nil, and so omitted, only for a manifest
+	// without workspace settings, whose body stays what earlier Mesh sent.
+	Settings json.RawMessage `json:"settings,omitempty"`
 }
 
 // Handshaker performs the install handshake for one workspace connection and
@@ -130,16 +132,21 @@ func (h *Handshaker) key(ws uuid.UUID, ext string) string { return ws.String() +
 // installSettings picks what install tells the service about its workspace
 // settings: the fields the manifest's settings.workspace declares and does not
 // mark x-secret, with their current values. It is an allow-list over the
-// schema, so a key that is not declared never leaves Mesh. nil when none.
+// schema, so a key that is not declared never leaves Mesh. nil only when the
+// manifest does not declare settings.workspace (SettingFields is nil); a
+// declared level, even one without properties, gets a map, empty when none is
+// set, so the service tells "back to defaults" ({}) from an old Mesh that
+// never sends settings.
 func installSettings(m extensions.Manifest, settings map[string]any) map[string]any {
-	var out map[string]any
-	for k, f := range m.SettingFields(string(extensions.LevelWorkspace)) {
+	fields := m.SettingFields(string(extensions.LevelWorkspace))
+	if fields == nil {
+		return nil
+	}
+	out := map[string]any{}
+	for k, f := range fields {
 		v, ok := settings[k]
 		if f.Secret || !ok {
 			continue
-		}
-		if out == nil {
-			out = map[string]any{}
 		}
 		out[k] = v
 	}
@@ -162,8 +169,10 @@ func fingerprint(m extensions.Manifest, events []string, base, secret, code stri
 	if m.External != nil && m.External.SignatureVersion >= extsig.Version {
 		fp += "|sig2"
 	}
-	if len(settings) > 0 {
-		// encoding/json sorts map keys, so equal settings give equal bytes.
+	if settings != nil {
+		// An empty map is hashed too, so a reset to {} differs from the
+		// values it replaces and is delivered. encoding/json sorts map
+		// keys, so equal settings give equal bytes.
 		// A map that does not encode fails the install POST too, so it is
 		// never memoised under this fingerprint.
 		raw, _ := json.Marshal(settings)
@@ -253,10 +262,14 @@ func (h *Handshaker) run(ctx context.Context, p *Provider, ws uuid.UUID, setting
 	}
 	sent := h.sentSettings(p, settings)
 	if p.ext.InstallPath != "" {
+		raw, err := settingsField(sent)
+		if err != nil {
+			return err
+		}
 		if err := h.install(ctx, p, base, installRequest{
 			ExtensionID: m.ID, Version: m.Version, WorkspaceID: ws, SigningSecret: secret,
 			Events: events, EventsPath: p.ext.EventsPath, InstallCode: code,
-			SignatureVersion: installSignatureVersion(p.ext), Settings: sent,
+			SignatureVersion: installSignatureVersion(p.ext), Settings: raw,
 		}, secret); err != nil {
 			return err
 		}
@@ -288,6 +301,19 @@ func (h *Handshaker) sentSettings(p *Provider, settings map[string]any) map[stri
 		return nil
 	}
 	return installSettings(p.Man, settings)
+}
+
+// settingsField is the install body's "settings": nil (absent) for nil, the
+// encoded object (also {}) otherwise. The error names no value.
+func settingsField(sent map[string]any) (json.RawMessage, error) {
+	if sent == nil {
+		return nil, nil
+	}
+	raw, err := json.Marshal(sent)
+	if err != nil {
+		return nil, errors.New("encode install settings")
+	}
+	return raw, nil
 }
 
 // installSignatureVersion is the version to announce at install: 2 when the

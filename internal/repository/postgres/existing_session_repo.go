@@ -11,6 +11,7 @@ import (
 	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
 
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
@@ -21,14 +22,14 @@ import (
 // starts, adopts or restarts a session, and a delivery that may already have
 // been injected is never handed out again.
 const (
-	ExistingSessionCapability = "readonly_metadata"
-	ExistingSessionMaxText    = 16 * 1024
-	ExistingSessionMaxSenders = 32
+	ExistingSessionCapability = repository.ExistingSessionCapability
+	ExistingSessionMaxText    = repository.ExistingSessionMaxText
+	ExistingSessionMaxSenders = repository.ExistingSessionMaxSenders
 
-	ExistingSessionQueued       = "queued"
-	ExistingSessionReceived     = "received"
-	ExistingSessionAcknowledged = "acknowledged"
-	ExistingSessionFailed       = "failed"
+	ExistingSessionQueued       = repository.ExistingSessionQueued
+	ExistingSessionReceived     = repository.ExistingSessionReceived
+	ExistingSessionAcknowledged = repository.ExistingSessionAcknowledged
+	ExistingSessionFailed       = repository.ExistingSessionFailed
 )
 
 // ExistingSessionRepo stores receiver registrations and their deliveries.
@@ -37,36 +38,19 @@ type ExistingSessionRepo struct {
 	now func() time.Time
 }
 
+var _ repository.ExistingSessionRepository = (*ExistingSessionRepo)(nil)
+
 func NewExistingSessionRepo(db *sqlx.DB) *ExistingSessionRepo {
 	return &ExistingSessionRepo{db: db, now: time.Now}
 }
 
 // ExistingSessionTarget is the complete, immutable identity of a receiver.
-type ExistingSessionTarget struct {
-	WorkspaceID uuid.UUID `json:"workspace_id"`
-	AgentID     uuid.UUID `json:"agent_id"`
-	RunnerID    uuid.UUID `json:"runner_id"`
-	HostID      string    `json:"host_id"`
-	Hostname    string    `json:"hostname"`
-	SessionID   string    `json:"session_id"`
-}
+type ExistingSessionTarget = repository.ExistingSessionTarget
 
 // ExistingSessionReceiver is a registered receiver as its owner sees it.
-type ExistingSessionReceiver struct {
-	ID                uuid.UUID      `db:"id" json:"receiver_id"`
-	WorkspaceID       uuid.UUID      `db:"workspace_id" json:"workspace_id"`
-	AgentID           uuid.UUID      `db:"agent_id" json:"agent_id"`
-	RunnerID          uuid.UUID      `db:"runner_id" json:"runner_id"`
-	HostID            string         `db:"host_id" json:"host_id"`
-	Hostname          string         `db:"hostname" json:"hostname"`
-	SessionID         string         `db:"session_id" json:"session_id"`
-	Capability        string         `db:"capability" json:"capability"`
-	AdmissionRevision int64          `db:"admission_revision" json:"admission_revision"`
-	AllowedSenders    pq.StringArray `db:"allowed_senders" json:"-"`
-	AllowedSenderIDs  []uuid.UUID    `db:"-" json:"allowed_sender_agent_ids"`
-}
+type ExistingSessionReceiver = repository.ExistingSessionReceiver
 
-func (r *ExistingSessionReceiver) fill() {
+func fillExistingSessionReceiver(r *ExistingSessionReceiver) {
 	r.AllowedSenderIDs = make([]uuid.UUID, 0, len(r.AllowedSenders))
 	for _, s := range r.AllowedSenders {
 		if id, err := uuid.Parse(s); err == nil {
@@ -76,52 +60,17 @@ func (r *ExistingSessionReceiver) fill() {
 }
 
 // ExistingSessionReceiverIdentity is the receiver part of a receipt.
-type ExistingSessionReceiverIdentity struct {
-	ReceiverID        uuid.UUID `json:"receiver_id"`
-	RunnerID          uuid.UUID `json:"runner_id"`
-	HostID            string    `json:"host_id"`
-	Hostname          string    `json:"hostname"`
-	SessionID         string    `json:"session_id"`
-	AdmissionRevision int64     `json:"admission_revision"`
-}
+type ExistingSessionReceiverIdentity = repository.ExistingSessionReceiverIdentity
 
 // ExistingSessionReceipt is immutable metadata about a delivery. It never
 // carries the text or any transcript.
-type ExistingSessionReceipt struct {
-	DeliveryID       uuid.UUID                       `json:"delivery_id"`
-	RequestID        uuid.UUID                       `json:"request_id"`
-	Target           ExistingSessionTarget           `json:"target"`
-	ExpectedRevision int64                           `json:"expected_admission_revision"`
-	Capability       string                          `json:"capability"`
-	TextSHA256       string                          `json:"text_sha256"`
-	State            string                          `json:"state"`
-	ReceiverIdentity ExistingSessionReceiverIdentity `json:"receiver_identity"`
-	ReceivedAt       *time.Time                      `json:"received_at"`
-	AcknowledgedAt   *time.Time                      `json:"acknowledged_at"`
-	ResultCommentURL *string                         `json:"result_comment_url"`
-	ErrorCode        *string                         `json:"error_code"`
-}
+type ExistingSessionReceipt = repository.ExistingSessionReceipt
 
 // ExistingSessionQueued is one delivery as the receiver lists it.
-type ExistingSessionQueuedDelivery struct {
-	DeliveryID       uuid.UUID             `json:"delivery_id"`
-	RequestID        uuid.UUID             `json:"request_id"`
-	Text             string                `json:"text"`
-	TextSHA256       string                `json:"text_sha256"`
-	Capability       string                `json:"capability"`
-	Target           ExistingSessionTarget `json:"target"`
-	ExpectedRevision int64                 `json:"expected_admission_revision"`
-	CreatedAt        time.Time             `json:"created_at"`
-}
+type ExistingSessionQueuedDelivery = repository.ExistingSessionQueuedDelivery
 
 // ExistingSessionRequest is a validated sender request.
-type ExistingSessionRequest struct {
-	RequestID  uuid.UUID
-	Target     ExistingSessionTarget
-	Expected   int64
-	Text       string
-	TextSHA256 string
-}
+type ExistingSessionRequest = repository.ExistingSessionRequest
 
 func errExistingSessionDenied() error {
 	return apierror.ForbiddenWithDetails("existing-session target is not available to this caller", "existing_session_target_denied")
@@ -177,7 +126,7 @@ func (r *ExistingSessionRepo) Register(ctx context.Context, ws, agent, runner uu
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	out.fill()
+	fillExistingSessionReceiver(&out)
 	return &out, nil
 }
 
@@ -268,7 +217,7 @@ func (r *ExistingSessionRepo) loadReceipt(ctx context.Context, q sqlx.QueryerCon
 // replay of the same request first, then target identity, then the receiver's
 // own sender allow-list (an unlisted sender gets the same refusal as an unknown
 // target), then the admission revision.
-func (r *ExistingSessionRepo) Enqueue(ctx context.Context, ws, sender uuid.UUID, req ExistingSessionRequest) (*ExistingSessionReceipt, bool, error) {
+func (r *ExistingSessionRepo) Enqueue(ctx context.Context, ws, sender uuid.UUID, req ExistingSessionRequest) (receipt *ExistingSessionReceipt, created bool, retErr error) {
 	if req.Target.WorkspaceID != ws {
 		return nil, false, errExistingSessionDenied()
 	}
@@ -437,13 +386,7 @@ func (r *ExistingSessionRepo) Pending(ctx context.Context, ws, agent, runner uui
 }
 
 // ExistingSessionAck is a receiver's report on one delivery.
-type ExistingSessionAck struct {
-	HostID, SessionID string
-	Revision          int64
-	State             string
-	ResultCommentURL  string
-	ErrorCode         string
-}
+type ExistingSessionAck = repository.ExistingSessionAck
 
 // Ack moves a delivery forward: queued→received|failed, received→acknowledged|failed.
 // Repeating the current state is a no-op; anything else is a 409. Only the exact

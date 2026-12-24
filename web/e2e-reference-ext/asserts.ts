@@ -1,6 +1,6 @@
 /** Pure assert helpers, so the red controls can feed them broken input without a browser. */
 
-export const MESH_ORIGIN = "https://mesh.entire.host";
+export const MESH_ORIGIN = process.env.APP_BASE_URL ? new URL(process.env.APP_BASE_URL).origin : "https://mesh.example.invalid";
 
 export function assertCsp(csp: string | undefined, xfo: string | undefined): void {
   if (!csp) throw new Error("Content-Security-Policy header is missing");

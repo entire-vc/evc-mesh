@@ -66,8 +66,8 @@ func TestArmHumanGate_APIReArmByAnotherAgent_Refused(t *testing.T) {
 // may, in two calls".
 func TestArmHumanGate_APIReArmOverUserGate_Refused(t *testing.T) {
 	svc, repo, taskID := newArmingTestService(t)
-	pavel := uuid.New()
-	seedLiveGate(repo, taskID, pavel, domain.ActorTypeUser)
+	decider := uuid.New()
+	seedLiveGate(repo, taskID, decider, domain.ActorTypeUser)
 
 	err := armAPI(svc, taskID, uuid.New())
 

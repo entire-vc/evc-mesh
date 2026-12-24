@@ -283,7 +283,7 @@ func TestRuntimePreviewIndependentReviewerFollowsRouteWalk(t *testing.T) {
 	result := PreviewRuntime(c, b, 1, true, b.PermittedProfiles, facts, provenance, request, now)
 	require.NotEqual(t, "stray", result.SelectedProfileID, "a profile outside primary_profiles/quota_edges is not routable")
 	require.Empty(t, result.SelectedProfileID)
-	require.Equal(t, "strict_independent_review_unavailable", result.Reason)
+	require.Equal(t, "independent_route_temporarily_unavailable", result.Reason, "the routed independent reviewer has confirmed exhausted quota")
 }
 
 // A sibling whose evidence is unknown stops the walk: reserve/API is not reached
@@ -396,6 +396,91 @@ func TestRuntimePreviewQAUnknownCandidateCannotOpenQuotaEdgeOrRelaxStrict(t *tes
 	}
 }
 
+func TestRuntimePreviewOrdinaryReviewPreferWithUnknownSibling(t *testing.T) {
+	tests := []struct {
+		name     string
+		change   string
+		selected string
+		reason   string
+	}{
+		{name: "verified reviewer", selected: "preferred", reason: RuntimeOrdinaryReviewPreferFallback},
+		{name: "independent reviewer available", change: "google available", selected: "unavailable", reason: "independent_reviewer_available"},
+		{name: "missing native review proof", change: "no proof", reason: "sibling_evidence_unknown"},
+		{name: "different reviewer", change: "wrong identity", reason: "sibling_evidence_unknown"},
+		{name: "author", change: "author", reason: "reviewer_is_author_or_identity_unknown"},
+		{name: "coauthor", change: "coauthor", reason: "reviewer_is_author_or_identity_unknown"},
+		{name: "different head", change: "new head", reason: "exact_sha_provenance_unavailable"},
+		{name: "strict", change: "strict", reason: "sibling_evidence_unknown"},
+		{name: "ordinary launch", change: "no artifact", reason: "sibling_evidence_unknown"},
+		{name: "quota reserve", change: "quota reserve", reason: "sibling_evidence_unknown"},
+		{name: "no quota edge from unknown", change: "unknown edge", reason: "sibling_evidence_unknown"},
+		{name: "stale reviewer profile", change: "unknown model", reason: "sibling_evidence_unknown"},
+		{name: "unadmitted reviewer profile", change: "not admitted", reason: "sibling_evidence_unknown"},
+		{name: "attempt budget exhausted", change: "attempt limit", reason: "sibling_evidence_unknown"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, b, facts, now := unavailableReviewCandidate(t, "unverified")
+			provenance, request := reviewRequest()
+			provenance.OrdinaryReviewerID = b.Binding.AgentID
+			b.Policy.QA.Mode = "prefer"
+			b.Policy.MaxAttempts = 3
+			b.Policy.PrimaryProfiles = []string{"reserve", "preferred", "unavailable"}
+			b.Policy.PreferredAccounts = nil
+			facts["reserve"].Pools["reserve-window"] = RuntimePoolObservation{State: "exhausted", Verified: true, ObservedAt: now.Add(-time.Second)}
+			admitted := b.PermittedProfiles
+			switch tt.change {
+			case "google available":
+				facts["unavailable"].Pools["unavailable-window"] = RuntimePoolObservation{State: "available", Verified: true, ObservedAt: now.Add(-time.Second)}
+			case "no proof":
+				provenance.OrdinaryReviewerID = uuid.Nil
+			case "wrong identity":
+				provenance.OrdinaryReviewerID = uuid.New()
+			case "author":
+				provenance.Authors[0].AgentID = b.Binding.AgentID
+			case "coauthor":
+				provenance.Authors = append(provenance.Authors, RuntimeAuthor{AgentID: b.Binding.AgentID, ModelDeveloper: "developer-b", ModelFamily: "family-b"})
+			case "new head":
+				request.ArtifactRevision = "new-sha"
+			case "strict":
+				b.Policy.QA.Mode = "strict"
+				b.Policy.QA.QuotaFallback = true
+			case "no artifact":
+				request.ArtifactID, request.ArtifactRevision = uuid.Nil, ""
+				b.Policy.PrimaryProfiles = []string{"reserve", "unavailable"}
+				b.Policy.QuotaEdges = map[string][]string{"unavailable": {"preferred"}}
+			case "quota reserve":
+				request.Purpose, request.SourceProfileID = "quota_reserve", "reserve"
+				b.Policy.QuotaEdges = map[string][]string{"reserve": {"preferred", "unavailable"}}
+			case "unknown edge":
+				b.Policy.PrimaryProfiles = []string{"reserve", "unavailable"}
+				b.Policy.QuotaEdges = map[string][]string{"unavailable": {"preferred"}}
+			case "unknown model":
+				obs := facts["preferred"]
+				obs.ActualModelDeveloper, obs.ActualModelFamily = "", ""
+				facts["preferred"] = obs
+			case "not admitted":
+				admitted = slices.DeleteFunc(slices.Clone(admitted), func(ref string) bool { return ref == "preferred" })
+			case "attempt limit":
+				b.Policy.MaxAttempts = 1
+			}
+			result := PreviewRuntime(c, b, 1, true, admitted, facts, provenance, request, now)
+			require.Equal(t, tt.selected, result.SelectedProfileID)
+			require.Equal(t, tt.reason, result.Reason)
+			require.Equal(t, tt.reason == RuntimeOrdinaryReviewPreferFallback, result.QACompromise)
+			require.False(t, result.LaunchAuthorized)
+			if tt.reason == RuntimeOrdinaryReviewPreferFallback {
+				require.Equal(t, []RuntimeTrace{
+					{ProfileID: "reserve", Reason: "quota_blocked"},
+					{ProfileID: "preferred", Reason: "not_independent"},
+					{ProfileID: "unavailable", Reason: "pool_evidence_unavailable"},
+					{ProfileID: "preferred", Reason: RuntimeOrdinaryReviewPreferFallback},
+				}, result.Trace)
+			}
+		})
+	}
+}
+
 func TestRuntimePreviewQAUnavailableCandidateDoesNotAllowAuthorReview(t *testing.T) {
 	c, b, facts, now := unavailableReviewCandidate(t, "unverified")
 	provenance, request := reviewRequest()
@@ -500,4 +585,349 @@ func TestRuntimePreviewAttemptLimitStillBoundsQuotaWalk(t *testing.T) {
 	result := PreviewRuntime(c, b, 1, true, b.PermittedProfiles, facts, nil, request, now)
 	require.Empty(t, result.SelectedProfileID)
 	require.LessOrEqual(t, len(result.Trace), b.Policy.MaxAttempts)
+}
+
+// externalCase is reviewFixture with one exact-SHA author of a given class.
+type externalCase struct {
+	c          *RuntimeCatalog
+	b          RuntimeBinding
+	facts      map[string]RuntimeCandidateEvidence
+	now        time.Time
+	provenance *RuntimeProvenance
+	request    RuntimePreviewInput
+}
+
+func (e *externalCase) preview() RuntimePreview {
+	return PreviewRuntime(e.c, e.b, 1, true, e.b.PermittedProfiles, e.facts, e.provenance, e.request, e.now)
+}
+
+// externalReview gives the author the class; modeled=true keeps the model a
+// verified receipt named (developer-a/family-a).
+func externalReview(t *testing.T, class string, modeled bool) *externalCase {
+	t.Helper()
+	c, b, facts, now := reviewFixture(t)
+	provenance, request := reviewRequest()
+	provenance.Authors[0].AuthorClass = class
+	if !modeled {
+		provenance.Authors[0].ModelDeveloper, provenance.Authors[0].ModelFamily = "", ""
+	}
+	return &externalCase{c: c, b: b, facts: facts, now: now, provenance: provenance, request: request}
+}
+
+var externalAuthorClasses = []string{RuntimeAuthorClassOffHost, RuntimeAuthorClassHuman}
+
+// An off-host or human author whose model is unknown does not deadlock a
+// "prefer" review: a reviewer is selected and the pick is flagged a compromise.
+func TestRuntimePreviewExternalAuthorWithoutModelIsPreferCompromise(t *testing.T) {
+	for _, class := range externalAuthorClasses {
+		t.Run(class, func(t *testing.T) {
+			e := externalReview(t, class, false)
+			e.b.Policy.QA.Mode = "prefer"
+			result := e.preview()
+			require.NotEmpty(t, result.SelectedProfileID)
+			require.Equal(t, "profile_available", result.Reason)
+			require.Equal(t, "prefer", result.QAMode)
+			require.True(t, result.QACompromise)
+			require.Equal(t, "preferred", result.PreferredAccountRef)
+			require.False(t, result.LaunchAuthorized)
+		})
+	}
+}
+
+// A receipt-confirmed model makes an external author an ordinary one: the
+// cross-family pick is independent and no compromise, in prefer and strict.
+func TestRuntimePreviewExternalAuthorWithReceiptModelIsIndependent(t *testing.T) {
+	for _, class := range externalAuthorClasses {
+		for _, mode := range []string{"prefer", "strict"} {
+			t.Run(class+"/"+mode, func(t *testing.T) {
+				e := externalReview(t, class, true)
+				e.b.Policy.QA.Mode = mode
+				result := e.preview()
+				require.Equal(t, "reserve", result.SelectedProfileID, "developer-b reviews a developer-a author")
+				require.Equal(t, "independent_reviewer_available", result.Reason)
+				require.Equal(t, mode, result.QAMode)
+				require.False(t, result.QACompromise)
+			})
+		}
+	}
+}
+
+// Invariant #2: the reviewing binding's agent never reviews its own artifact,
+// whatever author class or model it was attested with.
+func TestRuntimePreviewExternalAuthorCannotReviewItself(t *testing.T) {
+	for _, class := range externalAuthorClasses {
+		for _, modeled := range []bool{false, true} {
+			for _, mode := range []string{"prefer", "strict", "off"} {
+				t.Run(fmt.Sprintf("%s/model=%v/%s", class, modeled, mode), func(t *testing.T) {
+					e := externalReview(t, class, modeled)
+					e.b.Policy.QA.Mode = mode
+					e.b.Binding.AgentID = e.provenance.Authors[0].AgentID
+					result := e.preview()
+					require.Empty(t, result.SelectedProfileID)
+					require.Equal(t, "reviewer_is_author_or_identity_unknown", result.Reason)
+				})
+			}
+		}
+	}
+}
+
+// Strict QA stays fail-closed on an unknown author model, quota fallback included.
+func TestRuntimePreviewExternalAuthorWithoutModelFailsClosedUnderStrict(t *testing.T) {
+	for _, class := range externalAuthorClasses {
+		for _, fallback := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/fallback=%v", class, fallback), func(t *testing.T) {
+				e := externalReview(t, class, false)
+				e.b.Policy.QA.Mode = "strict"
+				e.b.Policy.QA.QuotaFallback = fallback
+				result := e.preview()
+				require.Empty(t, result.SelectedProfileID)
+				require.Equal(t, "exact_sha_provenance_unavailable", result.Reason)
+				require.False(t, result.QACompromise)
+			})
+		}
+	}
+}
+
+// Invariant #1: a controller lane must know its model, and a controller-bound
+// agent cannot dodge that by labelling itself off_host or human.
+func TestRuntimePreviewControllerLaneProvenanceStaysStrict(t *testing.T) {
+	spoofer := uuid.New()
+	bound := func(t *testing.T) *externalCase {
+		e := externalReview(t, "", true)
+		other := e.c.Bindings["worker-b"]
+		other.Binding.AgentID = spoofer
+		e.c.Bindings["worker-c"] = other
+		e.b.Policy.QA.Mode = "prefer"
+		return e
+	}
+	cases := map[string]func(p *RuntimeProvenance){
+		"controller lane without model": func(p *RuntimeProvenance) { p.Authors[0].ModelDeveloper, p.Authors[0].ModelFamily = "", "" },
+		"incomplete provenance":         func(p *RuntimeProvenance) { p.Complete = false },
+		"unknown author class":          func(p *RuntimeProvenance) { p.Authors[0].AuthorClass = "robot" },
+		"half a model": func(p *RuntimeProvenance) {
+			p.Authors[0].AuthorClass, p.Authors[0].ModelFamily = RuntimeAuthorClassOffHost, ""
+		},
+	}
+	for _, class := range externalAuthorClasses {
+		cases["bound lane as "+class+" without model"] = func(p *RuntimeProvenance) {
+			p.Authors[0] = RuntimeAuthor{AgentID: spoofer, AuthorClass: class}
+		}
+		cases["bound lane as "+class+" with model"] = func(p *RuntimeProvenance) {
+			p.Authors[0].AgentID, p.Authors[0].AuthorClass = spoofer, class
+		}
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := bound(t)
+			mutate(e.provenance)
+			result := e.preview()
+			require.Empty(t, result.SelectedProfileID)
+			require.Equal(t, "exact_sha_provenance_unavailable", result.Reason)
+		})
+	}
+	// Positive control: the same fixture with an honest external author selects.
+	e := bound(t)
+	e.provenance.Authors[0] = RuntimeAuthor{AgentID: uuid.New(), AuthorClass: RuntimeAuthorClassOffHost}
+	require.NotEmpty(t, e.preview().SelectedProfileID)
+}
+
+// A mixed artifact (controller lane developer-a + unmodeled off_host) still
+// prefers a reviewer independent of the known author, flagged a compromise; when
+// that reviewer is spent, prefer falls back and stays a compromise.
+func TestRuntimePreviewMixedAuthorsPreferIndependentOfKnownModel(t *testing.T) {
+	c, b, facts, now := reviewFixture(t)
+	provenance, request := reviewRequest()
+	provenance.Authors = append(provenance.Authors, RuntimeAuthor{AgentID: uuid.New(), AuthorClass: RuntimeAuthorClassOffHost})
+	b.Policy.QA.Mode = "prefer"
+	result := PreviewRuntime(c, b, 1, true, b.PermittedProfiles, facts, provenance, request, now)
+	require.Equal(t, "reserve", result.SelectedProfileID, "developer-b is independent of the developer-a lane")
+	require.Equal(t, "profile_available", result.Reason)
+	require.Equal(t, "prefer", result.QAMode)
+	require.True(t, result.QACompromise)
+
+	facts["reserve"].Pools["reserve-window"] = RuntimePoolObservation{State: "exhausted", Verified: true, ObservedAt: now.Add(-time.Second)}
+	result = PreviewRuntime(c, b, 1, true, b.PermittedProfiles, facts, provenance, request, now)
+	require.Equal(t, "preferred", result.SelectedProfileID)
+	require.Equal(t, "profile_available", result.Reason)
+	require.True(t, result.QACompromise)
+}
+
+// QA off reviews an unmodeled external author without a compromise flag.
+func TestRuntimePreviewExternalAuthorWithoutModelUnderQAOff(t *testing.T) {
+	for _, class := range externalAuthorClasses {
+		e := externalReview(t, class, false)
+		e.b.Policy.QA.Mode = "off"
+		result := e.preview()
+		require.Equal(t, "preferred", result.SelectedProfileID, class)
+		require.Equal(t, "profile_available", result.Reason)
+		require.False(t, result.QACompromise)
+	}
+}
+
+func TestRuntimePreviewMergeAuthorsKeepsKnownModels(t *testing.T) {
+	agent, lane := uuid.New(), uuid.New()
+	unmodeled := RuntimeAuthor{AgentID: agent, AuthorClass: RuntimeAuthorClassOffHost}
+	modelA := RuntimeAuthor{AgentID: agent, AuthorClass: RuntimeAuthorClassOffHost, ModelDeveloper: "developer-a", ModelFamily: "family-a"}
+	modelB := RuntimeAuthor{AgentID: agent, AuthorClass: RuntimeAuthorClassOffHost, ModelDeveloper: "developer-b", ModelFamily: "family-b"}
+	laneA := RuntimeAuthor{AgentID: lane, ModelDeveloper: "developer-a", ModelFamily: "family-a"}
+
+	require.Equal(t, []RuntimeAuthor{modelA}, MergeRuntimeAuthors([]RuntimeAuthor{unmodeled}, []RuntimeAuthor{modelA}), "a receipt replaces the unknown model")
+	require.Equal(t, []RuntimeAuthor{modelA}, MergeRuntimeAuthors([]RuntimeAuthor{modelA}, []RuntimeAuthor{unmodeled}), "an unmodeled report cannot hide a known model")
+	require.ElementsMatch(t, []RuntimeAuthor{modelA, modelB}, MergeRuntimeAuthors([]RuntimeAuthor{modelA}, []RuntimeAuthor{modelB}), "a multi-model receipt keeps both")
+	require.ElementsMatch(t, []RuntimeAuthor{laneA, unmodeled}, MergeRuntimeAuthors([]RuntimeAuthor{laneA}, []RuntimeAuthor{unmodeled}), "other agents are added, never dropped")
+	require.Equal(t, []RuntimeAuthor{modelA}, MergeRuntimeAuthors(nil, []RuntimeAuthor{unmodeled, modelA, modelA}), "a report is normalised against itself")
+}
+
+// disableRuntimeNode switches a profile off the route the way an operator does:
+// either the profile itself or its controller gets enabled=false. The controller
+// variant first moves every other profile of that controller to a second, enabled
+// one, so only the node under test loses its controller.
+func disableRuntimeNode(t *testing.T, c *RuntimeCatalog, ref, via string) {
+	t.Helper()
+	profile, ok := c.Profiles[ref]
+	require.True(t, ok, ref)
+	switch via {
+	case "profile":
+		profile.Enabled = false
+		c.Profiles[ref] = profile
+	case "controller":
+		off := profile.ControllerRef
+		spare := c.Controllers[off]
+		require.True(t, spare.Enabled, "fixture controller %s must start enabled", off)
+		c.Controllers["runner-spare"] = spare
+		for other, p := range c.Profiles {
+			if other != ref && p.ControllerRef == off {
+				p.ControllerRef = "runner-spare"
+				c.Profiles[other] = p
+			}
+		}
+		disabled := c.Controllers[off]
+		disabled.Enabled = false
+		c.Controllers[off] = disabled
+	default:
+		t.Fatalf("unknown disable mode %q", via)
+	}
+}
+
+// A switched-off primary (profile or controller enabled=false) is passed over
+// like a blocked one: its quota edges are walked, not a passthrough on the
+// switched-off profile. A reserve request from it is still no quota trigger.
+func TestRuntimePreviewDisabledPrimaryFallsThroughQuotaEdge(t *testing.T) {
+	for _, via := range []string{"profile", "controller"} {
+		t.Run(via, func(t *testing.T) {
+			c, b, facts, now := runtimeRouteFixture(t)
+			require.Equal(t, c.Profiles["preferred"].ControllerRef, c.Profiles["reserve"].ControllerRef, "the example shares one controller; the controller case needs a second")
+			request := RuntimePreviewInput{Purpose: "new_launch"}
+			// control: both enabled, the primary is chosen.
+			require.Equal(t, "preferred", PreviewRuntime(c, b, 1, true, b.PermittedProfiles, facts, nil, request, now).SelectedProfileID)
+
+			disableRuntimeNode(t, c, "preferred", via)
+			result := PreviewRuntime(c, b, 1, true, b.PermittedProfiles, facts, nil, request, now)
+			require.Equal(t, "reserve", result.SelectedProfileID, result.Reason)
+			require.NotEqual(t, "primary_has_no_sole_quota_trigger", result.Reason)
+			require.Equal(t, "profile_available", result.Reason)
+			require.Equal(t, []RuntimeTrace{{ProfileID: "preferred", Reason: "profile_disabled"}, {ProfileID: "reserve", Reason: "available"}}, result.Trace)
+
+			reserve := PreviewRuntime(c, b, 1, true, b.PermittedProfiles, facts, nil, RuntimePreviewInput{Purpose: "quota_reserve", SourceProfileID: "preferred"}, now)
+			require.Empty(t, reserve.SelectedProfileID)
+			require.Equal(t, "source_has_no_sole_quota_trigger", reserve.Reason, "a reserve request from a switched-off source is unchanged")
+		})
+	}
+}
+
+// Every remaining primary group still precedes the switched-off primary's edges.
+func TestRuntimePreviewDisabledPrimaryTriesLaterPrimaryBeforeEdge(t *testing.T) {
+	c, b, facts, now := runtimeRouteFixture(t)
+	c.Accounts["other"] = RuntimeAccount{Provider: "provider-b", CredentialRef: "cred:prepared-other", QuotaPoolsByMode: map[string][]string{"subscription": {"other-window"}}}
+	other := c.Profiles["preferred"]
+	other.AccountRef = "other"
+	c.Profiles["other"] = other
+	c.Pools["other-window"] = RuntimePool{Provider: "provider-b", ResourceRef: "other-window", Aliases: []string{}, MaxConcurrency: 1}
+	for _, f := range facts {
+		f.Pools["other-window"] = RuntimePoolObservation{State: "available", Verified: true, ObservedAt: now.Add(-time.Second)}
+	}
+	facts["other"] = RuntimeCandidateEvidence{ControllerCurrent: true, Pools: facts["preferred"].Pools, ActualModelDeveloper: other.ModelDeveloper, ActualModelFamily: other.ModelFamily}
+	b.PermittedProfiles = append(slices.Clone(b.PermittedProfiles), "other")
+	b.Policy.PrimaryProfiles = []string{"preferred", "other"}
+	disableRuntimeNode(t, c, "preferred", "profile")
+	result := PreviewRuntime(c, b, 1, true, b.PermittedProfiles, facts, nil, RuntimePreviewInput{Purpose: "new_launch"}, now)
+	require.Equal(t, "other", result.SelectedProfileID, result.Reason)
+	require.Equal(t, []RuntimeTrace{{ProfileID: "preferred", Reason: "profile_disabled"}, {ProfileID: "other", Reason: "available"}}, result.Trace)
+}
+
+// A(quota_blocked) -> B(switched off) -> C: the switched-off node inside an open
+// fallback walks its own quota edges, and it spends an attempt like a blocked one.
+func TestRuntimePreviewDisabledNodeInsideChainOpensItsEdges(t *testing.T) {
+	for _, via := range []string{"profile", "controller"} {
+		t.Run(via, func(t *testing.T) {
+			c, b, facts, pools, now := staleChainFixture(t)
+			pools["a-window"] = exhaustedObservation(now)
+			disableRuntimeNode(t, c, "b", via)
+			request := RuntimePreviewInput{Purpose: "new_launch"}
+			want := []RuntimeTrace{{ProfileID: "a", Reason: "quota_blocked"}, {ProfileID: "b", Reason: "profile_disabled"}, {ProfileID: "c", Reason: "available"}}
+
+			result := PreviewRuntime(c, b, 1, true, b.PermittedProfiles, facts, nil, request, now)
+			require.Equal(t, "c", result.SelectedProfileID, result.Reason)
+			require.Equal(t, "profile_available", result.Reason)
+			require.Equal(t, want, result.Trace)
+
+			reserve := PreviewRuntime(c, b, 1, true, b.PermittedProfiles, facts, nil, RuntimePreviewInput{Purpose: "quota_reserve", SourceProfileID: "a"}, now)
+			require.Equal(t, "c", reserve.SelectedProfileID, reserve.Reason)
+			require.Equal(t, want, reserve.Trace)
+
+			b.Policy.MaxAttempts = 2
+			limited := PreviewRuntime(c, b, 1, true, b.PermittedProfiles, facts, nil, request, now)
+			require.Empty(t, limited.SelectedProfileID)
+			require.Equal(t, "attempt_limit", limited.Reason, "a switched-off node spends an attempt")
+		})
+	}
+}
+
+// Strict QA: a switched-off independent reviewer is not spent quota, so it never
+// relaxes strict to a same-family reviewer.
+func TestRuntimePreviewQADisabledIndependentDoesNotRelaxStrict(t *testing.T) {
+	c, b, facts, now := reviewFixture(t)
+	provenance, request := reviewRequest()
+	b.Policy.QA.Mode = "strict"
+	b.Policy.QA.QuotaFallback = true
+	// reserve (independent) is the first primary; no account preference reorders the group.
+	b.Policy.PreferredAccounts = map[string]string{}
+	b.Policy.PrimaryProfiles = []string{"reserve", "preferred"}
+	b.Policy.QuotaEdges = map[string][]string{}
+	// control: an exhausted independent reviewer relaxes strict to the same-family one.
+	facts["reserve"].Pools["reserve-window"] = RuntimePoolObservation{State: "exhausted", Verified: true, ObservedAt: now.Add(-time.Second)}
+	result := PreviewRuntime(c, b, 1, true, b.PermittedProfiles, facts, provenance, request, now)
+	require.Equal(t, "preferred", result.SelectedProfileID, result.Reason)
+	require.True(t, result.QACompromise)
+
+	facts["reserve"].Pools["reserve-window"] = RuntimePoolObservation{State: "available", Verified: true, ObservedAt: now.Add(-time.Second)}
+	disableRuntimeNode(t, c, "reserve", "profile")
+	result = PreviewRuntime(c, b, 1, true, b.PermittedProfiles, facts, provenance, request, now)
+	require.Empty(t, result.SelectedProfileID)
+	require.False(t, result.QACompromise)
+	require.Equal(t, "strict_independent_review_unavailable", result.Reason)
+	require.Equal(t, []RuntimeTrace{{ProfileID: "reserve", Reason: "profile_disabled"}, {ProfileID: "preferred", Reason: "not_independent"}}, result.Trace)
+}
+
+// Passthrough stays for a primary the server has not proven unusable: missing
+// controller evidence or a profile outside the admitted set opens no fallback.
+func TestRuntimePreviewUnprovenPrimaryStaysPassthrough(t *testing.T) {
+	for _, state := range []string{"controller_unavailable", "profile_not_permitted"} {
+		t.Run(state, func(t *testing.T) {
+			c, b, facts, now := runtimeRouteFixture(t)
+			admitted := b.PermittedProfiles
+			switch state {
+			case "controller_unavailable":
+				observation := facts["preferred"]
+				observation.ControllerCurrent = false
+				facts["preferred"] = observation
+			case "profile_not_permitted":
+				admitted = []string{"reserve"}
+			}
+			result := PreviewRuntime(c, b, 1, true, admitted, facts, nil, RuntimePreviewInput{Purpose: "new_launch"}, now)
+			require.Empty(t, result.SelectedProfileID)
+			require.Equal(t, "primary_has_no_sole_quota_trigger", result.Reason)
+			require.Equal(t, []RuntimeTrace{{ProfileID: "preferred", Reason: state}}, result.Trace)
+		})
+	}
 }

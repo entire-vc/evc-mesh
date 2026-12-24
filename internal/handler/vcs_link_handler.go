@@ -259,6 +259,20 @@ func (h *VCSLinkHandler) Create(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, apierror.BadRequest("invalid task_id"))
 	}
 
+	replay := func(raw json.RawMessage) error {
+		var result domain.VCSLinkWriteResult
+		if decodeErr := json.Unmarshal(raw, &result); decodeErr != nil {
+			return handleError(c, decodeErr)
+		}
+		return c.JSON(vcsLinkWriteStatus(result.Created), result.Link)
+	}
+	if done, answer := replayWritten(c, domain.IdemRouteVCSLinkCreate, taskID, replay); done {
+		return answer
+	}
+	fence, err := checkoutBoundFenceFromRequest(c, taskID)
+	if err != nil {
+		return handleError(c, err)
+	}
 	var req createVCSLinkRequest
 	if err = c.Bind(&req); err != nil {
 		return c.JSON(http.StatusBadRequest, apierror.BadRequest("invalid request body"))
@@ -316,22 +330,29 @@ func (h *VCSLinkHandler) Create(c echo.Context) error {
 		URL:        req.URL,
 		Title:      req.Title,
 		Status:     linkStatus,
+		Fence:      fence,
+		Receipt:    idemReceipt(c, domain.IdemRouteVCSLinkCreate, taskID),
 	}
 
 	link, created, err := h.vcsService.Create(c.Request().Context(), input)
 	if err != nil {
+		if done, answer := replayAfterRefusal(c, err, domain.IdemRouteVCSLinkCreate, taskID, replay); done {
+			return answer
+		}
 		return handleError(c, err)
 	}
+	return c.JSON(vcsLinkWriteStatus(created), link)
+}
 
+func vcsLinkWriteStatus(created bool) int {
 	// The upsert path (explicit status on an existing link) updates a row
 	// rather than creating one — 201 there would claim a fresh row exists
 	// when it doesn't, reading as a duplicate to any caller that trusts the
 	// echo instead of re-fetching.
-	status := http.StatusCreated
-	if !created {
-		status = http.StatusOK
+	if created {
+		return http.StatusCreated
 	}
-	return c.JSON(status, link)
+	return http.StatusOK
 }
 
 // PatchMetadata handles PATCH /tasks/:task_id/vcs-links/:link_id/metadata.

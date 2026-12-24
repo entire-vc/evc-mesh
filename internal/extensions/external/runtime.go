@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -19,8 +19,8 @@ import (
 )
 
 // ReasonMeshAPIIncompatible is the inactive reason of an installed external
-// extension whose manifest mesh_api this Mesh's ExtensionsAPIVersion does not
-// satisfy (typically after a Mesh upgrade).
+// extension whose manifest mesh_api this Mesh's extension API (ExtensionsAPIFull) does
+// not satisfy (typically after a Mesh upgrade).
 const ReasonMeshAPIIncompatible = "mesh_api_incompatible"
 
 // Runtime keeps the extension registry in step with the source=repo rows of
@@ -75,19 +75,18 @@ func (r *Runtime) Sync(ctx context.Context) error {
 		}
 		m, perr := extensions.ParseManifest(row.Manifest)
 		if perr != nil || m.Runtime != "external" {
-			log.Printf("[extensions] external runtime: skip %s: not a runnable external manifest", row.ExtensionID)
+			slog.Warn("external runtime skipping non-runnable manifest", "extension_id", row.ExtensionID)
 			continue
 		}
-		if !repoinstall.MeshAPICompatible(m.MeshAPI, extensions.ExtensionsAPIVersion) {
+		if !repoinstall.MeshAPICompatibleHere(m.MeshAPI) {
 			inactive[row.ExtensionID] = ReasonMeshAPIIncompatible
 			if r.inactive[row.ExtensionID] != ReasonMeshAPIIncompatible {
-				log.Printf("[extensions] external runtime: %s inactive: %s (needs mesh_api %q, this Mesh provides %d)",
-					row.ExtensionID, ReasonMeshAPIIncompatible, m.MeshAPI, extensions.ExtensionsAPIVersion)
+				slog.Warn("external runtime extension inactive", "extension_id", row.ExtensionID, "reason", ReasonMeshAPIIncompatible, "needs_mesh_api", m.MeshAPI, "mesh_api", extensions.ExtensionsAPIFull)
 			}
 			continue
 		}
 		if _, taken := r.Reg.Get(m.ID); taken && r.managed[m.ID] == "" {
-			log.Printf("[extensions] external runtime: skip %s: id is registered by a builtin", m.ID)
+			slog.Warn("external runtime skipping extension: id registered by builtin", "extension_id", m.ID)
 			continue
 		}
 		want[m.ID] = true
@@ -97,7 +96,7 @@ func (r *Runtime) Sync(ctx context.Context) error {
 		}
 		p, nerr := NewProvider(m, r.Deps, r.Client, r.HS)
 		if nerr != nil {
-			log.Printf("[extensions] external runtime: skip %s: %v", m.ID, nerr)
+			slog.Warn("external runtime skipping extension", "extension_id", m.ID, "error", nerr)
 			delete(want, m.ID)
 			continue
 		}
@@ -126,7 +125,7 @@ func (r *Runtime) Run(ctx context.Context, interval time.Duration) {
 			return
 		case <-t.C:
 			if err := r.Sync(ctx); err != nil {
-				log.Printf("[extensions] %v", err)
+				slog.Error("external runtime sync failed", "error", err)
 			}
 		}
 	}
@@ -181,7 +180,7 @@ func (h *Hook) handshake(ctx context.Context, integrationID uuid.UUID, deliverTo
 		run = h.HS.Refresh
 	}
 	if err := run(ctx, p, conn.WorkspaceID, settings); err != nil {
-		log.Printf("[extensions] %s install handshake (workspace %s): %v", p.Man.ID, conn.WorkspaceID, err)
+		slog.Warn("external extension install handshake failed", "extension_id", p.Man.ID, "workspace_id", conn.WorkspaceID, "error", err)
 	}
 }
 

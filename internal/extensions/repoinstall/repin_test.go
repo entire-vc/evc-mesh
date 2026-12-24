@@ -286,3 +286,33 @@ func TestRepin_InputRefusals(t *testing.T) {
 	assert.Empty(t, repo.journal)
 	assert.Equal(t, "follows the branch head when it adds no permissions", autoUpdateOf(PinBranch))
 }
+
+func TestPrivateAdmissionPin_RefusesRepoMutations(t *testing.T) {
+	svc, repo, gl, url := setup(t, "")
+	gl.tags = []string{"v0.3.0", "v0.4.0"}
+	gl.set("v0.3.0", shaA, manifestJSON(t, withVersion("0.3.0")))
+	gl.set("v0.4.0", shaB, manifestJSON(t, withVersion("0.4.0")))
+	ctx := context.Background()
+	_, err := svc.Install(ctx, uuid.New(), url, "v0.3.0", "")
+	require.NoError(t, err)
+
+	row := repo.rows["hello"]
+	row.PrivatePending = true
+	row.PreviousVersion = "0.2.0"
+
+	_, err = svc.PlanRepin(ctx, "hello", RepinRequest{Ref: "v0.4.0"})
+	assert.Equal(t, http.StatusConflict, errStatus(err))
+	_, err = svc.Repin(ctx, uuid.New(), "hello", repinReq(row, shaB))
+	assert.Equal(t, http.StatusConflict, errStatus(err))
+	_, err = svc.Update(ctx, nil, "hello", "")
+	assert.Equal(t, http.StatusConflict, errStatus(err))
+	_, err = svc.Rollback(ctx, nil, "hello")
+	assert.Equal(t, http.StatusConflict, errStatus(err))
+
+	updates, err := svc.Updates(ctx)
+	require.NoError(t, err)
+	require.Len(t, updates, 1)
+	assert.False(t, updates[0].UpdateAvailable)
+	assert.False(t, updates[0].CanRollback)
+	assert.True(t, updates[0].Pending)
+}

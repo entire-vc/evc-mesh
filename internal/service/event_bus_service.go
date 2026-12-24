@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -102,11 +102,11 @@ func (s *eventBusService) Publish(ctx context.Context, input PublishEventInput) 
 	if s.publisher != nil && s.workspaceRepo != nil && s.projectRepo != nil {
 		workspaceSlug, projectSlug, err := s.resolveSlugs(ctx, input.WorkspaceID, input.ProjectID)
 		if err != nil {
-			log.Printf("[event_bus_service] WARNING: failed to resolve slugs for NATS publish: %v", err)
+			slog.Warn("event bus: failed to resolve slugs for NATS publish", "error", err)
 			// Fall through to direct PG write.
 		} else {
 			if pubErr := s.publisher.PublishEvent(ctx, msg, workspaceSlug, projectSlug); pubErr != nil {
-				log.Printf("[event_bus_service] WARNING: failed to publish to event bus: %v", pubErr)
+				slog.Warn("event bus: failed to publish to event bus", "error", pubErr)
 				// Fall through to direct PG write as fallback.
 			} else {
 				// Event was published to NATS, persisted to PG, and broadcast to Redis.
@@ -132,7 +132,7 @@ func (s *eventBusService) extractMemory(ctx context.Context, msg *domain.EventBu
 		return
 	}
 	if err := s.memoryService.ExtractFromEvent(ctx, msg, hint); err != nil {
-		log.Printf("[event_bus_service] WARNING: memory extraction failed for event %s: %v", msg.ID, err)
+		slog.Warn("event bus: memory extraction failed", "event_id", msg.ID, "error", err)
 	}
 }
 

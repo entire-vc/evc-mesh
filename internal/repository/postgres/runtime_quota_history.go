@@ -12,6 +12,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
@@ -44,47 +45,21 @@ func recordQuotaHour(ctx context.Context, tx *sqlx.Tx, integration uuid.UUID, re
 }
 
 // QuotaPoolRef is one pool the analytics can show, with its provider.
-type QuotaPoolRef struct {
-	Pool     string
-	Provider string
-}
+type QuotaPoolRef = repository.QuotaPoolRef
 
 // QuotaLatest is the newest stored observation of one pool and raw window
 // (across controllers), as runtime_quota_observations holds it.
-type QuotaLatest struct {
-	Pool          string     `db:"pool_ref"`
-	Provider      string     `db:"provider"`
-	WindowRaw     string     `db:"window_ref"`
-	UsedFraction  *float64   `db:"used_fraction"`
-	ResetAt       *time.Time `db:"reset_at"`
-	ObservedAt    time.Time  `db:"observed_at"`
-	MaxAgeSeconds int        `db:"max_age_seconds"`
-	Status        string     `db:"status"`
-	ControllerRef string     `db:"controller_ref"`
-}
+type QuotaLatest = repository.QuotaLatest
 
 // QuotaAccountRef is one catalog account the analytics shows as a row: its
 // provider and its canonical pools across all execution modes, sorted.
-type QuotaAccountRef struct {
-	Account  string
-	Provider string
-	Pools    []string
-}
+type QuotaAccountRef = repository.QuotaAccountRef
 
 // QuotaHour is one hour of one pool's history in the asked window.
-type QuotaHour struct {
-	Pool    string    `db:"pool_ref"`
-	Hour    time.Time `db:"hour"`
-	UsedMax *float64  `db:"used_max"`
-}
+type QuotaHour = repository.QuotaHour
 
 // QuotaAnalyticsData is what GET .../analytics/quota is built from.
-type QuotaAnalyticsData struct {
-	Accounts []QuotaAccountRef
-	Pools    []QuotaPoolRef
-	Latest   []QuotaLatest
-	History  []QuotaHour
-}
+type QuotaAnalyticsData = repository.QuotaAnalyticsData
 
 // CanSeeQuota answers whether actor may read the Runner's quota history of ws:
 // exactly who may read the Runner catalog (a workspace owner/admin, or an

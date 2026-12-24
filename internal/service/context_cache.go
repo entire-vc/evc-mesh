@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -53,7 +53,7 @@ func (c *ContextCacheService) Get(ctx context.Context, taskID uuid.UUID) ([]byte
 	data, err := c.client.Get(ctx, c.key(taskID)).Bytes()
 	if err != nil {
 		if !errors.Is(err, redis.Nil) {
-			log.Printf("[context_cache] WARNING: Get task %s: %v", taskID, err)
+			slog.Warn("context cache: Get failed", "task_id", taskID, "error", err)
 		}
 		return nil, false
 	}
@@ -68,7 +68,7 @@ func (c *ContextCacheService) Set(ctx context.Context, taskID uuid.UUID, data []
 	}
 
 	if err := c.client.Set(ctx, c.key(taskID), data, contextCacheTTL).Err(); err != nil {
-		log.Printf("[context_cache] WARNING: Set task %s: %v", taskID, err)
+		slog.Warn("context cache: Set failed", "task_id", taskID, "error", err)
 	}
 }
 
@@ -80,6 +80,6 @@ func (c *ContextCacheService) Invalidate(ctx context.Context, taskID uuid.UUID) 
 	}
 
 	if err := c.client.Del(ctx, c.key(taskID)).Err(); err != nil && !errors.Is(err, redis.Nil) {
-		log.Printf("[context_cache] WARNING: Invalidate task %s: %v", taskID, err)
+		slog.Warn("context cache: Invalidate failed", "task_id", taskID, "error", err)
 	}
 }

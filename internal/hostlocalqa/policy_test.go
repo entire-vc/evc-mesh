@@ -5,47 +5,74 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
 
-func TestPolicyPinsAndFrozenFiles(t *testing.T) {
-	p := loadPolicy(t)
-	require.Equal(t, PolicySHA256, p.SHA256)
-	require.False(t, p.DefaultEnabled, "the frozen policy is default OFF")
-	require.Equal(t, "\n", p.Text[len(p.Text)-1:], "the text keeps its final LF")
-	sum := sha256.Sum256([]byte(p.Text))
-	require.Equal(t, BriefSHA256, hex.EncodeToString(sum[:]))
+func TestLoadPolicy_DisabledWhenUnset(t *testing.T) {
+	t.Setenv(PolicyFileEnv, "")
+	p, err := LoadPolicy()
+	require.ErrorIs(t, err, ErrDisabled)
+	require.Nil(t, p)
+}
 
-	// schema.json is the frozen sender schema: every const in it must agree with the embedded policy.
-	raw, err := os.ReadFile("testdata/schema.json")
+func TestLoadPolicy_FileAndBriefFile(t *testing.T) {
+	want := syntheticTestPolicy()
+	dir := t.TempDir()
+
+	// Inline brief text inside the policy file.
+	inlinePath := filepath.Join(dir, "policy-inline.json")
+	rawInline, err := json.Marshal(want)
 	require.NoError(t, err)
-	var schema struct {
-		Properties map[string]struct {
-			Const json.RawMessage `json:"const"`
-		} `json:"properties"`
-		Required []string `json:"required"`
-	}
-	require.NoError(t, json.Unmarshal(raw, &schema))
-	require.JSONEq(t, `"`+p.SHA256+`"`, string(schema.Properties["policy_sha256"].Const))
-	require.JSONEq(t, `"`+p.TextSHA256+`"`, string(schema.Properties["text_sha256"].Const))
-	require.JSONEq(t, `"`+p.Candidate+`"`, string(schema.Properties["candidate"].Const))
-	require.JSONEq(t, `"`+p.QAPackageSHA+`"`, string(schema.Properties["qa_package_sha256"].Const))
-	require.JSONEq(t, `"`+p.OperationManifestSHA+`"`, string(schema.Properties["operation_manifest_sha256"].Const))
-	require.JSONEq(t, `"`+p.SourceTaskID.String()+`"`, string(schema.Properties["source_task_id"].Const))
-	var text string
-	require.NoError(t, json.Unmarshal(schema.Properties["text"].Const, &text))
-	require.Equal(t, p.Text, text, "schema.json text is byte-identical to brief.txt")
+	require.NoError(t, os.WriteFile(inlinePath, rawInline, 0o600))
+	t.Setenv(PolicyFileEnv, inlinePath)
+	got, err := LoadPolicy()
+	require.NoError(t, err)
+	require.Equal(t, sum(rawInline), got.SHA256)
+	require.Equal(t, want.Text, got.Text)
+	require.False(t, got.DefaultEnabled)
 
-	// The parser accepts exactly the keys schema.json requires.
-	m := sendMap(p)
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	require.ElementsMatch(t, schema.Required, keys)
+	// External brief file referenced by relative path.
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "brief.txt"), []byte(want.Text), 0o600))
+	ext := *want
+	ext.Text = ""
+	ext.BriefFile = "brief.txt"
+	extPath := filepath.Join(dir, "policy-ext.json")
+	rawExt, err := json.Marshal(ext)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(extPath, rawExt, 0o600))
+	t.Setenv(PolicyFileEnv, extPath)
+	gotExt, err := LoadPolicy()
+	require.NoError(t, err)
+	require.Equal(t, sum(rawExt), gotExt.SHA256)
+	require.Equal(t, want.Text, gotExt.Text)
+
+	// Tampered brief fails validation; unknown fields fail decoding.
+	badSum := sha256.Sum256([]byte("tampered"))
+	ext.TextSHA256 = hex.EncodeToString(badSum[:])
+	rawBad, err := json.Marshal(ext)
+	require.NoError(t, err)
+	badPath := filepath.Join(dir, "policy-bad.json")
+	require.NoError(t, os.WriteFile(badPath, rawBad, 0o600))
+	t.Setenv(PolicyFileEnv, badPath)
+	_, err = LoadPolicy()
+	require.Error(t, err)
+
+	unknownPath := filepath.Join(dir, "policy-unknown.json")
+	require.NoError(t, os.WriteFile(unknownPath, []byte(`{"unexpected":true}`), 0o600))
+	t.Setenv(PolicyFileEnv, unknownPath)
+	_, err = LoadPolicy()
+	require.Error(t, err)
+}
+
+func TestNilPolicyIsFailClosed(t *testing.T) {
+	var p *Policy
+	require.False(t, p.SenderAllowed(syntheticTestPolicy().AgentID))
+	require.False(t, p.Admitted(Target{}))
+	require.ErrorIs(t, p.Validate(), ErrDisabled)
 }
 
 func TestSenderAllowlistIsTheFixedOperatorOnly(t *testing.T) {
@@ -130,7 +157,7 @@ func TestParseSendRefusals(t *testing.T) {
 		}
 	}
 	m := sendMap(p)
-	m["target"].(map[string]any)["hostname"] = "other.example.invalid"
+	m["target"].(map[string]any)["hostname"] = "other.local"
 	e, err := p.ParseSend(enc(t, m))
 	require.NoError(t, err)
 	require.False(t, p.Admitted(e.Target))
@@ -197,7 +224,7 @@ func TestParseCheckAndAck(t *testing.T) {
 	_, err = p.ParseAck(enc(t, m))
 	require.NoError(t, err)
 	m = ackMap(p, "acknowledged")
-	m["result_comment_url"] = "https://mesh.example.invalid/t/x#c"
+	m["result_comment_url"] = "https://mesh.example.test/t/x#c"
 	_, err = p.ParseAck(enc(t, m))
 	require.NoError(t, err)
 	for name, f := range map[string]func(m map[string]any){
@@ -227,49 +254,4 @@ func TestExpiryError(t *testing.T) {
 	require.Equal(t, "", ExpiryError(now.Unix()+1, now))
 	require.Equal(t, "", ExpiryError(now.Unix()+MaxExpirySeconds, now))
 	require.Equal(t, "expiry_too_far", ExpiryError(now.Unix()+MaxExpirySeconds+1, now))
-}
-
-// Every case of the frozen conformance.json is mapped to the test that proves it
-// on the backend, or to the receiver/runner side that owns it. A new case in the
-// file fails here until it is mapped.
-var conformanceCoverage = map[string]string{
-	"exact":              "handler: TestHostLocalQAAssignmentFlow/exact",
-	"legacy-rejects-qa":  "handler: TestHostLocalQAAssignmentFlow/legacy-rejects-qa",
-	"qa-rejects-legacy":  "handler: TestHostLocalQAAssignmentFlow/qa-rejects-legacy",
-	"unknown-fields":     "handler: TestHostLocalQAAssignmentFlow/unknown-fields",
-	"hash":               "handler: TestHostLocalQAAssignmentFlow/hash",
-	"identity":           "handler: TestHostLocalQAAssignmentFlow/identity",
-	"producer":           "handler: TestHostLocalQAAssignmentFlow/producer (backend pin); local re-verification belongs to the receiver",
-	"revision":           "handler: TestHostLocalQAAssignmentFlow/revision",
-	"expired":            "handler: TestHostLocalQAAssignmentFlow/expired",
-	"revoked":            "handler: TestHostLocalQAAssignmentFlow/revoked",
-	"timeout":            "handler: TestHostLocalQAAssignmentFlow/check (malformed and mismatched checks refuse); the no-cached-allow client behaviour belongs to the receiver",
-	"duplicate":          "handler: TestHostLocalQAAssignmentFlow/duplicate",
-	"conflict":           "handler: TestHostLocalQAAssignmentFlow/conflict",
-	"uncertain":          "handler: TestHostLocalQAAssignmentFlow/revoked (received then revoked is uncertain, never listed again); journal replay belongs to the receiver",
-	"concurrency":        "receiver: one shared lock and ledger live in evc-mesh-runner; backend serialisation is TestHostLocalQAAssignmentFlow/races",
-	"disable":            "handler: TestHostLocalQAAssignmentFlow/disable",
-	"ack-is-not-install": "handler: TestHostLocalQAAssignmentFlow/ack-is-not-install",
-	"mutation-guard":     "handler: TestHostLocalQAAssignmentFlow/check; the guard call before each mutation belongs to the receiver and the operator's reviewed integration",
-	"mini-readback":      "receiver/operator: install receipt and Mini readback are source-owned, not backend",
-}
-
-func TestConformanceCasesAreAllMapped(t *testing.T) {
-	raw, err := os.ReadFile("testdata/conformance.json")
-	require.NoError(t, err)
-	var c struct {
-		Cases []struct {
-			ID string `json:"id"`
-		} `json:"cases"`
-	}
-	require.NoError(t, json.Unmarshal(raw, &c))
-	require.NotEmpty(t, c.Cases)
-	seen := map[string]bool{}
-	for _, cs := range c.Cases {
-		seen[cs.ID] = true
-		require.Contains(t, conformanceCoverage, cs.ID, "conformance case %q has no mapped test", cs.ID)
-	}
-	for id := range conformanceCoverage {
-		require.True(t, seen[id], "%q is mapped but no longer in conformance.json", id)
-	}
 }

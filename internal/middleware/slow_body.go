@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -42,7 +42,7 @@ type SlowBodyConfig struct {
 	// Redact rewrites the request path before it is logged (invite tokens
 	// live in the path). Nil logs the path as is.
 	Redact func(string) string
-	// Logf writes the line. Nil means log.Printf.
+	// Logf writes the line. Nil logs via slog.Warn.
 	Logf func(format string, args ...any)
 	// Now is the clock. Nil means time.Now; tests override it.
 	Now func() time.Time
@@ -74,10 +74,6 @@ func SlowBody(cfg SlowBodyConfig) echo.MiddlewareFunc {
 	redact := cfg.Redact
 	if redact == nil {
 		redact = func(s string) string { return s }
-	}
-	logf := cfg.Logf
-	if logf == nil {
-		logf = log.Printf
 	}
 	now := cfg.Now
 	if now == nil {
@@ -132,11 +128,28 @@ func SlowBody(cfg SlowBodyConfig) echo.MiddlewareFunc {
 				firstByte = st.first.Sub(start).Milliseconds()
 			}
 
-			logf("WARN slow-body: %s %s route=%s status=%d content_length=%d bytes_read=%d eof=%t "+
-				"first_byte_ms=%d body_ms=%d handler_ms=%d total_ms=%d read_err=%q bind_err=%q",
-				req.Method, redact(req.URL.EscapedPath()), c.Path(), status, req.ContentLength, st.n, st.eof,
-				firstByte, bodyDur.Milliseconds(), end.Sub(bodyEnd).Milliseconds(), total.Milliseconds(),
-				errString(st.err), errString(bindErr))
+			if cfg.Logf != nil {
+				cfg.Logf("WARN slow-body: %s %s route=%s status=%d content_length=%d bytes_read=%d eof=%t "+
+					"first_byte_ms=%d body_ms=%d handler_ms=%d total_ms=%d read_err=%q bind_err=%q",
+					req.Method, redact(req.URL.EscapedPath()), c.Path(), status, req.ContentLength, st.n, st.eof,
+					firstByte, bodyDur.Milliseconds(), end.Sub(bodyEnd).Milliseconds(), total.Milliseconds(),
+					errString(st.err), errString(bindErr))
+			} else {
+				slog.Warn("slow-body",
+					"method", req.Method,
+					"path", redact(req.URL.EscapedPath()),
+					"route", c.Path(),
+					"status", status,
+					"content_length", req.ContentLength,
+					"bytes_read", st.n,
+					"eof", st.eof,
+					"first_byte_ms", firstByte,
+					"body_ms", bodyDur.Milliseconds(),
+					"handler_ms", end.Sub(bodyEnd).Milliseconds(),
+					"total_ms", total.Milliseconds(),
+					"read_err", errString(st.err),
+					"bind_err", errString(bindErr))
+			}
 			return err
 		}
 	}
@@ -163,10 +176,6 @@ func (b *BindErrorLogger) Bind(i any, c echo.Context) error {
 	}
 	c.Set(bindErrContextKey, err)
 
-	logf := b.Logf
-	if logf == nil {
-		logf = log.Printf
-	}
 	// Escaped, not decoded: a %0A in the path must not start a new log line.
 	path := c.Request().URL.EscapedPath()
 	if b.Redact != nil {
@@ -176,8 +185,18 @@ func (b *BindErrorLogger) Bind(i any, c echo.Context) error {
 	if tb, ok := c.Get(timedBodyContextKey).(*timedBody); ok {
 		bytesRead = tb.snapshot().n
 	}
-	logf("WARN bind-error: %s %s route=%s content_length=%d bytes_read=%d err=%q",
-		c.Request().Method, path, c.Path(), c.Request().ContentLength, bytesRead, errString(bindErrCause(err)))
+	if b.Logf != nil {
+		b.Logf("WARN bind-error: %s %s route=%s content_length=%d bytes_read=%d err=%q",
+			c.Request().Method, path, c.Path(), c.Request().ContentLength, bytesRead, errString(bindErrCause(err)))
+	} else {
+		slog.Warn("bind-error",
+			"method", c.Request().Method,
+			"path", path,
+			"route", c.Path(),
+			"content_length", c.Request().ContentLength,
+			"bytes_read", bytesRead,
+			"error", errString(bindErrCause(err)))
+	}
 	return err
 }
 

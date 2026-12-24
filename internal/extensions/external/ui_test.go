@@ -24,51 +24,51 @@ func helloManifest(domains ...string) extensions.Manifest {
 }
 
 func TestFrameFor(t *testing.T) {
-	m := helloManifest("hello.example.com")
-	f, err := FrameFor(m, map[string]any{"hello_url": "https://hello.example.com/"}, SlotSidebarItem)
+	m := helloManifest("mesh-ext-hello.example.invalid")
+	f, err := FrameFor(m, map[string]any{"hello_url": "https://mesh-ext-hello.example.invalid/"}, SlotSidebarItem)
 	require.NoError(t, err)
-	assert.Equal(t, "https://hello.example.com/mesh/ui/hello", f.URL)
-	assert.Equal(t, "https://hello.example.com", f.Origin)
+	assert.Equal(t, "https://mesh-ext-hello.example.invalid/mesh/ui/hello", f.URL)
+	assert.Equal(t, "https://mesh-ext-hello.example.invalid", f.Origin)
 
 	t.Run("red: host outside allowed_domains", func(t *testing.T) {
 		_, err := FrameFor(m, map[string]any{"hello_url": "https://evil.example"}, SlotSidebarItem)
 		assert.ErrorIs(t, err, ErrDomainNotAllowed)
 	})
 	t.Run("red: no allowed_domains declared", func(t *testing.T) {
-		_, err := FrameFor(helloManifest(), map[string]any{"hello_url": "https://hello.example.com"}, SlotSidebarItem)
+		_, err := FrameFor(helloManifest(), map[string]any{"hello_url": "https://mesh-ext-hello.example.invalid"}, SlotSidebarItem)
 		assert.ErrorIs(t, err, ErrDomainNotAllowed)
 	})
 	t.Run("red: slot without a screen", func(t *testing.T) {
-		_, err := FrameFor(m, map[string]any{"hello_url": "https://hello.example.com"}, "task.badge")
+		_, err := FrameFor(m, map[string]any{"hello_url": "https://mesh-ext-hello.example.invalid"}, "task.badge")
 		assert.ErrorIs(t, err, ErrNoScreen)
 	})
 	t.Run("red: plain http to a public host", func(t *testing.T) {
-		_, err := FrameFor(m, map[string]any{"hello_url": "http://hello.example.com"}, SlotSidebarItem)
+		_, err := FrameFor(m, map[string]any{"hello_url": "http://mesh-ext-hello.example.invalid"}, SlotSidebarItem)
 		assert.Error(t, err)
 	})
 	t.Run("red: protocol-relative screen path", func(t *testing.T) {
-		bad := helloManifest("hello.example.com")
+		bad := helloManifest("mesh-ext-hello.example.invalid")
 		bad.External.UI[SlotSidebarItem] = extensions.ExternalUI{Path: "//evil.example/x", Title: "x"}
-		_, err := FrameFor(bad, map[string]any{"hello_url": "https://hello.example.com"}, SlotSidebarItem)
+		_, err := FrameFor(bad, map[string]any{"hello_url": "https://mesh-ext-hello.example.invalid"}, SlotSidebarItem)
 		assert.ErrorIs(t, err, ErrNoScreen)
 	})
 }
 
 func TestFrameForSettingsDomain(t *testing.T) {
 	keep := helloManifest("{settings.hello_url}")
-	f, err := FrameFor(keep, map[string]any{"hello_url": "https://keep.example.com"}, SlotSidebarItem)
+	f, err := FrameFor(keep, map[string]any{"hello_url": "https://keep.example.invalid"}, SlotSidebarItem)
 	require.NoError(t, err)
-	assert.Equal(t, "https://keep.example.com/mesh/ui/hello", f.URL)
-	assert.Equal(t, "https://keep.example.com", f.Origin)
+	assert.Equal(t, "https://keep.example.invalid/mesh/ui/hello", f.URL)
+	assert.Equal(t, "https://keep.example.invalid", f.Origin)
 
 	t.Run("red: placeholder names another setting than the service address", func(t *testing.T) {
 		m := helloManifest("{settings.keep_url}")
-		_, err := FrameFor(m, map[string]any{"hello_url": "https://evil.example", "keep_url": "https://keep.example.com"}, SlotSidebarItem)
+		_, err := FrameFor(m, map[string]any{"hello_url": "https://evil.example", "keep_url": "https://keep.example.invalid"}, SlotSidebarItem)
 		assert.ErrorIs(t, err, ErrDomainNotAllowed)
 	})
 	t.Run("red: placeholder setting missing", func(t *testing.T) {
 		m := helloManifest("{settings.keep_url}")
-		_, err := FrameFor(m, map[string]any{"hello_url": "https://keep.example.com"}, SlotSidebarItem)
+		_, err := FrameFor(m, map[string]any{"hello_url": "https://keep.example.invalid"}, SlotSidebarItem)
 		assert.ErrorIs(t, err, ErrDomainNotAllowed)
 	})
 	t.Run("red: no service address", func(t *testing.T) {
@@ -78,10 +78,10 @@ func TestFrameForSettingsDomain(t *testing.T) {
 }
 
 func TestExpandAllowedDomains(t *testing.T) {
-	settings := map[string]any{"url": "https://keep.example.com/", "wild": "*.example.com", "num": 3, "empty": " "}
-	assert.Equal(t, []string{"a.example.com", "https://keep.example.com/"},
+	settings := map[string]any{"url": "https://keep.example.invalid/", "wild": "*.example.com", "num": 3, "empty": " "}
+	assert.Equal(t, []string{"a.example.com", "https://keep.example.invalid/"},
 		ExpandAllowedDomains([]string{"a.example.com", "{settings.url}", "{settings.wild}", "{settings.num}", "{settings.empty}", "{settings.none}"}, settings))
-	assert.True(t, HostAllowed("keep.example.com", ExpandAllowedDomains([]string{"{settings.url}"}, settings)))
+	assert.True(t, HostAllowed("keep.example.invalid", ExpandAllowedDomains([]string{"{settings.url}"}, settings)))
 	assert.False(t, HostAllowed("x.example.com", ExpandAllowedDomains([]string{"{settings.wild}"}, settings)))
 }
 
@@ -94,15 +94,15 @@ func TestHostAllowed(t *testing.T) {
 }
 
 func TestFrameForWidget(t *testing.T) {
-	m := helloManifest("hello.example.com")
+	m := helloManifest("mesh-ext-hello.example.invalid")
 	m.Widgets = []extensions.Widget{
 		{ID: "status", Title: "Status", Render: extensions.WidgetRender{Frame: &extensions.WidgetFrame{Path: "/mesh/ui/widget"}}},
 		{ID: "native", Title: "Native", Render: extensions.WidgetRender{Builtin: "x"}},
 	}
-	settings := map[string]any{"hello_url": "https://hello.example.com"}
+	settings := map[string]any{"hello_url": "https://mesh-ext-hello.example.invalid"}
 	f, err := FrameForWidget(m, settings, "status")
 	require.NoError(t, err)
-	assert.Equal(t, "https://hello.example.com/mesh/ui/widget", f.URL)
+	assert.Equal(t, "https://mesh-ext-hello.example.invalid/mesh/ui/widget", f.URL)
 	assert.Equal(t, "Status", f.Title)
 
 	t.Run("red: unknown widget id", func(t *testing.T) {

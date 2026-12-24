@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
 )
@@ -39,7 +40,7 @@ func (r *TaskRepo) AcquireCheckout(ctx context.Context, id, holder, token uuid.U
  t.checkout_session_id,t.checkout_request_id,t.checkout_generation,NOT coalesce(p.retry,false) AS changed
 ) SELECT ` + checkoutLeaseCols + `,changed FROM acquired`
 	var lease domain.CheckoutLease
-	err := r.db.GetContext(ctx, &lease, q, id, holder, token, expires, scope.SessionID, scope.RequestID)
+	err := sqlx.GetContext(ctx, r.db, &lease, q, id, holder, token, expires, scope.SessionID, scope.RequestID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrCheckoutConflict
 	}

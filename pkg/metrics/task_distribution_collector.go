@@ -3,7 +3,7 @@ package metrics
 import (
 	"context"
 	"database/sql"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -50,7 +50,7 @@ func (c *TaskDistributionCollector) Collect(ch chan<- prometheus.Metric) {
 	`
 	rows, err := c.db.QueryContext(ctx, q)
 	if err != nil {
-		log.Printf("[task-distribution-collector] query failed: %v", err)
+		slog.Error("task-distribution-collector query failed", "error", err)
 		return
 	}
 	defer rows.Close()
@@ -59,7 +59,7 @@ func (c *TaskDistributionCollector) Collect(ch chan<- prometheus.Metric) {
 		var project, status, assigneeType string
 		var cnt float64
 		if err := rows.Scan(&project, &status, &assigneeType, &cnt); err != nil {
-			log.Printf("[task-distribution-collector] scan failed: %v", err)
+			slog.Error("task-distribution-collector scan failed", "error", err)
 			continue
 		}
 		ch <- prometheus.MustNewConstMetric(c.desc, prometheus.GaugeValue, cnt, project, status, assigneeType)

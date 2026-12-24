@@ -207,8 +207,8 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
   // Initiatives, Triage, Activity, Sessions, Analytics and Events are dashboard templates now (PRD §5.4, §5.9):
   // the mention counter sits on the first dashboard with a «Mentions» widget and on the bell.
   core("team", "tools", "Bot", t("nav.team"), wsHref("org-chart"), path.endsWith("/org-chart"));
-  // The statistics page (agent-usage): its own item, not a dashboard template — the setup lives in its URL.
-  core("stats", "tools", "BarChart2", t("nav.agentStats"), wsHref("stats"), path.endsWith("/stats"));
+  // Agent statistics is a widget (agent-usage) on dashboards, projects and agents, not a sidebar item; its
+  // /w/:ws/stats page stays reachable by a shared link and the widget's «Open in statistics».
   core("memory", "tools", "Brain", t("nav.memory"), wsHref("memories"), path.endsWith("/memories"));
   // Workspace integration decides when it exists; otherwise the instance flag.
   if (sparkVisible) core("spark", "tools", "Sparkles", t("nav.spark"), wsHref("spark"), path.endsWith("/spark"));

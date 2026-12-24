@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -121,8 +121,7 @@ func ensureStream(ctx context.Context, js streamCreator, cfg EventBusConfig) (je
 
 	stream, err := js.CreateOrUpdateStream(ctx, streamCfg)
 	if err == nil {
-		log.Printf("[eventbus] Stream %s ensured (max_age=%s, max_bytes=%d, replicas=%d)",
-			StreamName, cfg.StreamMaxAge, cfg.StreamMaxBytes, cfg.NATSReplicas)
+		slog.Info("eventbus stream ensured", "stream", StreamName, "max_age", cfg.StreamMaxAge, "max_bytes", cfg.StreamMaxBytes, "replicas", cfg.NATSReplicas)
 		return stream, nil
 	}
 
@@ -130,8 +129,8 @@ func ensureStream(ctx context.Context, js streamCreator, cfg EventBusConfig) (je
 		return nil, fmt.Errorf("failed to create/update stream %s: %w", StreamName, err)
 	}
 
-	log.Printf("[eventbus] Stream %s: requested max_bytes=%d rejected by NATS as insufficient storage resources; querying the host's real limit",
-		StreamName, cfg.StreamMaxBytes)
+	slog.Warn("eventbus stream rejected by NATS as insufficient storage resources; querying host real limit",
+		"stream", StreamName, "requested_max_bytes", cfg.StreamMaxBytes)
 
 	available, jszErr := discoverMaxStorage(ctx, cfg.NATSMonitorURL)
 	if jszErr != nil {
@@ -152,8 +151,8 @@ func ensureStream(ctx context.Context, js streamCreator, cfg EventBusConfig) (je
 		)
 	}
 
-	log.Printf("[eventbus] Stream %s: host reports max_bytes=%d available (requested %d) — retrying with the discovered limit",
-		StreamName, available, cfg.StreamMaxBytes)
+	slog.Warn("eventbus stream retrying with discovered host limit",
+		"stream", StreamName, "available_max_bytes", available, "requested_max_bytes", cfg.StreamMaxBytes)
 
 	retryCfg := streamCfg
 	retryCfg.MaxBytes = available
@@ -165,8 +164,8 @@ func ensureStream(ctx context.Context, js streamCreator, cfg EventBusConfig) (je
 		)
 	}
 
-	log.Printf("[eventbus] Stream %s ensured with reduced max_bytes=%d (requested %d, max_age=%s, replicas=%d)",
-		StreamName, available, cfg.StreamMaxBytes, cfg.StreamMaxAge, cfg.NATSReplicas)
+	slog.Info("eventbus stream ensured with reduced max_bytes",
+		"stream", StreamName, "max_bytes", available, "requested_max_bytes", cfg.StreamMaxBytes, "max_age", cfg.StreamMaxAge, "replicas", cfg.NATSReplicas)
 
 	return stream, nil
 }

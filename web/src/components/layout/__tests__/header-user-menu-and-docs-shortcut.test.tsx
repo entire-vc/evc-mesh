@@ -59,8 +59,8 @@ const OPEN_TASK: Task = {
 
 const USER: User = {
   id: "u1",
-  email: "alex@example.com",
-  name: "Alex",
+  email: "owner@example.com",
+  name: "Owner",
   avatar_url: "",
   is_active: true,
   created_at: "2026-01-01T00:00:00Z",
@@ -136,7 +136,7 @@ describe("Header — Docs tab on an open task", () => {
 describe("Header — user menu", () => {
   it("has no theme, language or app-access items: those live on the profile screen", () => {
     renderHeaderAt("/w/acme/p/team-a");
-    fireEvent.click(screen.getByRole("button", { name: "A" }));
+    fireEvent.click(screen.getByRole("button", { name: "O" }));
 
     expect(screen.getByRole("menuitem", { name: "Open profile" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "Log out" })).toBeInTheDocument();
@@ -148,11 +148,11 @@ describe("Header — user menu", () => {
 
   it("the name and email entry opens /w/:ws/me", () => {
     renderHeaderAt("/w/acme/p/team-a");
-    fireEvent.click(screen.getByRole("button", { name: "A" }));
+    fireEvent.click(screen.getByRole("button", { name: "O" }));
 
     const item = screen.getByRole("menuitem", { name: "Open profile" });
-    expect(item).toHaveTextContent("Alex");
-    expect(item).toHaveTextContent("alex@example.com");
+    expect(item).toHaveTextContent("Owner");
+    expect(item).toHaveTextContent("owner@example.com");
     fireEvent.click(item);
 
     expect(screen.getByText("PROFILE-SCREEN")).toBeInTheDocument();
@@ -160,7 +160,7 @@ describe("Header — user menu", () => {
 
   it("has a Notifications entry that opens /w/:ws/notifications, independent of the theme's topbar", () => {
     renderHeaderAt("/w/acme/p/team-a");
-    fireEvent.click(screen.getByRole("button", { name: "A" }));
+    fireEvent.click(screen.getByRole("button", { name: "O" }));
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Notifications" }));
 

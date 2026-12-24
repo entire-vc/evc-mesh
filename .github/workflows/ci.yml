@@ -156,7 +156,7 @@ jobs:
           DATABASE_URL: "postgres://mesh:mesh@localhost:5432/mesh?sslmode=disable"
           REDIS_URL: "redis://localhost:6379"
           NATS_URL: "nats://localhost:4222"
-        run: go test ./... -v -race -coverprofile=coverage.out -covermode=atomic
+        run: go test ./... -timeout 20m -v -race -coverprofile=coverage.out -covermode=atomic
       - name: Upload coverage
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -335,7 +335,7 @@ jobs:
   # The job above is a REPORT: `continue-on-error: true` means its red is a
   # colour, not a refusal. That mitigation was added 63480da5 (18.06) because the
   # suite was flaky; the docker-run NATS/MinIO rework that removed the actual
-  # cause of the flake landed an internal ticket (28.07), 40 days LATER, and nobody
+  # cause of the flake landed c97f936d (28.07), 40 days LATER, and nobody
   # revisited the mitigation. Meanwhile ./tests/integration/cross_tenant_*.go
   # became the only place in the repository where tenancy is proved over live
   # HTTP against the real router — and on #682 it went red for a real reason
@@ -927,7 +927,7 @@ jobs:
         working-directory: web
         # WHERE THIS WRITES, AND AS WHOM — read this before changing the suite.
         #
-        # E2E_USER_EMAIL is user@example.com. It is a member of exactly ONE
+        # E2E_USER_EMAIL is a dedicated CI test user. It is a member of exactly ONE
         # workspace, `e2e-ci-sandbox`, and of NO real workspace: asking the
         # production workspace for anything under this credential answers
         # 403 "workspace access denied". The suite asserts that membership list
@@ -936,7 +936,7 @@ jobs:
         #
         # Inside the sandbox its role is `member` (create/update/delete tasks,
         # documents, comments — see internal/middleware/rbac.go). It is NOT the
-        # owner: user@example.com is, so this credential cannot delete the
+        # owner: an operator admin account is, so this credential cannot delete the
         # workspace or change anyone's role, and a human can clean the sandbox
         # up. `viewer` was the previous setting and made the required check
         # structurally unable to test any write path, which is what §1n asks for.

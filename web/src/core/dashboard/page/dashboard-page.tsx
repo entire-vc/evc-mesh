@@ -12,6 +12,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { DashboardContainer, DashboardLayoutHost } from "..";
 import { DashboardEditor, EditGear, layoutFromDoc, workspaceApi, type DashboardLayout, type LayoutApi } from "../edit";
 import { useLayoutMajor } from "../theme-widgets";
+import { RunnerQuotaAccess, useRunnerQuotaAccess } from "../runner-quota-access";
+import { RUNNER_QUOTA_WIDGET } from "../widgets/runner-quota/id";
 import { duplicateDashboard, pickHome, saveWidgets, useDashboard, useDashboardList } from "./data";
 import { ViewGrid, WidgetCell, useCols } from "./view-grid";
 import type { DashboardLayoutView, WidgetDescriptor, WidgetInstance, WidgetSize } from "../types";
@@ -212,6 +214,11 @@ export function DashboardPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   useCols(); // keeps the page on the same breakpoints as the grid it hosts
 
+  const quotaAccess = useRunnerQuotaAccess(load.state === "ready" && (
+    (session?.key === sessionKey && !!load.value.can_edit && canLayout) ||
+    load.value.widgets.some((widget) => widget.widget_type === RUNNER_QUOTA_WIDGET)
+  ));
+
   if (load.state === "loading") return <PageSkeleton />;
   if (load.state === "missing") {
     return (
@@ -229,8 +236,18 @@ export function DashboardPage() {
   const editSession = session?.key === sessionKey && doc.can_edit && canLayout && wsId ? session : null;
   const editing = editSession !== null;
   const base = `/w/${wsSlug}/d/${doc.id}`;
+  const visibleDoc = quotaAccess.allowed ? doc : {
+    ...doc,
+    widgets: doc.widgets.filter((widget) => widget.widget_type !== RUNNER_QUOTA_WIDGET),
+  };
   const widgetParam = search.get("w");
-  if (widgetParam) return <Expanded doc={doc} instanceId={widgetParam} backTo={base} />;
+  if (widgetParam) {
+    return (
+      <RunnerQuotaAccess.Provider value={quotaAccess}>
+        <Expanded doc={visibleDoc} instanceId={widgetParam} backTo={base} />
+      </RunnerQuotaAccess.Provider>
+    );
+  }
 
   const rereadAfterSave = () => {
     const mine = load.reload().then((ok) => {
@@ -277,6 +294,7 @@ export function DashboardPage() {
           {actionError}
         </p>
       )}
+      <RunnerQuotaAccess.Provider value={quotaAccess}>
       {editSession ? (
         <DashboardEditor
           key={editSession.key}
@@ -303,15 +321,16 @@ export function DashboardPage() {
               });
           }}
         />
-      ) : doc.widgets.length === 0 ? (
+      ) : visibleDoc.widgets.length === 0 ? (
         <div data-testid="dashboard-empty" className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-border py-16 text-center">
           <LayoutDashboard className="h-8 w-8 text-muted-foreground opacity-40" aria-hidden />
           <p className="text-sm font-medium">{t("dashboard.page.emptyTitle")}</p>
           <p className="text-xs text-muted-foreground">{doc.can_edit ? t("dashboard.page.emptyHintEdit") : t("dashboard.page.emptyHint")}</p>
         </div>
       ) : (
-        <GridHost doc={doc} expandHref={(id) => `${base}?w=${encodeURIComponent(id)}`} onRemove={doc.can_edit ? removeWidget : undefined} />
+        <GridHost doc={visibleDoc} expandHref={(id) => `${base}?w=${encodeURIComponent(id)}`} onRemove={doc.can_edit ? removeWidget : undefined} />
       )}
+      </RunnerQuotaAccess.Provider>
     </div>
   );
 }

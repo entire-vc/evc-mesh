@@ -165,7 +165,7 @@ func TestProjectHandler_GetByID_URLRespectsForwardedHeaders(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
 	req.Header.Set("X-Forwarded-Proto", "https")
-	req.Header.Set("X-Forwarded-Host", "mesh.entire.host")
+	req.Header.Set("X-Forwarded-Host", "mesh.example.invalid")
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	c.SetPath("/projects/:proj_id")
@@ -179,7 +179,7 @@ func TestProjectHandler_GetByID_URLRespectsForwardedHeaders(t *testing.T) {
 	var result domain.Project
 	err = json.Unmarshal(rec.Body.Bytes(), &result)
 	require.NoError(t, err)
-	assert.Equal(t, "https://mesh.entire.host/p/"+projID.String(), result.URL)
+	assert.Equal(t, "https://mesh.example.invalid/p/"+projID.String(), result.URL)
 }
 
 func TestProjectHandler_GetByID_NotFound(t *testing.T) {

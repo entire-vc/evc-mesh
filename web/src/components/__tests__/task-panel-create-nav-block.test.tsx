@@ -14,7 +14,7 @@ import { createMemoryRouter, Link, RouterProvider } from "react-router";
 vi.mock("@/lib/api", () => ({
   // Team-relay integration check (useProjectTrIntegration, unrelated to this
   // test's subject) fires unconditionally on mount and needs a real promise.
-  api: vi.fn(() => Promise.resolve({ enabled: false })),
+  api: vi.fn(() => Promise.resolve({ integrations: [] })),
   getAccessToken: vi.fn(() => null),
 }));
 

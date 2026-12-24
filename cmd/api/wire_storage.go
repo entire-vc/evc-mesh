@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
-	"log"
+	"fmt"
+	"log/slog"
 	"os"
 	"time"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/pressly/goose/v3"
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -19,13 +21,91 @@ import (
 	"github.com/entire-vc/evc-mesh/pkg/metrics"
 )
 
+type dbPoolOpener func(dsn string, tracingEnabled bool) (*sqlx.DB, error)
+
+// openDualDBPools opens the primary system pool (cfg.Database.DSN()) and,
+// when cfg.Database.AppDSN() is non-empty, opens a separate tenant app-role
+// pool. When AppDSN is empty, tenantDB shares systemDB so single-role/OSS
+// deployments behave identically. Cleanup hooks are registered via registerExit
+// in order so tenantDB closes before systemDB (LIFO).
+func openDualDBPools(cfg *config.Config, open dbPoolOpener, registerExit func(func())) (systemDB, tenantDB *sqlx.DB, err error) {
+	if open == nil {
+		open = postgres.NewDBWithTracing
+	}
+	systemDB, err = open(cfg.Database.DSN(), cfg.OTel.Enabled())
+	if err != nil {
+		return nil, nil, fmt.Errorf("connect system db: %w", err)
+	}
+
+	tenantDB = systemDB
+	if appDSN := cfg.Database.AppDSN(); appDSN != "" {
+		var appErr error
+		tenantDB, appErr = open(appDSN, cfg.OTel.Enabled())
+		if appErr != nil {
+			_ = systemDB.Close()
+			return nil, nil, fmt.Errorf("connect tenant db: %w", appErr)
+		}
+	}
+
+	if registerExit != nil {
+		registerExit(func() { _ = systemDB.Close() })
+		if tenantDB != systemDB {
+			registerExit(func() { _ = tenantDB.Close() })
+		}
+	}
+	return systemDB, tenantDB, nil
+}
+
+type tenantPoolRole struct {
+	Role      string `db:"current_user"`
+	Super     bool   `db:"rolsuper"`
+	BypassRLS bool   `db:"rolbypassrls"`
+}
+
+// verifyTenantPoolRole verifies tenantDB connectivity and inspects the
+// PostgreSQL role privileges via pg_roles so an accidentally privileged
+// (superuser / BYPASSRLS) tenant DSN is surfaced loudly at startup.
+func verifyTenantPoolRole(ctx context.Context, systemDB, tenantDB *sqlx.DB) error {
+	if tenantDB == nil || tenantDB == systemDB {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := tenantDB.PingContext(ctx); err != nil {
+		return fmt.Errorf("ping tenant db: %w", err)
+	}
+	const q = `SELECT current_user, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user`
+	var row tenantPoolRole
+	if err := tenantDB.GetContext(ctx, &row, q); err != nil {
+		return fmt.Errorf("query tenant db role: %w", err)
+	}
+	slog.Info("PostgreSQL tenant pool role verified",
+		"role", row.Role,
+		"super", row.Super,
+		"bypass_rls", row.BypassRLS,
+	)
+	if row.Super || row.BypassRLS {
+		slog.Warn("PostgreSQL tenant pool role bypasses RLS; expected NOSUPERUSER NOBYPASSRLS",
+			"role", row.Role,
+			"super", row.Super,
+			"bypass_rls", row.BypassRLS,
+		)
+	}
+	return nil
+}
+
 // wireStorage loads the configuration, opens PostgreSQL, runs the migrations,
 // creates the repositories and the extension registry.
 func wireStorage(deps *apiDeps) {
 	// 1. Load configuration from environment.
-	cfg := config.Load()
+	cfg := deps.cfg
+	if cfg == nil {
+		cfg = config.Load()
+	}
 	if err := cfg.Validate(); err != nil {
-		log.Fatalf("Refusing to start: %v", err)
+		slog.Error("Refusing to start", "error", err)
+		os.Exit(1)
 	}
 
 	// Say out loud, once, whether integration credentials are actually being
@@ -38,42 +118,63 @@ func wireStorage(deps *apiDeps) {
 	// dependencies, and a deployment that demanded encryption should not get
 	// as far as a half-initialised process.
 	if err := encryption.Validate(); err != nil {
-		log.Fatalf("Refusing to start: %v", err)
+		slog.Error("Refusing to start", "error", err)
+		os.Exit(1)
 	}
 	encState, encRequired := encryption.Status()
 	metrics.SetIntegrationEncryptionState(encState.String(), encRequired)
 
-	// 2. Connect to PostgreSQL.
-	db, err := postgres.NewDB(cfg.Database.DSN())
+	// 2. Connect to PostgreSQL (systemDB + optional non-owner tenantDB).
+	db, tenantDB, err := openDualDBPools(cfg, postgres.NewDBWithTracing, deps.atExit)
 	if err != nil {
-		log.Fatalf("Failed to connect to database: %v", err)
+		slog.Error("Failed to connect to database", "error", err)
+		os.Exit(1)
 	}
-	log.Println("Connected to PostgreSQL")
+	slog.Info("Connected to PostgreSQL")
+	if tenantDB != db {
+		slog.Info("Connected to PostgreSQL tenant pool")
+		verifyCtx, verifyCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		verifyErr := verifyTenantPoolRole(verifyCtx, db, tenantDB)
+		verifyCancel()
+		if verifyErr != nil {
+			_ = tenantDB.Close()
+			_ = db.Close()
+			slog.Error("Failed to verify PostgreSQL tenant pool role", "error", verifyErr)
+			os.Exit(1) //nolint:gocritic // startup: fail fast if dedicated tenant pool cannot verify its role
+		}
+	}
 
-	// 3. Run database migrations.
+	// 3. Run database migrations on systemDB.
 	// WithAllowMissing lets the binary survive out-of-order migrations (e.g. a
 	// hotfix branch with an older timestamp that lands after a newer one was
 	// already applied on prod).  The CI gate in migration-check.yml still
 	// enforces monotonic numbering at merge time — this is the prod-side safety net.
 	if migErr := goose.Up(db.DB, "migrations", goose.WithAllowMissing()); migErr != nil {
+		if tenantDB != db {
+			_ = tenantDB.Close()
+		}
 		_ = db.Close()
-		log.Fatalf("Failed to run migrations: %v", migErr)
+		slog.Error("Failed to run migrations", "error", migErr)
+		os.Exit(1)
 	}
-	log.Println("Database migrations applied")
-
-	deps.atExit(func() { _ = db.Close() })
+	slog.Info("Database migrations applied")
 
 	// Register task distribution gauge collector (emits mesh_tasks on each scrape).
 	prometheus.MustRegister(metrics.NewTaskDistributionCollector(db.DB))
 
+	deps.cfg = cfg
+	deps.db = db
+	deps.tenantDB = tenantDB
+
 	// 4. Create all repository instances.
 	workspaceRepo := postgres.NewWorkspaceRepo(db)
-	projectRepo := postgres.NewProjectRepo(db)
-	taskRepo := postgres.NewTaskRepo(db)
-	// HUMAN_GATE_DEFAULT_TIMEOUT_H (an internal ticket, Alex decision 2026-09-06: 24h
+	projectRepo := postgres.NewProjectRepo(db).WithTenantDB(deps.TenantDB())
+	taskRepo := postgres.NewTaskRepo(db).WithTenantDB(deps.TenantDB())
+	// HUMAN_GATE_DEFAULT_TIMEOUT_H (policy decision 2026-09-06: 24h
 	// default) — wired here rather than a NewTaskRepo parameter to avoid touching
 	// its 60+ existing call sites for one optional knob.
 	taskRepo.SetDefaultGateTimeoutHours(cfg.HumanGate.DefaultTimeoutHours)
+	taskRepo.SetBacklogPromotionConfig(cfg.BacklogPromotion)
 	taskStatusRepo := postgres.NewTaskStatusRepo(db)
 	taskDependencyRepo := postgres.NewTaskDependencyRepo(db)
 	commentRepo := postgres.NewCommentRepo(db)
@@ -82,7 +183,7 @@ func wireStorage(deps *apiDeps) {
 	humanGateDecisionRepo := postgres.NewHumanGateDecisionRepo(db)
 	taskExternalRefRepo := postgres.NewTaskExternalRefRepo(db)
 	artifactRepo := postgres.NewArtifactRepo(db)
-	documentRepo := postgres.NewDocumentRepo(db)
+	documentRepo := postgres.NewDocumentRepo(db).WithTenantDB(deps.TenantDB())
 	documentAttachmentRepo := postgres.NewDocumentAttachmentRepo(db)
 	documentCommentRepo := postgres.NewDocumentCommentRepo(db)
 	documentWatchRepo := postgres.NewDocumentWatchRepo(db)
@@ -114,10 +215,11 @@ func wireStorage(deps *apiDeps) {
 	var keepErr error
 	deps.secretRouter, keepErr = secretstore.NewKeepRouterFromEnv(os.Getenv)
 	if keepErr != nil {
-		log.Fatalf("[secrets] %v", keepErr) //nolint:gocritic // startup: a half-set Keep config must not start silently on builtin
+		slog.Error("[secrets] keep router init failed", "error", keepErr)
+		os.Exit(1) //nolint:gocritic // startup: a half-set Keep config must not start silently on builtin
 	}
 	if deps.secretRouter != nil {
-		log.Printf("[secrets] Keep secret store enabled for keep: references")
+		slog.Info("[secrets] Keep secret store enabled for keep: references")
 	} else {
 		deps.secretRouter = &secretstore.Router{Builtin: secretstore.Builtin{}}
 	}
@@ -125,11 +227,13 @@ func wireStorage(deps *apiDeps) {
 	secretstore.SetDefault(deps.secretRouter)
 	extensionEnvSources := extensions.BuiltinEnvSources()
 	if bootErr := extensions.BootstrapInstanceSettings(context.Background(), instanceSettingRepo, cfg, extensionEnvSources); bootErr != nil {
-		log.Printf("[extensions] instance settings bootstrap failed (env fallback stays in force): %v", bootErr)
+		slog.Warn("[extensions] instance settings bootstrap failed (env fallback stays in force)", "error", bootErr)
 	}
 	// Builtin providers resolve instance-level settings through this store
 	// (table first, env fallback with a warning).
-	extensionInstanceStore := &extensions.DBInstanceStore{Repo: instanceSettingRepo, Cfg: cfg, Sources: extensionEnvSources}
+	extensionInstanceStore := &extensions.DBInstanceStore{
+		Repo: instanceSettingRepo, Cfg: cfg, Sources: extensionEnvSources, GetStored: instanceSettingRepo.GetStored,
+	}
 	// The instance allow-list governs every resolution, not only connecting.
 	extensionPolicyRepo := postgres.NewInstanceExtensionPolicyRepo(db)
 	deps.extensionDeps = extensions.Deps{
@@ -140,16 +244,17 @@ func wireStorage(deps *apiDeps) {
 	extensionProviders := builtin.Providers(deps.extensionDeps)
 	for _, p := range extensionProviders {
 		if regErr := extensionRegistry.Register(p); regErr != nil {
-			log.Fatalf("[extensions] register builtin %q: %v", p.Manifest().ID, regErr) //nolint:gocritic // startup: fail fast on a duplicate builtin provider
+			slog.Error("[extensions] register builtin failed", "extension", p.Manifest().ID, "error", regErr)
+			os.Exit(1) //nolint:gocritic // startup: fail fast on a duplicate builtin provider
 		}
 	}
 	// Sync only after registration: SyncBuiltin walks the registry, so run before
 	// Register it wrote nothing and GET /extensions answered an empty list.
 	if syncErr := extensionRegistry.SyncBuiltin(context.Background(), postgres.NewInstalledExtensionRepo(db)); syncErr != nil {
-		log.Printf("[extensions] sync builtin extensions failed (registry stays usable): %v", syncErr)
+		slog.Warn("[extensions] sync builtin extensions failed (registry stays usable)", "error", syncErr)
 	}
 	if cfg.ExtensionRetention.PurgeEnabled && (cfg.ExtensionRetention.Interval <= 0 || cfg.ExtensionRetention.Retention <= 0) {
-		log.Printf("[extensions] retention purge NOT started: interval (%s) and retention (%s) must be positive", cfg.ExtensionRetention.Interval, cfg.ExtensionRetention.Retention)
+		slog.Warn("[extensions] retention purge NOT started: interval and retention must be positive", "interval", cfg.ExtensionRetention.Interval, "retention", cfg.ExtensionRetention.Retention)
 	} else if cfg.ExtensionRetention.PurgeEnabled {
 		purgeCtx, purgeCancel := context.WithCancel(context.Background())
 		deps.atExit(purgeCancel)
@@ -161,10 +266,10 @@ func wireStorage(deps *apiDeps) {
 				case <-ticker.C:
 					res, purgeErr := postgres.PurgeExpiredExtensionData(purgeCtx, db, time.Now(), cfg.ExtensionRetention.Retention)
 					if purgeErr != nil {
-						log.Printf("[extensions] retention purge: %v", purgeErr)
+						slog.Error("[extensions] retention purge failed", "error", purgeErr)
 					}
 					for _, r := range res {
-						log.Printf("[extensions] purged data of removed extension %q: %d table(s)", r.ExtensionID, len(r.Tables))
+						slog.Info("[extensions] purged data of removed extension", "extension", r.ExtensionID, "tables", len(r.Tables))
 					}
 				case <-purgeCtx.Done():
 					return
@@ -174,7 +279,10 @@ func wireStorage(deps *apiDeps) {
 	}
 	extensionInstanceSettingsHandler := handler.NewExtensionInstanceSettingsHandler(instanceSettingRepo, instanceSettingRepo, extensionRegistry, extensionEnvSources).WithJournal(extensionPolicyRepo)
 	extensionInstanceAdminHandler := handler.NewExtensionInstanceAdminHandler(extensionPolicyRepo, instanceSettingRepo, postgres.NewInstalledExtensionRepo(db), instanceSettingRepo).WithUsage(postgres.NewInstalledExtensionRepo(db))
-	runtimeRepo := postgres.NewRuntimeRepo(db).WithAllowList(extensionPolicyRepo).WithStrictWorkspaceIsolation(cfg.Runtime.StrictWorkspaceIsolation)
+	runtimeRepo := postgres.NewRuntimeRepo(db).WithAllowList(extensionPolicyRepo).
+		WithStrictWorkspaceIsolation(cfg.Runtime.StrictWorkspaceIsolation).
+		WithGoogleStageReporters(cfg.Runtime.GoogleStageNativeGrantID, cfg.Runtime.GoogleStageSpendGrantID).
+		WithOpsPrechangeCompletionWriter(cfg.Runtime.OpsPrechangeCompletionWriterGrantID)
 	projectUpdateRepo := postgres.NewProjectUpdateRepo(db)
 	initiativeRepo := postgres.NewInitiativeRepo(db)
 	ruleRepo := postgres.NewRuleRepo(db)
@@ -194,8 +302,6 @@ func wireStorage(deps *apiDeps) {
 	commentDeliveryRepo := postgres.NewCommentDeliveryOutcomeRepo(db)
 	documentCommentMentionRepo := postgres.NewDocumentCommentMentionRepo(db)
 
-	deps.cfg = cfg
-	deps.db = db
 	deps.workspaceRepo = workspaceRepo
 	deps.projectRepo = projectRepo
 	deps.taskRepo = taskRepo

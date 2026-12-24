@@ -63,7 +63,7 @@ import (
 	"database/sql"
 	"flag"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"sort"
 	"time"
@@ -109,14 +109,15 @@ var scopeConfigs = []scopeIdentityConfig{
 
 func main() {
 	if err := run(); err != nil {
-		log.Fatal(err)
+		slog.Error("collapse-memories failed", "error", err)
+		os.Exit(1)
 	}
 }
 
 // run holds all resources (db, tx) as locals with their own defers, so a
-// mid-function failure always unwinds through those defers before the
-// process exits — main() itself never defers anything, which is what lets
-// it use log.Fatal safely on the returned error.
+// mid-function failure always unwinds through those defers before the process
+// exits — main() itself never defers anything, which is what lets
+// it use os.Exit(1) safely on the returned error.
 func run() error {
 	dryRun := flag.Bool("dry-run", true, "print the collapse plan without writing (default true — pass -dry-run=false to apply)")
 	limit := flag.Int("limit", 25, "max sample rows to print for the project_id-null report (0 = print all)")

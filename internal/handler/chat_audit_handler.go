@@ -7,17 +7,17 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
 // ChatAuditHandler serves the read-only QA audit of Chat with Agent. Access is
 // decided in the repository (human owner/admin of the workspace in the path).
 type ChatAuditHandler struct {
-	repo *postgres.ChatAuditRepo
+	repo repository.ChatAuditRepository
 }
 
-func NewChatAuditHandler(repo *postgres.ChatAuditRepo) *ChatAuditHandler {
+func NewChatAuditHandler(repo repository.ChatAuditRepository) *ChatAuditHandler {
 	return &ChatAuditHandler{repo: repo}
 }
 

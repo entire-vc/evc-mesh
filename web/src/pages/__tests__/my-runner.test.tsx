@@ -72,7 +72,7 @@ function route(path: string, init?: { method?: string; body?: unknown }): Promis
   return Promise.reject(new ApiRequestError("not found", "not_found", 404));
 }
 
-/** The server's CAS: a stale revision gets 409, a current one becomes the next revision by "Alex". */
+/** The server's CAS: a stale revision gets 409, a current one becomes the next revision by "Owner". */
 function saveCatalog(body: { if_revision: number; enabled: boolean; config: unknown }): Promise<unknown> {
   world.puts.push(body);
   if (world.refuse) {
@@ -84,7 +84,7 @@ function saveCatalog(body: { if_revision: number; enabled: boolean; config: unkn
   if (body.if_revision !== current.revision) return Promise.reject(new ApiRequestError("runtime desired revision changed", "conflict", 409));
   const revision = current.revision + 1;
   world.catalog = { ...current, revision, config: body.config };
-  world.revisions = [{ revision, digest: "d".repeat(64), enabled: body.enabled, author_id: ME, author_name: "Alex", created_at: new Date().toISOString() }, ...world.revisions];
+  world.revisions = [{ revision, digest: "d".repeat(64), enabled: body.enabled, author_id: ME, author_name: "Owner", created_at: new Date().toISOString() }, ...world.revisions];
   return Promise.resolve(world.catalog);
 }
 
@@ -133,16 +133,16 @@ describe("Runner entry schema", () => {
 describe("profileLabel", () => {
   const t = (k: string) => ({ "profiles.mode.subscription": "subscription", "profiles.mode.api": "API", "profiles.defaultModel": "default model" })[k] ?? k;
   const config = { profiles: {
-    "claude/blake-team/subscription": { account_ref: "claude/blake-team", harness: "claude_code", model: "claude-default", execution_mode: "subscription" },
+    "claude/bill-team/subscription": { account_ref: "claude/bill-team", harness: "claude_code", model: "claude-default", execution_mode: "subscription" },
     "anthropic-api/acme/api": { account_ref: "anthropic-api/acme", harness: "claude_code", model: "claude-sonnet-5-5", execution_mode: "api" },
-    "glm/alex/subscription": { account_ref: "glm/alex", harness: "claude_code", model: "glm-5.3", execution_mode: "subscription" },
-    "codex/alex/subscription": { account_ref: "codex/alex", harness: "codex", model: "codex-default", execution_mode: "subscription" },
+    "glm/owner/subscription": { account_ref: "glm/owner", harness: "claude_code", model: "glm-5.3", execution_mode: "subscription" },
+    "codex/owner/subscription": { account_ref: "codex/owner", harness: "codex", model: "codex-default", execution_mode: "subscription" },
   } };
   it("reads as tool · mode and account · model, the shapes of the live catalog", () => {
-    expect(profileLabel("claude/blake-team/subscription", config, t)).toBe("Claude Code · subscription blake-team · default model");
+    expect(profileLabel("claude/bill-team/subscription", config, t)).toBe("Claude Code · subscription bill-team · default model");
     expect(profileLabel("anthropic-api/acme/api", config, t)).toBe("Claude Code · API acme · Sonnet 5.5");
-    expect(profileLabel("glm/alex/subscription", config, t)).toBe("Claude Code · subscription alex · GLM 5.3");
-    expect(profileLabel("codex/alex/subscription", config, t)).toBe("Codex · subscription alex · default model");
+    expect(profileLabel("glm/owner/subscription", config, t)).toBe("Claude Code · subscription owner · GLM 5.3");
+    expect(profileLabel("codex/owner/subscription", config, t)).toBe("Codex · subscription owner · default model");
   });
   it("a profile the catalog does not hold stays its key", () => {
     expect(profileLabel("gone/x", config, t)).toBe("gone/x");
@@ -525,15 +525,15 @@ describe("MyRunnerPage", () => {
   describe("workspace runner catalog", () => {
     const CATALOG = {
       schema_version: 2,
-      controllers: { "controller-mini": { host: "controller.example.invalid", reporter_grant_id: "g0", capabilities: ["code"], heartbeat_max_age_seconds: 120 } },
-      accounts: { "claude/alex": { provider: "anthropic", credential_ref: "", quota_pools_by_mode: { subscription: ["claude-max"] } } },
+      controllers: { "fiddler-mini": { host: "entirevc.local", reporter_grant_id: "g0", capabilities: ["code"], heartbeat_max_age_seconds: 120 } },
+      accounts: { "claude/owner": { provider: "anthropic", credential_ref: "", quota_pools_by_mode: { subscription: ["claude-max"] } } },
       pools: {
         "claude-max": { provider: "anthropic", resource_ref: "claude-max", aliases: [], max_concurrency: 4 },
         "codex-plus": { provider: "openai", resource_ref: "codex-plus", aliases: [], max_concurrency: 2 },
       },
       profiles: {
-        "claude-opus": { controller_ref: "controller-mini", account_ref: "claude/alex", harness: "claude_code", model: "opus", model_developer: "anthropic", model_family: "claude", execution_mode: "subscription", capabilities: ["code"], enabled: true },
-        "claude-sonnet": { controller_ref: "controller-mini", account_ref: "claude/alex", harness: "claude_code", model: "sonnet", model_developer: "anthropic", model_family: "claude", execution_mode: "subscription", capabilities: ["code"], enabled: true },
+        "claude-opus": { controller_ref: "fiddler-mini", account_ref: "claude/owner", harness: "claude_code", model: "opus", model_developer: "anthropic", model_family: "claude", execution_mode: "subscription", capabilities: ["code"], enabled: true },
+        "claude-sonnet": { controller_ref: "fiddler-mini", account_ref: "claude/owner", harness: "claude_code", model: "sonnet", model_developer: "anthropic", model_family: "claude", execution_mode: "subscription", capabilities: ["code"], enabled: true },
       },
       bindings: {
         vera: {
@@ -546,7 +546,7 @@ describe("MyRunnerPage", () => {
     };
     const SECTIONS = ["accounts", "pools", "profiles"] as const;
     const VERA = CATALOG.bindings.vera.binding.agent_id;
-    const OPUS = "Claude Code · subscription alex · Opus";
+    const OPUS = "Claude Code · subscription owner · Opus";
     // The row is looked up again on every attempt: a save reloads the catalog and replaces the list.
     const edit = async (section: string, name: string) => {
       await screen.findByTestId(`my-runner-resources-${section}`);
@@ -566,7 +566,7 @@ describe("MyRunnerPage", () => {
 
     it("shows the workspace catalog, not the personal config, one tab per section, and its revisions", async () => {
       renderPage("owner", "accounts");
-      expect(await screen.findByTestId("my-runner-resources-accounts")).toHaveTextContent("claude/alex");
+      expect(await screen.findByTestId("my-runner-resources-accounts")).toHaveTextContent("claude/owner");
       openTab("pools");
       expect(screen.getByTestId("my-runner-resources-pools")).toHaveTextContent("claude-max");
       openTab("profiles");
@@ -663,7 +663,7 @@ describe("MyRunnerPage", () => {
 
     it("a stored credential reference stays hidden and is kept; a new one must be a cred: reference", async () => {
       renderPage("owner", "accounts");
-      let editor = await edit("accounts", "claude/alex");
+      let editor = await edit("accounts", "claude/owner");
       expect(within(editor).getByText("Set")).toBeInTheDocument();
       expect(editor.querySelector("input[type=password]")).toBeNull();
       // pools are picked from the account's provider only
@@ -673,10 +673,10 @@ describe("MyRunnerPage", () => {
       fireEvent.click(within(editor).getByRole("button", { name: "Apply" }));
       fireEvent.click(await screen.findByRole("button", { name: "Save resources" }));
       await waitFor(() => expect(world.puts).toHaveLength(1));
-      const sent = (world.puts[0] as { config: typeof CATALOG }).config.accounts["claude/alex"];
+      const sent = (world.puts[0] as { config: typeof CATALOG }).config.accounts["claude/owner"];
       expect(sent).toEqual({ provider: "anthropic", credential_ref: "", quota_pools_by_mode: { subscription: ["claude-max"] } });
 
-      editor = await edit("accounts", "claude/alex");
+      editor = await edit("accounts", "claude/owner");
       fireEvent.click(within(editor).getByRole("button", { name: /Change/ }));
       fireEvent.change(editor.querySelector("input[type=password]")!, { target: { value: "sk-live-123" } });
       fireEvent.click(within(editor).getByRole("button", { name: "Apply" }));
@@ -686,20 +686,20 @@ describe("MyRunnerPage", () => {
 
     it("a renamed account asks for its credential reference again instead of dropping it", async () => {
       renderPage("owner", "accounts");
-      const editor = await edit("accounts", "claude/alex");
-      fireEvent.change(within(editor).getByRole("textbox", { name: "Name" }), { target: { value: "claude/alex-2" } });
+      const editor = await edit("accounts", "claude/owner");
+      fireEvent.change(within(editor).getByRole("textbox", { name: "Name" }), { target: { value: "claude/owner-2" } });
       fireEvent.click(within(editor).getByRole("button", { name: "Apply" }));
       expect(await within(editor).findByText(/does not carry the hidden reference over/)).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Save resources" })).toBeNull();
 
       fireEvent.click(within(editor).getByRole("button", { name: /Change/ }));
-      fireEvent.change(editor.querySelector("input[type=password]")!, { target: { value: "cred:claude-alex-2" } });
+      fireEvent.change(editor.querySelector("input[type=password]")!, { target: { value: "cred:claude-owner-2" } });
       fireEvent.click(within(editor).getByRole("button", { name: "Apply" }));
       fireEvent.click(await screen.findByRole("button", { name: "Save resources" }));
       await waitFor(() => expect(world.puts).toHaveLength(1));
       const accounts = (world.puts[0] as { config: typeof CATALOG }).config.accounts as Record<string, { credential_ref: string }>;
-      expect(Object.keys(accounts)).toEqual(["claude/alex-2"]);
-      expect(accounts["claude/alex-2"]!.credential_ref).toBe("cred:claude-alex-2");
+      expect(Object.keys(accounts)).toEqual(["claude/owner-2"]);
+      expect(accounts["claude/owner-2"]!.credential_ref).toBe("cred:claude-owner-2");
     });
 
     it("an account added in this draft keeps its typed reference when edited again", async () => {
@@ -825,10 +825,10 @@ describe("MyRunnerPage", () => {
     });
 
     it("keeps the controller version on one line", async () => {
-      (world.catalog as { config: { controllers: Record<string, object> } }).config.controllers["controller-mini"] = { ...CATALOG.controllers["controller-mini"], version: "controller-1.4.0-rc1" };
+      (world.catalog as { config: { controllers: Record<string, object> } }).config.controllers["fiddler-mini"] = { ...CATALOG.controllers["fiddler-mini"], version: "fiddler-1.4.0-rc1" };
       renderPage("owner");
-      const line = await screen.findByTestId("my-runner-controller-controller-mini");
-      expect(within(line.closest("li")!).getByText("controller-1.4.0-rc1")).toHaveClass("whitespace-nowrap");
+      const line = await screen.findByTestId("my-runner-controller-fiddler-mini");
+      expect(within(line.closest("li")!).getByText("fiddler-1.4.0-rc1")).toHaveClass("whitespace-nowrap");
     });
 
     it("a failed catalog load is an error with retry, never the personal config", async () => {
@@ -881,7 +881,7 @@ describe("MyRunnerPage", () => {
       world.refuse = new ApiRequestError("invalid runtime catalog", "validation_failed", 400, { "config.pools.claude-max.max_concurrency": "invalid" });
       renderPage("owner", "accounts");
       const accounts = await screen.findByTestId("my-runner-resources-accounts");
-      fireEvent.click(within(within(accounts).getByText("claude/alex").closest("li") as HTMLElement).getByRole("button", { name: "Remove" }));
+      fireEvent.click(within(within(accounts).getByText("claude/owner").closest("li") as HTMLElement).getByRole("button", { name: "Remove" }));
       fireEvent.click(await screen.findByRole("button", { name: "Save resources" }));
       await waitFor(() => expect(screen.getByRole("tab", { name: "Pools" })).toHaveAttribute("aria-selected", "true"));
       const editor = await within(screen.getByTestId("my-runner-resources-pools")).findByTestId("my-runner-entry-editor");
@@ -1040,20 +1040,20 @@ describe("MyRunnerPage", () => {
     });
 
     it("an admin sees each controller with its applied revision and heartbeat", async () => {
-      world.catalog = { ...(world.catalog as object), controllers: [{ controller_ref: "controller-mini", report: { revision: 37, digest: "c".repeat(64), status: "applied" }, received_at: new Date(Date.now() - 30_000).toISOString(), current: true }] };
+      world.catalog = { ...(world.catalog as object), controllers: [{ controller_ref: "fiddler-mini", report: { revision: 37, digest: "c".repeat(64), status: "applied" }, received_at: new Date(Date.now() - 30_000).toISOString(), current: true }] };
       renderPage("owner");
-      const row = await screen.findByTestId("my-runner-controller-controller-mini");
+      const row = await screen.findByTestId("my-runner-controller-fiddler-mini");
       expect(row).toHaveTextContent("applied");
       expect(row).toHaveTextContent("applied r37 · desired r37");
       expect(row).toHaveTextContent(/heartbeat .*ago/);
-      expect(screen.getByTestId("my-runner-runner-controller-mini")).toHaveTextContent("controller.example.invalid");
+      expect(screen.getByTestId("my-runner-runner-fiddler-mini")).toHaveTextContent("entirevc.local");
     });
 
     it("a runner that leads agents and the controller it reports as are one row, not two lists", async () => {
-      world.runners = [{ ...CONTROLLER, runner_id: "controller-mini", name: "controller-mini", agents: [{ agent_id: "a1", name: "Robin" }] }];
-      world.catalog = { ...(world.catalog as object), controllers: [{ controller_ref: "controller-mini", report: { revision: 37, digest: "c".repeat(64), status: "applied" }, received_at: new Date().toISOString(), current: true }] };
+      world.runners = [{ ...CONTROLLER, runner_id: "fiddler-mini", name: "fiddler-mini", agents: [{ agent_id: "a1", name: "Robin" }] }];
+      world.catalog = { ...(world.catalog as object), controllers: [{ controller_ref: "fiddler-mini", report: { revision: 37, digest: "c".repeat(64), status: "applied" }, received_at: new Date().toISOString(), current: true }] };
       renderPage("owner");
-      const ctl = await screen.findByTestId("my-runner-controller-controller-mini");
+      const ctl = await screen.findByTestId("my-runner-controller-fiddler-mini");
       const runners = screen.getAllByTestId(/^my-runner-runner-(?!state-)/);
       expect(runners).toHaveLength(1);
       expect(runners[0]).toContainElement(ctl);
@@ -1071,9 +1071,9 @@ describe("MyRunnerPage", () => {
     });
 
     it("a controller behind the catalog or silent says so", async () => {
-      world.catalog = { ...(world.catalog as object), controllers: [{ controller_ref: "controller-mini", report: { revision: 35, digest: "b".repeat(64), status: "applied" }, received_at: new Date().toISOString(), current: false }] };
+      world.catalog = { ...(world.catalog as object), controllers: [{ controller_ref: "fiddler-mini", report: { revision: 35, digest: "b".repeat(64), status: "applied" }, received_at: new Date().toISOString(), current: false }] };
       renderPage("owner");
-      const row = await screen.findByTestId("my-runner-controller-controller-mini");
+      const row = await screen.findByTestId("my-runner-controller-fiddler-mini");
       expect(row).toHaveTextContent("behind");
       expect(row).toHaveTextContent("applied r35 · desired r37");
     });
@@ -1134,8 +1134,8 @@ describe("MyRunnerPage", () => {
     it("history tells a switch from a save and restores an earlier revision after a confirm", async () => {
       const at = new Date().toISOString();
       world.revisions = [
-        { revision: 39, digest: "e".repeat(64), enabled: true, author_id: ME, author_name: "Alex", created_at: at },
-        { revision: 38, digest: "c".repeat(64), enabled: false, author_id: ME, author_name: "Alex", created_at: at },
+        { revision: 39, digest: "e".repeat(64), enabled: true, author_id: ME, author_name: "Owner", created_at: at },
+        { revision: 38, digest: "c".repeat(64), enabled: false, author_id: ME, author_name: "Owner", created_at: at },
         { revision: 37, digest: "c".repeat(64), enabled: true, author_id: "u-fleet", author_name: "Fleet Admin", created_at: at },
       ];
       renderPage("owner", "history");

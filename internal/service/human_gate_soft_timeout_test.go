@@ -20,7 +20,7 @@ import (
 // task_repo_human_gate_class_db_test.go (real Postgres). These tests cover the
 // SERVICE's own behavior on top of whatever the repo returns: it must actually
 // release what it's handed, and its release comment must not collide with any of
-// pavel-digest.py's negator/resolution phrases (or the sweep would silently
+// owner-digest.py's negator/resolution phrases (or the sweep would silently
 // un-surface a question nobody answered — the exact regression AC1 forbids).
 // ---------------------------------------------------------------------------
 
@@ -111,13 +111,13 @@ func TestHumanGateSoftTimeoutService_NoCandidates_NoOp(t *testing.T) {
 }
 
 // TestHumanGateSoftTimeoutService_ReleaseComment_AvoidsDigestNegatorPhrases pins the
-// release comment text against the exact phrases pavel-digest.py's human_gate.py /
-// pavel-digest.py treat as "this ask is over" — contract §5 AC1 requires the released
+// release comment text against the exact phrases owner-digest.py's human_gate.py /
+// owner-digest.py treat as "this ask is over" — contract §5 AC1 requires the released
 // card to STAY in the digest, and both of those modules decide that from comment text,
-// not from the human_gate flag alone (a still-present `❓ Blocking @pavel` marker plus
+// not from the human_gate flag alone (a still-present `❓ Blocking @owner` marker plus
 // no later user reply keeps a card surfaced regardless of the flag — see
 // <ops-repo>/scripts/human_gate.py:is_human_gated). A comment that accidentally matched one of
-// these phrases would silently drop the card from Pavel's queue despite no answer ever
+// these phrases would silently drop the card from the workspace owner's queue despite no answer ever
 // having arrived — the exact regression this test exists to catch.
 func TestHumanGateSoftTimeoutService_ReleaseComment_AvoidsDigestNegatorPhrases(t *testing.T) {
 	taskRepo, commentRepo, svc := newSoftTimeoutHarness()
@@ -128,7 +128,7 @@ func TestHumanGateSoftTimeoutService_ReleaseComment_AvoidsDigestNegatorPhrases(t
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	// Mirrors <ops-repo>/scripts/pavel-digest.py's WITHDRAWAL_SYSTEM_MARK and _RESOLVED tuple
+	// Mirrors <ops-repo>/scripts/owner-digest.py's WITHDRAWAL_SYSTEM_MARK and _RESOLVED tuple
 	// verbatim — see that file if this list needs to be re-synced.
 	forbidden := []string{
 		"автор запроса отозвал его сам", // WITHDRAWAL_SYSTEM_MARK
@@ -137,11 +137,11 @@ func TestHumanGateSoftTimeoutService_ReleaseComment_AvoidsDigestNegatorPhrases(t
 		"блокер снят", "блокер сн",
 		"тех-часть закрыт", "технически закрыт", "технические части",
 		"все dod выполнен",
-		"осталось только твой close", "осталось только pavel",
-		"только pavel вручную", "только pavel может",
+		"осталось только твой close", "осталось только owner",
+		"только owner вручную", "только owner может",
 		"готово к твоему close", "ready for your close", "ready to close",
 		"human_gate=true",
-		"закрыть может только pavel", "в done двигает только pavel",
+		"закрыть может только owner", "в done двигает только owner",
 	}
 
 	var body string
@@ -157,7 +157,7 @@ func TestHumanGateSoftTimeoutService_ReleaseComment_AvoidsDigestNegatorPhrases(t
 		}
 	}
 	// And it must not itself look like a NEW ask — it must not raise a fresh
-	// `❓ Blocking @pavel` marker (that would re-arm the exact freeze it just cleared).
+	// `❓ Blocking @owner` marker (that would re-arm the exact freeze it just cleared).
 	if strings.Contains(body, "blocking @") {
 		t.Fatalf("release comment must not itself read as a new Blocking marker: %s", body)
 	}

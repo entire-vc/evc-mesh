@@ -4,7 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"log"
+	"log/slog"
+	"net/smtp"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/entire-vc/evc-mesh/internal/config"
 	"github.com/entire-vc/evc-mesh/internal/domain"
 )
 
@@ -35,12 +37,10 @@ func captureLog(t *testing.T) func() string {
 		return buf.Write(p)
 	})
 
-	prevOut, prevFlags := log.Writer(), log.Flags()
-	log.SetOutput(sink)
-	log.SetFlags(0)
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(sink, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() {
-		log.SetOutput(prevOut)
-		log.SetFlags(prevFlags)
+		slog.SetDefault(prev)
 	})
 
 	return func() string {
@@ -90,9 +90,9 @@ func TestDispatch_UndeliverableEmailChannelIsLoggedNotSilent(t *testing.T) {
 	svc.dispatch(commentEvent(wsID))
 
 	out := readLog()
-	assert.Contains(t, out, "[notification][email]",
+	assert.Contains(t, out, "notification email channel unavailable",
 		"an undeliverable email channel with a live subscriber must say so")
-	assert.Contains(t, out, "1 subscriber(s)",
+	assert.Contains(t, out, "subscribers=1",
 		"the log must name how many people were actually affected")
 	assert.Contains(t, out, wsID.String())
 }
@@ -117,7 +117,7 @@ func TestDispatch_UndeliverableEmailChannelStaysQuietWithNoSubscribers(t *testin
 
 	svc.dispatch(commentEvent(wsID))
 
-	assert.NotContains(t, readLog(), "[notification][email]")
+	assert.NotContains(t, readLog(), "notification email")
 }
 
 // TestDispatch_UndeliverableEmailChannelIgnoresStrangers: the count in the log
@@ -140,7 +140,7 @@ func TestDispatch_UndeliverableEmailChannelIgnoresStrangers(t *testing.T) {
 
 	svc.dispatch(commentEvent(wsID))
 
-	assert.NotContains(t, readLog(), "[notification][email]")
+	assert.NotContains(t, readLog(), "notification email")
 }
 
 // TestDispatch_EmailSendFailureIsLoggedWithRecipientAndEvent: a transport
@@ -165,12 +165,52 @@ func TestDispatch_EmailSendFailureIsLoggedWithRecipientAndEvent(t *testing.T) {
 	).(*notificationService)
 
 	svc.dispatch(commentEvent(wsID))
-	waitFor(t, func() bool { return strings.Contains(readLog(), "NOT DELIVERED") })
+	waitFor(t, func() bool { return strings.Contains(readLog(), "notification email not delivered") })
 
 	out := readLog()
-	assert.Contains(t, out, "[notification][email] NOT DELIVERED")
+	assert.Contains(t, out, "notification email not delivered")
 	assert.Contains(t, out, "member@example.com", "the refused recipient is the point of the line")
 	assert.Contains(t, out, "comment.created")
+}
+
+func TestNotificationEmailSyntheticDomainSuppressionIsLogged(t *testing.T) {
+	readLog := captureLog(t)
+	stubSendMail(t, func(string, smtp.Auth, string, []string, []byte) error { return nil })
+
+	wsID, subscriber := uuid.New(), uuid.New()
+	repo := &fakeNotificationRepo{
+		prefs:   []domain.NotificationPreference{emailPref(wsID, subscriber)},
+		members: map[uuid.UUID]bool{subscriber: true},
+	}
+	mailer := NewEmailService(config.EmailConfig{Host: "smtp.example.com", Port: 587, From: "noreply@example.com"})
+	svc := NewNotificationService(repo, WithEmailService(mailer, &fakeUserRepoForEmail{
+		emails: map[uuid.UUID]string{subscriber: "member@demo.test"},
+	}, "")).(*notificationService)
+
+	svc.dispatch(commentEvent(wsID))
+
+	const suppressed = "notification email suppressed: synthetic/reserved domain"
+	const delivered = "notification email delivered"
+	const failed = "notification email not delivered: send failed"
+	readSubscriberLog := func() string {
+		var lines []string
+		for _, line := range strings.Split(readLog(), "\n") {
+			if strings.Contains(line, subscriber.String()) {
+				lines = append(lines, line)
+			}
+		}
+		return strings.Join(lines, "\n")
+	}
+	waitFor(t, func() bool {
+		out := readSubscriberLog()
+		return strings.Contains(out, suppressed) || strings.Contains(out, delivered) || strings.Contains(out, failed)
+	})
+	out := readSubscriberLog()
+	assert.Contains(t, out, suppressed)
+	assert.Contains(t, out, "member@demo.test")
+	assert.Contains(t, out, "comment.created")
+	assert.NotContains(t, out, delivered)
+	assert.NotContains(t, out, failed)
 }
 
 // TestDispatch_EmailAddressResolutionFailureIsLogged: the subscriber has no
@@ -193,7 +233,7 @@ func TestDispatch_EmailAddressResolutionFailureIsLogged(t *testing.T) {
 	).(*notificationService)
 
 	svc.dispatch(commentEvent(wsID))
-	waitFor(t, func() bool { return strings.Contains(readLog(), "NOT DELIVERED") })
+	waitFor(t, func() bool { return strings.Contains(readLog(), "notification email not delivered") })
 
 	out := readLog()
 	assert.Contains(t, out, "no usable address")

@@ -3,7 +3,7 @@ package extensions
 import (
 	"bytes"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -12,9 +12,9 @@ import (
 func TestManifestDropsRetiredCapabilities(t *testing.T) {
 	raw := []byte(`{"id":"keep","version":"1.0.0","runtime":"external","capabilities":{"api":["tasks:read","agent_keys:read","secrets:write"],"ui":["command","task.panel","workspace.settings"],"webhooks_in":["inbound"],"network":{"allowed_domains":[],"reasoning":"keep this untyped v1 field"}},"external":{"ui":{"command":{"path":"/cmd"},"task.panel":{"path":"/task"}}}}`)
 	var logged bytes.Buffer
-	prev := log.Writer()
-	log.SetOutput(&logged)
-	t.Cleanup(func() { log.SetOutput(prev) })
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
 	m, err := ParseManifest(raw)
 	require.NoError(t, err)
 	require.Equal(t, []string{"tasks:read"}, m.Capabilities.API)
@@ -23,8 +23,9 @@ func TestManifestDropsRetiredCapabilities(t *testing.T) {
 	require.NotContains(t, m.External.UI, "command")
 	require.Equal(t, string(raw), string(m.Raw))
 	require.Len(t, m.Warnings, 6)
-	require.Contains(t, logged.String(), `capabilities.api "secrets:write" is deprecated and ignored`)
-	require.Contains(t, logged.String(), `capabilities.ui "command" is deprecated and ignored`)
+	require.Contains(t, logged.String(), `capabilities.api \"secrets:write\" is deprecated and ignored`)
+	require.Contains(t, logged.String(), `capabilities.ui \"command\" is deprecated and ignored`)
+	require.Contains(t, logged.String(), `extension_id=keep`)
 	var effective Manifest
 	require.NoError(t, json.Unmarshal(m.EffectiveJSON(), &effective))
 	require.Equal(t, m.Capabilities, effective.Capabilities)

@@ -29,6 +29,10 @@ function renderProtectedRoute(initialPath: string) {
         element: <AppLayout />,
         children: [
           {
+            path: "me",
+            element: <div data-testid="me-page">Me</div>,
+          },
+          {
             path: "w/:wsSlug/p/:projectSlug",
             element: <div data-testid="board-page">Board</div>,
           },
@@ -74,6 +78,18 @@ describe("AppLayout — auth redirect under the data router", () => {
     expect(router.state.location.pathname).toBe("/login");
     expect(router.state.location.search).toBe(
       `?redirect=${encodeURIComponent("/w/acme/p/demo")}`,
+    );
+  });
+
+  it("preserves the section hash (e.g. /me#api-tokens) in the login redirect param", async () => {
+    useAuthStore.setState({ isAuthenticated: false, isLoading: false, user: null });
+
+    const router = renderProtectedRoute("/me#api-tokens");
+
+    await screen.findByTestId("login-page");
+    expect(router.state.location.pathname).toBe("/login");
+    expect(router.state.location.search).toBe(
+      `?redirect=${encodeURIComponent("/me#api-tokens")}`,
     );
   });
 

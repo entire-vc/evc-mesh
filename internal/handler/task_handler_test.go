@@ -6,10 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -1313,7 +1312,7 @@ func TestTaskHandler_Update_StartAfter_SetAndClear(t *testing.T) {
 
 // TestTaskHandler_Update_StartAfter_OmittedLeavesUnchanged is the other half
 // of the wasSet contract: a PATCH that never mentions start_after must not
-// clear it (the same failure class §an internal ticket fixed for parent_task_id).
+// clear it (the same failure class §204c0311 fixed for parent_task_id).
 func TestTaskHandler_Update_StartAfter_OmittedLeavesUnchanged(t *testing.T) {
 	existingStart := time.Date(2026, 9, 16, 0, 0, 0, 0, time.UTC)
 	existing := &domain.Task{ID: uuid.New(), Title: "Existing", StartAfter: &existingStart}
@@ -2721,7 +2720,7 @@ func TestTaskHandler_MoveTask_InvalidID_Returns400(t *testing.T) {
 
 // --- delegation_level default regression tests ---
 // The default must be "auto" so agents close tasks as done, not pile them
-// into review (which 72h auto-moves to triage → lands on Alex).
+// into review (which 72h auto-moves to triage → lands on the workspace owner).
 
 func TestTaskHandler_Create_DelegationLevel_DefaultsToAuto(t *testing.T) {
 	projectID := uuid.New()
@@ -3333,7 +3332,7 @@ func TestTaskHandler_List_StaleRevision_Returns410WithExactBodyShape(t *testing.
 	msg, _ := raw["message"].(string)
 	assert.Contains(t, msg, "47")
 	assert.Contains(t, msg, "52")
-	assert.Contains(t, msg, "restart pagination from page 1")
+	assert.Contains(t, msg, "retry from page=1 without list_revision")
 }
 
 // TestTaskHandler_List_FreshRevision_EchoesListRevisionOnPage confirms the
@@ -3642,8 +3641,9 @@ func TestTaskHandler_Checkout_409_LogsHolderAndEscapesName(t *testing.T) {
 
 	h, e := setupTaskTest(mockSvc)
 	var logBuf bytes.Buffer
-	log.SetOutput(&logBuf)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"ttl_minutes":30}`))
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	c := e.NewContext(req, httptest.NewRecorder())
@@ -3718,4 +3718,40 @@ func TestTaskHandler_GetTask_CarriesStatusCategory(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestTaskHandler_GetByID_GatedTask_GetHumanGateOwnerErrorDegrades(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	taskID := uuid.New()
+	mockSvc := &MockTaskService{
+		GetByIDFunc: func(_ context.Context, _ uuid.UUID) (*domain.Task, error) {
+			return &domain.Task{ID: taskID, HumanGate: true, Title: "Gated"}, nil
+		},
+	}
+	mockComment := &MockCommentService{
+		GetHumanGateOwnerFunc: func(_ context.Context, _ uuid.UUID) (*domain.HumanGateInfo, error) {
+			return nil, errors.New("db error")
+		},
+	}
+
+	e := echo.New()
+	h := NewTaskHandler(mockSvc).WithCommentService(mockComment)
+	req := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
+	c.SetPath("/tasks/:task_id")
+	c.SetParamNames("task_id")
+	c.SetParamValues(taskID.String())
+
+	require.NoError(t, h.GetByID(c))
+	assert.Equal(t, http.StatusOK, rec.Code)
+
+	var result domain.Task
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+	assert.Nil(t, result.HumanGateInfo)
+	assert.Contains(t, buf.String(), "GetHumanGateOwner failed")
 }

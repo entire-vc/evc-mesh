@@ -5,7 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"log"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -263,7 +263,7 @@ func (s *webhookService) RedeliverExtensionEvent(ctx context.Context, p *Extensi
 		// The receiver may already have it; the caller must still learn that
 		// the log does not show this attempt. A retry carries the same
 		// X-Mesh-Delivery, so a deduping receiver does the work once.
-		log.Printf("[webhook] failed to record redelivery %s of %s: %v", row.ID, original, err)
+		slog.Warn("webhook: failed to record redelivery", "delivery_id", row.ID, "original_delivery_id", original, "error", err)
 		return nil, apierror.InternalError("the redelivery was attempted but could not be recorded")
 	}
 	return out, nil

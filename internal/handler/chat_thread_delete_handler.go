@@ -7,12 +7,12 @@ import (
 	"github.com/labstack/echo/v4"
 
 	mw "github.com/entire-vc/evc-mesh/internal/middleware"
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
 type ChatThreadDeleteHandler struct {
-	repo   *postgres.ChatThreadDeleteRepo
+	repo   repository.ChatThreadDeleteRepository
 	events ChatEvents
 }
 
@@ -22,7 +22,7 @@ func (h *ChatThreadDeleteHandler) WithEvents(e ChatEvents) *ChatThreadDeleteHand
 	return h
 }
 
-func NewChatThreadDeleteHandler(repo *postgres.ChatThreadDeleteRepo) *ChatThreadDeleteHandler {
+func NewChatThreadDeleteHandler(repo repository.ChatThreadDeleteRepository) *ChatThreadDeleteHandler {
 	return &ChatThreadDeleteHandler{repo: repo}
 }
 

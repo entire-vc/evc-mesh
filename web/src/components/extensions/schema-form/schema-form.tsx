@@ -599,7 +599,7 @@ export function SchemaForm({ schema, manifest, value, onSubmit, submitLabel, hid
     if (Object.keys(found).length > 0) return;
     setSaving(true);
     try {
-      const payload = buildPayload(resolved, values);
+      const payload = buildPayload(resolved, values, secretsSet);
       if ((await onSubmit(payload)) === false) return;
       // typed secrets are stored now: back to "set", draft wiped from the form
       const nextSet = new Set(secretsSet);

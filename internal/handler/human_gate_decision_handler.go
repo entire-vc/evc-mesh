@@ -32,9 +32,9 @@ func NewHumanGateDecisionHandler(cs service.CommentService, ts taskIDResolver) *
 type recordDecisionRequest struct {
 	QuestionRef  *uuid.UUID `json:"question_ref"`
 	CanonicalKey *string    `json:"canonical_key"`
-	// DecidedBy is Pavel's user id. Required: this endpoint never infers WHO
+	// DecidedBy is the workspace owner's user id. Required: this endpoint never infers WHO
 	// decided from the authenticated caller, because the caller is very
-	// often an agent recording on Pavel's behalf (provenance=bridged/attested).
+	// often an agent recording on the workspace owner's behalf (provenance=bridged/attested).
 	DecidedBy  uuid.UUID       `json:"decided_by"`
 	Provenance string          `json:"provenance"`
 	Channel    string          `json:"channel"`
@@ -50,7 +50,7 @@ type revokeDecisionRequest struct {
 // Create handles POST /tasks/:task_id/human-gate-decisions — records a
 // decision and, if the task's gate is currently live, releases it as a
 // consequence (contract §3). The caller is recorded as RecordedBy UNLESS
-// they are Pavel himself acting directly (provenance=direct), in which case
+// they are the workspace owner acting directly (provenance=direct), in which case
 // RecordedBy stays nil per the domain model (contract §3: "recorded_by |
 // null для direct").
 func (h *HumanGateDecisionHandler) Create(c echo.Context) error {
@@ -81,16 +81,19 @@ func (h *HumanGateDecisionHandler) Create(c echo.Context) error {
 	}
 
 	actorID, actorType := actorctx.FromContext(c.Request().Context())
-	// direct provenance is reserved for Pavel's own act inside Mesh; a
+	if actorctx.IsUserPAT(c.Request().Context()) && !actorctx.CanAnswerHumanGate(c.Request().Context()) {
+		return c.JSON(http.StatusForbidden, apierror.Forbidden("personal API token lacks the human_gate:answer scope"))
+	}
+	// direct provenance is reserved for the workspace owner's own act inside Mesh; a
 	// caller cannot self-declare it — it is only true when the authenticated
 	// actor IS the user this decision is attributed to. Every other case
-	// (an agent recording Pavel's answer from elsewhere) is at most attested
+	// (an agent recording the workspace owner's answer from elsewhere) is at most attested
 	// or bridged, and recorded_by names the recording agent (contract §2 P2:
 	// direct is unforgeable BY CONSTRUCTION, not by convention).
 	if input.Provenance == domain.HumanGateProvenanceDirect {
 		if actorType != domain.ActorTypeUser || actorID != req.DecidedBy {
 			return c.JSON(http.StatusForbidden, apierror.Forbidden(
-				"provenance=direct requires the authenticated caller to BE decided_by — an agent recording on Pavel's behalf must use provenance=attested or bridged"))
+				"provenance=direct requires the authenticated caller to BE decided_by — an agent recording on the workspace owner's behalf must use provenance=attested or bridged"))
 		}
 	} else if actorType == domain.ActorTypeAgent {
 		input.RecordedBy = &actorID
@@ -125,7 +128,7 @@ func (h *HumanGateDecisionHandler) Revoke(c echo.Context) error {
 	}
 
 	actorID, actorType := actorctx.FromContext(c.Request().Context())
-	if actorType != domain.ActorTypeUser {
+	if actorType != domain.ActorTypeUser || (actorctx.IsUserPAT(c.Request().Context()) && !actorctx.CanAnswerHumanGate(c.Request().Context())) {
 		return c.JSON(http.StatusForbidden, apierror.Forbidden("revoking a human_gate decision requires user authentication"))
 	}
 

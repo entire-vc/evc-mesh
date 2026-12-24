@@ -2,7 +2,8 @@ package main
 
 import (
 	"context"
-	"log"
+	"errors"
+	"log/slog"
 	"os"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/entire-vc/evc-mesh/internal/extensions/uictx"
 	"github.com/entire-vc/evc-mesh/internal/handler"
 	"github.com/entire-vc/evc-mesh/internal/hostlocalqa"
+	"github.com/entire-vc/evc-mesh/internal/privateadmission"
 	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
 	"github.com/entire-vc/evc-mesh/internal/service"
 )
@@ -115,7 +117,8 @@ func wireHandlers(deps *apiDeps) {
 	if keyFile := os.Getenv("NATIVE_REVIEW_SIGNER_KEY_FILE"); keyFile != "" {
 		fs, serr := postgres.LoadFileSigner(keyFile)
 		if serr != nil {
-			log.Fatalf("NATIVE_REVIEW_SIGNER_KEY_FILE: %v", serr)
+			slog.Error("NATIVE_REVIEW_SIGNER_KEY_FILE failed", "error", serr)
+			os.Exit(1)
 		}
 		nativeSigner = fs
 	}
@@ -196,7 +199,7 @@ func wireHandlers(deps *apiDeps) {
 		Client: externalHTTPClient, HS: externalHandshaker,
 	}
 	if syncErr := externalRuntime.Sync(context.Background()); syncErr != nil {
-		log.Printf("[extensions] external runtime sync failed (builtin extensions are unaffected): %v", syncErr)
+		slog.Warn("[extensions] external runtime sync failed (builtin extensions are unaffected)", "error", syncErr)
 	}
 	go externalRuntime.Run(context.Background(), time.Minute)
 	extensionWorkspaceHandler := handler.NewExtensionWorkspaceHandler(
@@ -233,12 +236,18 @@ func wireHandlers(deps *apiDeps) {
 	chatRunnerHandler := handler.NewChatRunnerHandler(chatRunnerRepo)
 	existingSessionHandler := handler.NewExistingSessionHandler(postgres.NewExistingSessionRepo(db), chatRunnerRepo)
 	hostLocalQAPolicy, qaPolicyErr := hostlocalqa.LoadPolicy()
-	if qaPolicyErr != nil {
-		log.Fatalf("host-local QA policy: %v", qaPolicyErr)
+	hostLocalQAEnabled := os.Getenv("HOST_LOCAL_QA_ASSIGNMENT_ENABLED") == "true"
+	if errors.Is(qaPolicyErr, hostlocalqa.ErrDisabled) {
+		hostLocalQAPolicy = nil
+		hostLocalQAEnabled = false
+	} else if qaPolicyErr != nil {
+		slog.Warn("host-local QA policy disabled", "error", qaPolicyErr)
+		hostLocalQAPolicy = nil
+		hostLocalQAEnabled = false
 	}
-	// OFF unless explicitly "true": the routes then refuse every authenticated caller.
+	// OFF unless explicitly "true" and a valid policy file is configured: the routes refuse every caller otherwise.
 	hostLocalQAHandler := handler.NewHostLocalQAHandler(postgres.NewHostLocalQARepo(db, hostLocalQAPolicy), chatRunnerRepo,
-		hostLocalQAPolicy, os.Getenv("HOST_LOCAL_QA_ASSIGNMENT_ENABLED") == "true")
+		hostLocalQAPolicy, hostLocalQAEnabled)
 	chatClaimHandler := handler.NewChatClaimHandler(postgres.NewChatRunnerRepo(db), agentNotifyRedis, deps.chatAttachmentStore)
 	chatClaimHandler.SetShutdownSignal(httpShutdownCh)
 	chatTurnEventsService := service.NewChatTurnEventsService(
@@ -323,6 +332,25 @@ func wireHandlers(deps *apiDeps) {
 	deps.extensionWorkspaceHandler = extensionWorkspaceHandler
 	deps.extensionUIHandler = extensionUIHandler
 	deps.runtimeHandler = runtimeHandler
+	var privateAdmissionPolicy *privateadmission.Policy
+	if cfg.RunnerPrivateAdmission.Enabled {
+		parsedPolicy, perr := privateadmission.ParsePolicy([]byte(cfg.RunnerPrivateAdmission.PolicyJSON))
+		if perr != nil {
+			slog.Warn("[runner-private-admission] invalid policy; failing closed", "error", perr)
+		} else {
+			privateAdmissionPolicy = parsedPolicy
+		}
+	}
+	var privateBytesReader postgres.ArtifactBytesReader
+	if s3Client != nil {
+		privateBytesReader = postgres.S3ArtifactBytesReader{Client: s3Client}
+	}
+	privateAdmissionRepo := postgres.NewRunnerPrivateAdmissionRepo(db, privateAdmissionPolicy, privateBytesReader).WithOnChange(func(ctx context.Context) {
+		if syncErr := externalRuntime.Sync(ctx); syncErr != nil {
+			slog.Warn("[runner-private-admission] external runtime sync after change failed", "error", syncErr)
+		}
+	})
+	deps.runnerPrivateAdmissionHandler = handler.NewRunnerPrivateAdmissionHandler(privateAdmissionRepo)
 	deps.userRuntimeHandler = userRuntimeHandler
 	deps.chatAgentPickerHandler = chatAgentPickerHandler
 	deps.chatAttachmentHandler = chatAttachmentHandler

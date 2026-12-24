@@ -24,6 +24,28 @@ const (
 	HeaderExpectedInputRevision = "X-Mesh-Expected-Input-Revision"
 )
 
+// HasResultFence identifies requests opting into result-write preconditions.
+func HasResultFence(c echo.Context) bool {
+	h := c.Request().Header
+	return strings.TrimSpace(h.Get(HeaderCheckoutToken)) != "" ||
+		strings.TrimSpace(h.Get(HeaderCheckoutSessionID)) != "" ||
+		strings.TrimSpace(h.Get(HeaderCheckoutGeneration)) != "" ||
+		strings.TrimSpace(h.Get(HeaderExpectedInputRevision)) != ""
+}
+
+// checkoutBoundFenceFromRequest also binds a presented token to the authenticated
+// actor on routes where a checkout represents the current agent's authority.
+func checkoutBoundFenceFromRequest(c echo.Context, taskID uuid.UUID) (*domain.ResultFence, error) {
+	fence, err := resultFenceFromRequest(c, taskID)
+	if fence != nil {
+		fence.RequireHolder = true
+		if _, actorType := actorctx.FromContext(c.Request().Context()); actorType != domain.ActorTypeAgent {
+			fence.Holder = uuid.Nil
+		}
+	}
+	return fence, err
+}
+
 // resultFenceFromRequest reads the optional precondition of a result write.
 // No header: nil, the route behaves as before. A lock is named by the token,
 // or by session id + generation (both, as for extend and release); the

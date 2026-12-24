@@ -239,7 +239,7 @@ func TestSetMemberDisplayName_FillsInAnUnownedName(t *testing.T) {
 	ctx := context.Background()
 	ws := uuid.New()
 
-	// Exactly Pavel's population: provisioned, never named.
+	// Exactly this member's population: provisioned, never named.
 	member, err := svc.AddMemberWithCreate(ctx, ws, "mail-kmv21@yandex.ru", "", domain.RoleMember, "StrongP4ss", uuid.Nil)
 	require.NoError(t, err)
 	require.True(t, member.User.NameIsPlaceholder())
@@ -268,15 +268,15 @@ func TestSetMemberDisplayName_RefusesANameItsOwnerChose(t *testing.T) {
 	ws := uuid.New()
 
 	self := &domain.User{
-		ID: uuid.New(), Email: "pavel@venture-crew.com", Name: "Pavel",
-		Username: "pavel", IsActive: true, DisplayNameSelfSet: true,
+		ID: uuid.New(), Email: "owner@example.invalid", Name: "Owner",
+		Username: "owner", IsActive: true, DisplayNameSelfSet: true,
 	}
 	userRepo.AddUser(ws, self)
 	require.NoError(t, memberRepo.Create(ctx, &domain.WorkspaceMember{
 		ID: uuid.New(), WorkspaceID: ws, UserID: self.ID, Role: domain.RoleMember,
 	}))
 
-	err := svc.SetMemberDisplayName(ctx, ws, self.ID, "Not Pavel")
+	err := svc.SetMemberDisplayName(ctx, ws, self.ID, "Not Owner")
 	require.Error(t, err)
 
 	var apiErr *apierror.Error
@@ -285,7 +285,7 @@ func TestSetMemberDisplayName_RefusesANameItsOwnerChose(t *testing.T) {
 
 	stored, err := userRepo.GetByID(ctx, self.ID)
 	require.NoError(t, err)
-	assert.Equal(t, "Pavel", stored.Name, "the refusal must leave the name untouched")
+	assert.Equal(t, "Owner", stored.Name, "the refusal must leave the name untouched")
 }
 
 // The route is /workspaces/:ws_id/members/:user_id and the middleware has

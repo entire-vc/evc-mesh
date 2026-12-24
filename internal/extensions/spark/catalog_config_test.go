@@ -27,15 +27,33 @@ func TestCatalogConfig_DisabledSparkStillServesCatalog(t *testing.T) {
 }
 
 func TestCatalogConfig_NoRowNoStoreOrNoURLUsesDefaultWithoutCounter(t *testing.T) {
-	for name, p := range map[string]*spark.Provider{
-		"no row":   newProvider(nil, inst{}),
-		"no store": newProvider(nil, nil),
-		"no url":   newProvider(nil, catalogInst(true, map[string]any{"catalog_install_counter": true})),
-	} {
-		cfg := p.CatalogConfig(context.Background())
-		require.Equal(t, spark.DefaultCatalogURL, cfg.URL, name)
-		require.False(t, cfg.CounterOn, name)
-	}
+	t.Run("unset env defaults empty", func(t *testing.T) {
+		t.Setenv(spark.DefaultCatalogURLEnv, "")
+		require.Empty(t, spark.DefaultCatalogURL())
+		for name, p := range map[string]*spark.Provider{
+			"no row":   newProvider(nil, inst{}),
+			"no store": newProvider(nil, nil),
+			"no url":   newProvider(nil, catalogInst(true, map[string]any{"catalog_install_counter": true})),
+		} {
+			cfg := p.CatalogConfig(context.Background())
+			require.Empty(t, cfg.URL, name)
+			require.False(t, cfg.CounterOn, name)
+		}
+	})
+
+	t.Run("env override provides fallback without counter", func(t *testing.T) {
+		t.Setenv(spark.DefaultCatalogURLEnv, "  https://catalog.example.test  ")
+		require.Equal(t, "https://catalog.example.test", spark.DefaultCatalogURL())
+		for name, p := range map[string]*spark.Provider{
+			"no row":   newProvider(nil, inst{}),
+			"no store": newProvider(nil, nil),
+			"no url":   newProvider(nil, catalogInst(true, map[string]any{"catalog_install_counter": true})),
+		} {
+			cfg := p.CatalogConfig(context.Background())
+			require.Equal(t, "https://catalog.example.test", cfg.URL, name)
+			require.False(t, cfg.CounterOn, name)
+		}
+	})
 }
 
 func TestCatalogConfig_WorkspaceSettingsDoNotChangeIt(t *testing.T) {

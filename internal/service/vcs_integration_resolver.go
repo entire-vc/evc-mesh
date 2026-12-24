@@ -3,12 +3,14 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"log/slog"
 
 	"github.com/google/uuid"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
 	"github.com/entire-vc/evc-mesh/internal/extensions/secretstore"
+	githubapi "github.com/entire-vc/evc-mesh/internal/integration/github"
+	gitlabapi "github.com/entire-vc/evc-mesh/internal/integration/gitlab"
 	"github.com/entire-vc/evc-mesh/internal/repository"
 )
 
@@ -25,7 +27,7 @@ type GitHubIntegrationConfig struct {
 
 // GitLabIntegrationConfig is the shape stored in IntegrationConfig.Config
 // for provider="gitlab". BaseURL is plaintext (it is not a secret — it is
-// the self-hosted instance's URL, e.g. "https://gitlab.example.invalid"); Token and
+// the self-hosted instance's URL, e.g. "https://git.example.invalid"); Token and
 // WebhookSecret are encrypted the same way GitHubIntegrationConfig's are.
 type GitLabIntegrationConfig struct {
 	BaseURL       string `json:"base_url,omitempty"`
@@ -70,7 +72,7 @@ func decodeGitHubIntegration(cfg *domain.IntegrationConfig) (parsed GitHubIntegr
 			// A degraded store is not "no secret": refuse the row instead of
 			// handing out an empty credential as a usable config. disabled=true
 			// makes callers refuse rather than fall through to env.
-			log.Printf("[vcs-integration] Token unavailable: %s", reason)
+			slog.Warn("vcs integration: token unavailable", "provider", "github", "reason", reason)
 			return GitHubIntegrationConfig{}, false, true
 		}
 		parsed.Token = plain
@@ -80,7 +82,7 @@ func decodeGitHubIntegration(cfg *domain.IntegrationConfig) (parsed GitHubIntegr
 		if reason != "" {
 			// A degraded store is not "no secret": refuse the row instead of
 			// handing out an empty credential as a usable config.
-			log.Printf("[vcs-integration] WebhookSecret unavailable: %s", reason)
+			slog.Warn("vcs integration: webhook secret unavailable", "provider", "github", "reason", reason)
 			return GitHubIntegrationConfig{}, false, true
 		}
 		parsed.WebhookSecret = plain
@@ -112,7 +114,7 @@ func decodeGitLabIntegration(cfg *domain.IntegrationConfig) (parsed GitLabIntegr
 		if reason != "" {
 			// A degraded store is not "no secret": refuse the row instead of
 			// handing out an empty credential as a usable config.
-			log.Printf("[vcs-integration] Token unavailable: %s", reason)
+			slog.Warn("vcs integration: token unavailable", "provider", "gitlab", "reason", reason)
 			return GitLabIntegrationConfig{}, false, true
 		}
 		parsed.Token = plain
@@ -122,7 +124,7 @@ func decodeGitLabIntegration(cfg *domain.IntegrationConfig) (parsed GitLabIntegr
 		if reason != "" {
 			// A degraded store is not "no secret": refuse the row instead of
 			// handing out an empty credential as a usable config.
-			log.Printf("[vcs-integration] WebhookSecret unavailable: %s", reason)
+			slog.Warn("vcs integration: webhook secret unavailable", "provider", "gitlab", "reason", reason)
 			return GitLabIntegrationConfig{}, false, true
 		}
 		parsed.WebhookSecret = plain
@@ -181,6 +183,7 @@ type VCSIntegrationResolver struct {
 // set, it decides what governs GitHub (workspace row, instance level, off) and
 // the env fallback stops being read here.
 type GitHubExtension interface {
+	ResolveAPIConfig(ctx context.Context, workspaceID uuid.UUID) (token string, err error)
 	// ResolveConfig returns the decrypted token and webhook secret governing
 	// workspaceID and their source ("workspace" | "instance").
 	ResolveConfig(ctx context.Context, workspaceID uuid.UUID) (token, webhookSecret, source string, ok bool)
@@ -191,6 +194,7 @@ type GitHubExtension interface {
 // GitLabExtension is the GitLab extension's view of its own configuration; the
 // GitLab counterpart of GitHubExtension.
 type GitLabExtension interface {
+	ResolveAPIConfig(ctx context.Context, workspaceID uuid.UUID) (baseURL, token string, err error)
 	// ResolveConfig returns the decrypted base URL, token and webhook secret
 	// governing workspaceID and their source ("workspace" | "instance").
 	ResolveConfig(ctx context.Context, workspaceID uuid.UUID) (baseURL, token, webhookSecret, source string, ok bool)
@@ -217,6 +221,38 @@ func NewVCSIntegrationResolver(repo repository.IntegrationRepository, env VCSEnv
 	return &VCSIntegrationResolver{repo: repo, env: env}
 }
 
+// GitHubWaitChecker builds a live PR checker from API credentials only.
+func (r *VCSIntegrationResolver) GitHubWaitChecker(ctx context.Context, workspaceID uuid.UUID) (githubapi.PullRequestChecker, error) {
+	var token string
+	var err error
+	if r.gh != nil {
+		token, err = r.gh.ResolveAPIConfig(ctx, workspaceID)
+	} else {
+		cfg, _, _ := r.ResolveGitHub(ctx, workspaceID)
+		token = cfg.Token
+	}
+	if err != nil || token == "" {
+		return nil, err
+	}
+	return githubapi.NewClient(token), nil
+}
+
+// GitLabWaitChecker is the GitLab counterpart of GitHubWaitChecker.
+func (r *VCSIntegrationResolver) GitLabWaitChecker(ctx context.Context, workspaceID uuid.UUID) (gitlabapi.MergeRequestChecker, error) {
+	var baseURL, token string
+	var err error
+	if r.gl != nil {
+		baseURL, token, err = r.gl.ResolveAPIConfig(ctx, workspaceID)
+	} else {
+		cfg, _, _ := r.ResolveGitLab(ctx, workspaceID)
+		baseURL, token = cfg.BaseURL, cfg.Token
+	}
+	if err != nil || baseURL == "" || token == "" {
+		return nil, err
+	}
+	return gitlabapi.NewClient(baseURL, token), nil
+}
+
 // ResolveGitHub returns the GitHub config governing workspaceID right now,
 // and where it came from ("workspace" | "env"), or ok=false when neither a
 // workspace row nor env supplies anything usable — the provider is
@@ -237,7 +273,7 @@ func (r *VCSIntegrationResolver) ResolveGitHub(ctx context.Context, workspaceID 
 	if r.repo != nil {
 		row, err := r.repo.GetByProvider(ctx, workspaceID, domain.IntegrationProviderGitHub)
 		if err != nil {
-			log.Printf("[vcs-integration] github lookup failed for workspace %s: %v — falling back to env", workspaceID, err)
+			slog.Warn("vcs integration: github lookup failed, falling back to env", "workspace_id", workspaceID, "error", err)
 		} else if parsed, usable, disabled := decodeGitHubIntegration(row); usable {
 			return parsed, "workspace", true
 		} else if disabled {
@@ -270,7 +306,7 @@ func (r *VCSIntegrationResolver) ResolveGitLab(ctx context.Context, workspaceID 
 	if r.repo != nil {
 		row, err := r.repo.GetByProvider(ctx, workspaceID, domain.IntegrationProviderGitLab)
 		if err != nil {
-			log.Printf("[vcs-integration] gitlab lookup failed for workspace %s: %v — falling back to env", workspaceID, err)
+			slog.Warn("vcs integration: gitlab lookup failed, falling back to env", "workspace_id", workspaceID, "error", err)
 		} else if parsed, usable, disabled := decodeGitLabIntegration(row); usable {
 			return parsed, "workspace", true
 		} else if disabled {
@@ -310,7 +346,7 @@ func (r *VCSIntegrationResolver) GitHubWebhookSecrets(ctx context.Context) (secr
 	if r.repo != nil {
 		rows, err := r.repo.ListByProvider(ctx, domain.IntegrationProviderGitHub)
 		if err != nil {
-			log.Printf("[vcs-integration] github list failed: %v — falling back to env", err)
+			slog.Warn("vcs integration: github list failed, falling back to env", "error", err)
 		} else {
 			// A row only takes the provider away from env if it is
 			// informative — usable (governs it, contributes its secret) or
@@ -360,7 +396,7 @@ func (r *VCSIntegrationResolver) GitLabWebhookSecrets(ctx context.Context) (secr
 	if r.repo != nil {
 		rows, err := r.repo.ListByProvider(ctx, domain.IntegrationProviderGitLab)
 		if err != nil {
-			log.Printf("[vcs-integration] gitlab list failed: %v — falling back to env", err)
+			slog.Warn("vcs integration: gitlab list failed, falling back to env", "error", err)
 		} else {
 			owned := false
 			for i := range rows {

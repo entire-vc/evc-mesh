@@ -25,6 +25,7 @@ import (
 // UIContextSigner is what the handler needs of the instance signing service.
 type UIContextSigner interface {
 	Issue(ctx context.Context, c uictx.Claims) (string, time.Time, error)
+	IssueTokenLedgerBenchmark(ctx context.Context, userID, workspaceID uuid.UUID) (string, time.Time, error)
 	JWKS(ctx context.Context) ([]byte, error)
 }
 

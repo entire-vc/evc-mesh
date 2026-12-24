@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -13,7 +13,7 @@ import (
 	"github.com/lib/pq"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/internal/themes"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
@@ -74,26 +74,9 @@ type NotificationService interface {
 	MarkAllRead(ctx context.Context, userID uuid.UUID) error
 }
 
-// notificationRepository is the slice of *postgres.NotificationRepo this service
-// uses. It is named as an interface so that dispatch — the code that decides who
-// is told the contents of a comment — can be tested against a stranger without a
-// database standing by to make the point.
-type notificationRepository interface {
-	GetPreferencesByWorkspace(ctx context.Context, workspaceID uuid.UUID) ([]domain.NotificationPreference, error)
-	FilterWorkspaceMembers(ctx context.Context, workspaceID uuid.UUID, userIDs []uuid.UUID) (map[uuid.UUID]bool, error)
-	FilterProjectReaders(ctx context.Context, workspaceID, projectID uuid.UUID, userIDs []uuid.UUID) (map[uuid.UUID]bool, error)
-	CreateNotification(ctx context.Context, n *domain.Notification) error
-	GetPreferencesByUser(ctx context.Context, userID uuid.UUID) ([]domain.NotificationPreference, error)
-	UpsertPreference(ctx context.Context, pref *domain.NotificationPreference) error
-	DeletePreferenceForUser(ctx context.Context, id, userID uuid.UUID) (int64, error)
-	ListUnread(ctx context.Context, userID uuid.UUID, limit int) ([]domain.Notification, error)
-	CountUnread(ctx context.Context, userID uuid.UUID) (int, error)
-	MarkRead(ctx context.Context, userID uuid.UUID, ids []uuid.UUID) error
-	MarkAllRead(ctx context.Context, userID uuid.UUID) error
-}
-
-// *postgres.NotificationRepo is the only production implementation.
-var _ notificationRepository = (*postgres.NotificationRepo)(nil)
+// notificationRepository is the slice of repository.NotificationRepository this
+// service uses.
+type notificationRepository = repository.NotificationRepository
 
 // userEmailLookup is the slice of *postgres.UserRepo the email channel needs:
 // the account address to fall back to when a subscriber has not set a custom
@@ -212,7 +195,7 @@ func (s *notificationService) dispatch(event domain.NotificationEvent) {
 	// Load all enabled preferences for the workspace.
 	prefs, err := s.repo.GetPreferencesByWorkspace(bgCtx, event.WorkspaceID)
 	if err != nil {
-		log.Printf("[notification] failed to load preferences for workspace %s: %v", event.WorkspaceID, err)
+		slog.Warn("notification: failed to load preferences", "workspace_id", event.WorkspaceID, "error", err)
 		return
 	}
 
@@ -221,8 +204,11 @@ func (s *notificationService) dispatch(event domain.NotificationEvent) {
 	// here, before anyone's membership is looked up.
 	wide := scopeAllCandidates(prefs, event)
 	if !hasAudience(event) && len(wide) == 0 {
-		log.Printf("[notification] %s for workspace %s dropped: the event names no recipients, is not marked Broadcast and nobody subscribed with scope all (task %v)",
-			event.EventType, event.WorkspaceID, event.TaskID)
+		slog.Info("notification dropped: event names no recipients",
+			"event_type", event.EventType,
+			"workspace_id", event.WorkspaceID,
+			"task_id", slogUUID(event.TaskID),
+		)
 		return
 	}
 
@@ -236,8 +222,10 @@ func (s *notificationService) dispatch(event domain.NotificationEvent) {
 	if err != nil {
 		// Fail closed: an unanswerable membership question is not permission to
 		// send. A dropped notification is a nuisance; a leaked comment is not.
-		log.Printf("[notification] failed to resolve membership for workspace %s, delivering nothing: %v",
-			event.WorkspaceID, err)
+		slog.Warn("notification: failed to resolve workspace membership, delivering nothing",
+			"workspace_id", event.WorkspaceID,
+			"error", err,
+		)
 		return
 	}
 
@@ -283,7 +271,7 @@ func (s *notificationService) dispatch(event domain.NotificationEvent) {
 		}
 
 		if err := s.repo.CreateNotification(bgCtx, n); err != nil {
-			log.Printf("[notification] failed to create notification for user %s: %v", p.UserID, err)
+			slog.Warn("notification: failed to create notification", "user_id", *p.UserID, "error", err)
 		}
 	}
 
@@ -323,7 +311,7 @@ func (s *notificationService) dispatch(event domain.NotificationEvent) {
 			userID := *p.UserID
 			go func() {
 				if err := s.pushService.SendToUser(context.Background(), userID, event.WorkspaceID, pushPayload); err != nil {
-					log.Printf("[push] SendToUser error for %s: %v", userID, err)
+					slog.Warn("push: SendToUser failed", "user_id", userID, "error", err)
 				}
 			}()
 		}
@@ -347,8 +335,11 @@ func (s *notificationService) dispatch(event domain.NotificationEvent) {
 		// would-be recipients keeps this to one line per dispatch instead of
 		// one per subscriber.
 		if n := subscriberCountForChannel(prefs, "email", aud); n > 0 {
-			log.Printf("[notification][email] channel unavailable on this instance (no SMTP configured) — %d subscriber(s) to %s in workspace %s were not emailed",
-				n, event.EventType, event.WorkspaceID)
+			slog.Warn("notification email channel unavailable: no SMTP configured",
+				"subscribers", n,
+				"event_type", event.EventType,
+				"workspace_id", event.WorkspaceID,
+			)
 		}
 	} else {
 		sentTo := make(map[uuid.UUID]bool)
@@ -369,27 +360,48 @@ func (s *notificationService) dispatch(event domain.NotificationEvent) {
 			go func(prefConfig json.RawMessage) {
 				addr, err := s.resolveEmailAddress(context.Background(), userID, prefConfig)
 				if err != nil {
-					log.Printf("[notification][email] NOT DELIVERED: no usable address for user %s (event %s, workspace %s): %v",
-						userID, event.EventType, event.WorkspaceID, err)
+					slog.Warn("notification email not delivered: no usable address",
+						"user_id", userID,
+						"event_type", event.EventType,
+						"workspace_id", event.WorkspaceID,
+						"error", err,
+					)
 					return
 				}
 				locale := s.recipientLocale(context.Background(), event.WorkspaceID, userID)
 				title, text := renderEventText(locale, event)
 				body := buildNotificationEmail(locale, title, text, taskURL, s.emailBrand(context.Background()))
-				if err := s.emailSvc.SendNotification(context.Background(), addr, title, body); err != nil {
+				switch err := s.emailSvc.SendNotification(context.Background(), addr, title, body); {
+				case errors.Is(err, ErrEmailSyntheticDomain):
+					slog.Info("notification email suppressed: synthetic/reserved domain",
+						"to", addr,
+						"user_id", userID,
+						"event_type", event.EventType,
+						"workspace_id", event.WorkspaceID,
+					)
+				case err != nil:
 					// The address is logged deliberately: the failures this line
 					// exists to diagnose (a rejected sender, a typo'd custom
 					// address, a bounce) are unreadable without knowing which
 					// recipient the server refused.
-					log.Printf("[notification][email] NOT DELIVERED: send to %s failed for user %s (event %s, workspace %s): %v",
-						addr, userID, event.EventType, event.WorkspaceID, err)
-				} else {
+					slog.Warn("notification email not delivered: send failed",
+						"to", addr,
+						"user_id", userID,
+						"event_type", event.EventType,
+						"workspace_id", event.WorkspaceID,
+						"error", err,
+					)
+				default:
 					// The success side had no line at all until now
 					// (2026-09-06): "no error was logged" and "this code path never
 					// ran" produced byte-identical silence, which an independent
 					// verifier correctly refused to accept as proof of delivery.
-					log.Printf("[notification][email] delivered: event %s to user %s at %s (workspace %s)",
-						event.EventType, userID, addr, event.WorkspaceID)
+					slog.Info("notification email delivered",
+						"event_type", event.EventType,
+						"user_id", userID,
+						"to", addr,
+						"workspace_id", event.WorkspaceID,
+					)
 				}
 			}(p.Config)
 		}
@@ -412,7 +424,7 @@ func (s *notificationService) dispatch(event domain.NotificationEvent) {
 	default:
 		integration, err := s.telegramIntegrations.GetByProvider(bgCtx, event.WorkspaceID, domain.IntegrationProviderTelegram)
 		if err != nil {
-			log.Printf("[telegram] failed to load bot integration for workspace %s: %v", event.WorkspaceID, err)
+			slog.Warn("telegram: failed to load bot integration", "workspace_id", event.WorkspaceID, "error", err)
 			s.logTelegramUndeliverable(prefs, aud, "the workspace's bot integration could not be read")
 		} else if token, _, ok := decodeTelegramIntegration(integration); !ok {
 			s.logTelegramUndeliverable(prefs, aud, "this workspace has no active Telegram bot configured")
@@ -469,13 +481,22 @@ func (s *notificationService) dispatch(event domain.NotificationEvent) {
 							// from a transient failure and worth saying so: the
 							// subscription is being switched off, and the user
 							// will not find out from Telegram.
-							log.Printf("[notification][telegram] NOT DELIVERED: user %s has blocked the bot (event %s, workspace %s) — disabling their Telegram channel: %v",
-								userID, event.EventType, event.WorkspaceID, sendErr)
+							slog.Warn("notification telegram not delivered: user has blocked the bot, disabling channel",
+								"user_id", userID,
+								"event_type", event.EventType,
+								"workspace_id", event.WorkspaceID,
+								"error", sendErr,
+							)
 							s.disableTelegramForUser(context.Background(), event.WorkspaceID, userID)
 							return
 						}
-						log.Printf("[notification][telegram] NOT DELIVERED: send to chat %d failed for user %s (event %s, workspace %s): %v",
-							chatID, userID, event.EventType, event.WorkspaceID, sendErr)
+						slog.Warn("notification telegram not delivered: send failed",
+							"chat_id", chatID,
+							"user_id", userID,
+							"event_type", event.EventType,
+							"workspace_id", event.WorkspaceID,
+							"error", sendErr,
+						)
 						return
 					}
 					// The success side had no line at all, so "delivered" and
@@ -483,14 +504,21 @@ func (s *notificationService) dispatch(event domain.NotificationEvent) {
 					// check of the channel needed a person to confirm receipt
 					// No token, chat id or text here: the
 					// message_id Telegram assigned is the receipt.
-					log.Printf("[notification][telegram] delivered: event %s to user %s message_id %d (workspace %s)",
-						event.EventType, userID, messageID, event.WorkspaceID)
+					slog.Info("notification telegram delivered",
+						"event_type", event.EventType,
+						"user_id", userID,
+						"message_id", messageID,
+						"workspace_id", event.WorkspaceID,
+					)
 				}()
 			}
 
 			if unbound > 0 {
-				log.Printf("[notification][telegram] NOT DELIVERED: %d subscriber(s) to %s in workspace %s have not completed /start — no chat is bound to their account yet",
-					unbound, event.EventType, event.WorkspaceID)
+				slog.Warn("notification telegram not delivered: subscribers have not completed /start",
+					"subscribers", unbound,
+					"event_type", event.EventType,
+					"workspace_id", event.WorkspaceID,
+				)
 			}
 		}
 	}
@@ -521,8 +549,11 @@ func logUndeliverableTarget(
 	target := *event.TargetUserID
 
 	if !members[target] {
-		log.Printf("[notification] %s addressed to user %s was dropped: they are not a member of workspace %s",
-			event.EventType, target, event.WorkspaceID)
+		slog.Info("notification dropped: target is not a member of workspace",
+			"event_type", event.EventType,
+			"user_id", target,
+			"workspace_id", event.WorkspaceID,
+		)
 		return
 	}
 
@@ -536,8 +567,18 @@ func logUndeliverableTarget(
 		}
 	}
 
-	log.Printf("[notification] %s addressed to user %s in workspace %s reached no channel: they have no enabled preference for this event type",
-		event.EventType, target, event.WorkspaceID)
+	slog.Info("notification dropped: target reached no channel",
+		"event_type", event.EventType,
+		"user_id", target,
+		"workspace_id", event.WorkspaceID,
+	)
+}
+
+func slogUUID(id *uuid.UUID) string {
+	if id == nil {
+		return ""
+	}
+	return id.String()
 }
 
 // hasAudience reports whether the producer said who this event is for: one
@@ -669,8 +710,11 @@ func (s *notificationService) projectReaders(ctx context.Context, event domain.N
 	}
 	readers, err := s.repo.FilterProjectReaders(ctx, event.WorkspaceID, *event.ProjectID, ids)
 	if err != nil {
-		log.Printf("[notification] failed to resolve project access for %s in workspace %s, scope-all subscribers get nothing beyond their own tasks: %v",
-			event.EventType, event.WorkspaceID, err)
+		slog.Warn("notification: failed to resolve project access for scope-all subscribers",
+			"event_type", event.EventType,
+			"workspace_id", event.WorkspaceID,
+			"error", err,
+		)
 		return nil
 	}
 	return readers
@@ -691,8 +735,12 @@ func (s *notificationService) logTelegramUndeliverable(
 	if n == 0 {
 		return
 	}
-	log.Printf("[notification][telegram] NOT DELIVERED: %s — %d subscriber(s) to %s in workspace %s got nothing",
-		reason, n, aud.event.EventType, aud.event.WorkspaceID)
+	slog.Warn("notification telegram not delivered",
+		"reason", reason,
+		"subscribers", n,
+		"event_type", aud.event.EventType,
+		"workspace_id", aud.event.WorkspaceID,
+	)
 }
 
 // disableTelegramForUser turns off the telegram preference row for one user
@@ -704,7 +752,7 @@ func (s *notificationService) logTelegramUndeliverable(
 func (s *notificationService) disableTelegramForUser(ctx context.Context, workspaceID, userID uuid.UUID) {
 	prefs, err := s.repo.GetPreferencesByWorkspace(ctx, workspaceID)
 	if err != nil {
-		log.Printf("[telegram] failed to load preferences while disabling blocked channel for user %s: %v", userID, err)
+		slog.Warn("telegram: failed to load preferences while disabling blocked channel", "user_id", userID, "error", err)
 		return
 	}
 	for i := range prefs {
@@ -712,7 +760,7 @@ func (s *notificationService) disableTelegramForUser(ctx context.Context, worksp
 		if p.Channel == "telegram" && p.UserID != nil && *p.UserID == userID {
 			p.IsEnabled = false
 			if upsertErr := s.repo.UpsertPreference(ctx, p); upsertErr != nil {
-				log.Printf("[telegram] failed to disable channel for user %s after blocked bot: %v", userID, upsertErr)
+				slog.Warn("telegram: failed to disable channel after blocked bot", "user_id", userID, "error", upsertErr)
 			}
 			return
 		}
@@ -885,15 +933,15 @@ func (s *notificationService) TelegramReachable(ctx context.Context, workspaceID
 			// The case this whole probe exists for. Said in full, because the
 			// person reading it is in a browser and will not be reading the
 			// server log where the same explanation is waiting.
-			log.Printf("[notification][telegram] unreachable from this host (workspace %s): %v", workspaceID, err)
+			slog.Warn("notification telegram unreachable from this host", "workspace_id", workspaceID, "error", err)
 			return false, "This server cannot reach api.telegram.org. Telegram notifications will not be delivered until the api container is allowed outbound HTTPS (port 443) to api.telegram.org, or an HTTPS_PROXY is configured for it."
 		}
 		var apiErr *TelegramAPIError
 		if errors.As(err, &apiErr) {
-			log.Printf("[notification][telegram] bot token rejected for workspace %s: %v", workspaceID, err)
+			slog.Warn("notification telegram bot token rejected", "workspace_id", workspaceID, "error", err)
 			return false, "Telegram rejected this workspace's bot token. Reconnect the bot from the Integrations page."
 		}
-		log.Printf("[notification][telegram] reachability probe failed for workspace %s: %v", workspaceID, err)
+		slog.Warn("notification telegram reachability probe failed", "workspace_id", workspaceID, "error", err)
 		return false, "The Telegram bot could not be reached. Check the server logs for details."
 	}
 	return true, ""

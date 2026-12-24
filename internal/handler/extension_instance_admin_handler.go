@@ -104,7 +104,9 @@ type instanceOverviewItem struct {
 	SettingsSource  string `json:"settings_source"`
 	SettingsAt      string `json:"settings_updated_at,omitempty"`
 	// Workspaces is how many workspaces have it on; nil when not counted.
-	Workspaces *int `json:"enabled_workspaces,omitempty"`
+	Workspaces        *int                      `json:"enabled_workspaces,omitempty"`
+	CurrentProvenance *domain.PrivateProvenance `json:"current_provenance,omitempty"`
+	PrivatePending    bool                      `json:"private_pending,omitempty"`
 }
 
 type instanceOverviewResponse struct {
@@ -146,7 +148,7 @@ func (h *ExtensionInstanceAdminHandler) Overview(c echo.Context) error {
 			ID: rows[i].ExtensionID, Name: m.Name, Kind: m.Kind, Source: string(rows[i].Source), Version: rows[i].Version,
 			TrustLevel: string(rows[i].TrustLevel), Blocked: rows[i].Blocked, BlockedReason: rows[i].BlockedReason,
 			Allowed: domain.DefaultExtensionAllowed(string(rows[i].TrustLevel)), HasInstanceForm: m.Kind != themes.KindTheme && m.Levels.Instance && m.HasInstanceFields(),
-			SettingsSource: "none",
+			SettingsSource: "none", CurrentProvenance: rows[i].PrivateProvenance, PrivatePending: rows[i].PrivatePending,
 		}
 		if usage != nil {
 			n := usage[it.ID]

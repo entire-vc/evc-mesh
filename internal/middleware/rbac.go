@@ -72,7 +72,7 @@ const (
 
 // permissionMatrix maps a role name to the set of permissions it holds.
 // owner has all permissions.
-// admin mirrors owner for now (same as owner); add distinctions as product evolves.
+// admin holds all workspace permissions except PermDeleteWorkspace (owner-only).
 // member can create/update/delete tasks, comments, artifacts, events, and manage CF.
 // viewer has no write permissions (read-only access is handled at the route level).
 // agent can perform task/comment/artifact/event operations only.
@@ -100,27 +100,26 @@ var permissionMatrix = map[string]map[Permission]bool{
 		PermMemoryIndex:     true,
 	},
 	domain.RoleAdmin: {
-		// Admin has the same permissions as owner.
-		PermDeleteWorkspace: true,
-		PermManageMembers:   true,
-		PermCreateProject:   true,
-		PermDeleteProject:   true,
-		PermRegisterAgent:   true,
-		PermDeleteAgent:     true,
-		PermCreateTask:      true,
-		PermUpdateTask:      true,
-		PermDeleteTask:      true,
-		PermAddComment:      true,
-		PermUploadArtifact:  true,
-		PermPublishEvent:    true,
-		PermManageCF:        true,
-		PermExportAuditLog:  true,
-		PermManageWebhooks:  true,
-		PermManageRules:     true,
-		PermManageSecrets:   true,
-		PermManageProject:   true,
-		PermWriteMemory:     true,
-		PermMemoryIndex:     true,
+		// Admin holds all workspace permissions except PermDeleteWorkspace (owner-only).
+		PermManageMembers:  true,
+		PermCreateProject:  true,
+		PermDeleteProject:  true,
+		PermRegisterAgent:  true,
+		PermDeleteAgent:    true,
+		PermCreateTask:     true,
+		PermUpdateTask:     true,
+		PermDeleteTask:     true,
+		PermAddComment:     true,
+		PermUploadArtifact: true,
+		PermPublishEvent:   true,
+		PermManageCF:       true,
+		PermExportAuditLog: true,
+		PermManageWebhooks: true,
+		PermManageRules:    true,
+		PermManageSecrets:  true,
+		PermManageProject:  true,
+		PermWriteMemory:    true,
+		PermMemoryIndex:    true,
 	},
 	domain.RoleMember: {
 		PermCreateProject:  true,
@@ -140,21 +139,30 @@ var permissionMatrix = map[string]map[Permission]bool{
 
 // agentPerms defines which permissions agents (authenticated via X-Agent-Key) hold.
 // Agents can perform task/comment/artifact/event operations and manage workspace rules.
-// PermManageRules is included so that designated lead agents (e.g. Gary) can apply
+// PermManageRules is included so that designated lead agents can apply
 // gate rules (capacity_limit, transition_gate) without requiring a human JWT.
 //
-// PermMemoryIndex is included deliberately: the fleet's
+// PermMemoryIndex is included deliberately (task 440358b6): the fleet's
 // mesh-embed-backfill.sh and rechunk-prod-corpus.sh scripts call the
 // memory-maintenance routes (reindex, backfill-chunks, rechunk-stale,
 // backfill-doc-index) under X-Agent-Key, and those routes moved from
 // connectorRBAC to rbac() so a human viewer can no longer reach them.
-// (The hourly vc.entire.memory-reindex launchd job is unrelated: it runs
-// reindex-memory-index.py, which rewrites local MEMORY.md hot/cold shards
-// and never calls these HTTP routes.) Adding this here is not a privilege
-// escalation for any workspace member: an agent identity is only ever
-// minted by a human admin (PermRegisterAgent), so granting an agent this
-// permission does not hand it to anyone who couldn't already register an
+// (Local shard reindexing cron jobs are unrelated: they rewrite local
+// MEMORY.md hot/cold shards and never call these HTTP routes.) Adding this here
+// is not a privilege escalation for any workspace member: an agent identity is
+// only ever minted by a human admin (PermRegisterAgent), so granting an agent
+// this permission does not hand it to anyone who couldn't already register an
 // agent to get it.
+//
+// Scoping note: domain.Agent currently has no structured role/capability or
+// is_lead column in the database (agents.role is a free-form team profile
+// string, agents.capabilities carries mixed legacy shapes, and
+// agent_workspace_grants.role defaults to member while only enforcing viewer
+// read-only mode via IsReadOnlyAgent). Narrowing PermManageRules or
+// PermMemoryIndex out of agentPerms (e.g. via a dedicated RequireAgentRole
+// guard) requires an explicit agent-role schema migration and grant backfill
+// in a follow-up so existing X-Agent-Key maintenance jobs and lead agents are
+// not disrupted.
 var agentPerms = map[Permission]bool{
 	PermCreateTask:     true,
 	PermUpdateTask:     true,
@@ -177,6 +185,11 @@ var agentPerms = map[Permission]bool{
 func RequirePermission(perm Permission, memberRepo repository.WorkspaceMemberRepository) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
+			// A personal API token never holds the account-level permissions,
+			// whatever its user's role (see userPATForbiddenPermissions).
+			if denied, err := userPATPermissionDenied(c, perm); denied {
+				return err
+			}
 			// --- Agents: fast-path, no DB lookup — EXCEPT an OAuth connector
 			// (mot_ token, MCP-OAuth 1/5), which costs one extra SELECT to
 			// clamp its permissions to the consenting user's CURRENT
@@ -306,7 +319,9 @@ func RequireSelfUserOrPermission(userIDParam string, perm Permission, memberRepo
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		guarded := fallback(next)
 		return func(c echo.Context) error {
-			if authType, _ := c.Get(ContextKeyAuthType).(string); authType == AuthTypeUser {
+			// A personal API token is not "self": it goes through the permission
+			// check like any other credential.
+			if authType, _ := c.Get(ContextKeyAuthType).(string); authType == AuthTypeUser && !IsUserPAT(c) {
 				if callerID, err := GetUserID(c); err == nil {
 					if targetID, perr := uuid.Parse(c.Param(userIDParam)); perr == nil && targetID == callerID {
 						return next(c)
@@ -401,6 +416,9 @@ func chatSessionMemoryWrite(c echo.Context, perm Permission) bool {
 func RequireConnectorPermission(perm Permission, memberRepo repository.WorkspaceMemberRepository, ownsWorkspace WorkspaceOwnerCheck) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
+			if denied, err := userPATPermissionDenied(c, perm); denied {
+				return err
+			}
 			if IsAgent(c) {
 				// Same viewer bar as RequirePermission.
 				if IsReadOnlyAgent(c) && !hasPermission(domain.RoleViewer, perm) {

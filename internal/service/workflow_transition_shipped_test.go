@@ -100,8 +100,8 @@ func TestAuthorIfMergedShipped_ReviewSubjectLinkIgnored(t *testing.T) {
 }
 
 func TestGitLabLinkMetadata(t *testing.T) {
-	assert.JSONEq(t, `{"head_sha":""}`, string(gitLabLinkMetadata("")))
-	assert.JSONEq(t, `{"head_sha":"abc"}`, string(gitLabLinkMetadata(" abc ")))
+	assert.JSONEq(t, `{"head_sha":""}`, string(gitLabLinkMetadata("", "")))
+	assert.JSONEq(t, `{"head_sha":"abc"}`, string(gitLabLinkMetadata(" abc ", "")))
 }
 
 // End to end through MoveTask: the gate reads the card's links from the repo

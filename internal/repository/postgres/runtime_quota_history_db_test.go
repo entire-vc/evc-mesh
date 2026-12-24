@@ -183,7 +183,11 @@ func TestRuntimeQuotaHourlyHistory(t *testing.T) {
 		from, to := hour.Add(-time.Hour), time.Now()
 		data, err := f.repo.QuotaAnalytics(ctx, f.owner, f.ownerActor, "week", from, to)
 		require.NoError(t, err)
-		require.Equal(t, []QuotaPoolRef{{"long-window", "provider-a"}, {"reserve-window", "provider-a"}, {"shared-window", "provider-a"}}, data.Pools)
+		require.Equal(t, []QuotaPoolRef{
+			{Pool: "long-window", Provider: "provider-a"},
+			{Pool: "reserve-window", Provider: "provider-a"},
+			{Pool: "shared-window", Provider: "provider-a"},
+		}, data.Pools)
 		require.NotEmpty(t, data.History)
 		for _, h := range data.History {
 			require.NotEqual(t, "shared-window", h.Pool, "only the asked window")

@@ -13,8 +13,8 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import type { DocViewActions, DocViewData, DocViewView } from "@/core/slots/types";
 
-// Labels are a direct translation of the product owner's own directive — not gated by the
-// visible-copy approval this feature's dialog text is still waiting on (§1r.A, an internal rule).
+// Labels are a direct translation of product copy directive (2026-09-02) — not gated by the
+// visible-copy approval this feature's dialog text is still waiting on (§1r.A).
 const EXPORT_FORMATS = [
   ["pdf", "export.asPdf"],
   ["md", "export.asMarkdown"],

@@ -1119,7 +1119,7 @@ func (m *MockTaskStatusRepository) GetByID(_ context.Context, id uuid.UUID) (*do
 	return s, nil
 }
 
-func (m *MockTaskStatusRepository) Update(_ context.Context, s *domain.TaskStatus) error {
+func (m *MockTaskStatusRepository) Update(_ context.Context, s *domain.TaskStatus, _ ...bool) error {
 	if m.errToReturn != nil {
 		return m.errToReturn
 	}

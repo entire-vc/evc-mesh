@@ -6,10 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"testing"
 
 	"github.com/labstack/echo/v4"
@@ -95,8 +94,9 @@ func runAgentKeyMiddleware(t *testing.T, build func(*mockAgentService) echo.Midd
 func TestAgentKeyMiddlewares_BackendErrorLogOmitsKey(t *testing.T) {
 	const key = "agk_my-workspace_abcdefghijklmnopqrstuvwxyz123456"
 	var logBuf bytes.Buffer
-	log.SetOutput(&logBuf)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	leaky := fmt.Errorf("query prefix=abcdefgh key=%q: conn refused", key)
 	rec, _ := runAgentKeyMiddleware(t, func(s *mockAgentService) echo.MiddlewareFunc { return AgentKeyAuth(s, nil) }, leaky)
@@ -121,8 +121,9 @@ func TestAgentKeyMiddlewares_BackendErrorLogOmitsKey(t *testing.T) {
 // The request id stands in for the slug: it ties the log line to the access log.
 func TestAuthBackendUnavailableJSON_LogsRequestID(t *testing.T) {
 	var logBuf bytes.Buffer
-	log.SetOutput(&logBuf)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	rec := httptest.NewRecorder()
 	c := newEchoContext(httptest.NewRequest(http.MethodGet, "/api/v1/tasks", http.NoBody), rec)

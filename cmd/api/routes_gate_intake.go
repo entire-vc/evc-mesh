@@ -17,6 +17,9 @@ import (
 // required by RequireGateIntakePrincipal. No `idempotent` middleware: the
 // approval receipt written with the card is the idempotency, without a TTL.
 func registerGateIntakeRoutes(deps *apiDeps) {
+	if deps == nil || deps.cfg == nil || !deps.cfg.GateIntake.Enabled() {
+		return
+	}
 	svc := service.NewGateIntakeService(postgres.NewGateIntakeRepo(deps.db), deps.taskService, deps.taskStatusRepo)
 	gateIntakeHandler := handler.NewGateIntakeHandler(svc)
 	e := deps.e

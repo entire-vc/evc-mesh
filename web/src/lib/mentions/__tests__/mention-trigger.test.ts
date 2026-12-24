@@ -35,16 +35,16 @@ describe("findMentionTrigger", () => {
   });
 
   it("closes on whitespace", () => {
-    expect(findMentionTrigger("@pavel and then", 15)).toBeNull();
+    expect(findMentionTrigger("@owner and then", 15)).toBeNull();
   });
 
   it("closes on a second @", () => {
-    expect(findMentionTrigger("@pavel@", 7)).toBeNull();
+    expect(findMentionTrigger("@owner@", 7)).toBeNull();
   });
 
   it("reads the text before the caret, not the whole box", () => {
     // Caret parked mid-sentence: the trailing text is somebody else's words.
-    expect(findMentionTrigger("@dae and @pavel", 4)).toEqual({ start: 0, query: "dae" });
+    expect(findMentionTrigger("@dae and @owner", 4)).toEqual({ start: 0, query: "dae" });
   });
 
   it("is null when there is no @ at all", () => {
@@ -62,16 +62,16 @@ describe("applyMentionInsertion", () => {
   });
 
   it("keeps the text after the caret", () => {
-    const trigger = { start: 0, query: "pav" };
-    const out = applyMentionInsertion("@pav — what do you think?", trigger, 4, "pavel");
-    expect(out.value).toBe("@pavel  — what do you think?");
+    const trigger = { start: 0, query: "own" };
+    const out = applyMentionInsertion("@own — what do you think?", trigger, 4, "owner");
+    expect(out.value).toBe("@owner  — what do you think?");
     expect(out.caret).toBe(7);
   });
 
   it("completes a bare @ into a whole mention", () => {
     const trigger = { start: 0, query: "" };
-    expect(applyMentionInsertion("@", trigger, 1, "pavel")).toEqual({
-      value: "@pavel ",
+    expect(applyMentionInsertion("@", trigger, 1, "owner")).toEqual({
+      value: "@owner ",
       caret: 7,
     });
   });

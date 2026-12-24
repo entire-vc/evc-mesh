@@ -11,9 +11,9 @@ import { ApiRequestError } from "@/lib/api";
 import { SchemaForm } from "@/components/extensions/schema-form";
 import { evalVisibleIf } from "@/components/extensions/schema-form/visibility";
 import { validate } from "@/components/extensions/schema-form/validate";
-import { buildPayload } from "@/components/extensions/schema-form/state";
+import { buildPayload, initialState } from "@/components/extensions/schema-form/state";
 import { resolveSchema } from "@/components/extensions/schema-form/resolve";
-import type { FieldSchema } from "@/components/extensions/schema-form";
+import type { FieldSchema, Values } from "@/components/extensions/schema-form";
 import gitlab from "../../__fixtures__/gitlab.json";
 import telegram from "../../__fixtures__/telegram.json";
 import widgets from "../../__fixtures__/widgets.json";
@@ -310,6 +310,120 @@ describe("SchemaForm from a manifest (no hand-written fields)", () => {
   it("Keep: x-help is shown for the secret", () => {
     form(keep, "workspace");
     expect(screen.getByText("Выдаётся Keep при подключении")).toBeTruthy();
+  });
+});
+
+describe("optional object groups", () => {
+  const schema: FieldSchema = {
+    type: "object",
+    properties: {
+      name: { type: "string", title: "Binding name" },
+      inference: {
+        type: "object",
+        title: "Inference",
+        required: ["task_id", "writer_agent_id"],
+        properties: {
+          task_id: { type: "string", title: "Task ID" },
+          writer_agent_id: { type: "string", title: "Writer agent ID" },
+        },
+      },
+    },
+  };
+  const binding = { name: "Ordinary binding" };
+  const inference = { task_id: "task-1", writer_agent_id: "agent-1" };
+  const save = () => fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  const task = () => screen.getByRole("textbox", { name: /Task ID/ });
+  const writer = () => screen.getByRole("textbox", { name: /Writer agent ID/ });
+
+  it("saves a binding with an untouched optional group", async () => {
+    expect(initialState(schema, binding).values).toEqual(binding);
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    render(<SchemaForm schema={schema} value={binding} onSubmit={onSubmit} />);
+    expect(task()).toHaveValue("");
+    expect(writer()).toHaveValue("");
+    save();
+    await screen.findByRole("status");
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith(binding);
+  });
+
+  it("omits a stored optional group when both fields are cleared", async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    render(<SchemaForm schema={schema} value={{ ...binding, inference }} onSubmit={onSubmit} />);
+    fireEvent.change(task(), { target: { value: "" } });
+    fireEvent.change(writer(), { target: { value: "" } });
+    save();
+    await screen.findByRole("status");
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith(binding);
+  });
+
+  it("marks the missing field, then saves both fields and loads them again", async () => {
+    let stored: Values = binding;
+    const onSubmit = vi.fn(async (settings: Values) => { stored = structuredClone(settings); });
+    const { unmount } = render(<SchemaForm schema={schema} value={stored} onSubmit={onSubmit} />);
+    fireEvent.change(task(), { target: { value: inference.task_id } });
+    save();
+    expect(writer()).toHaveAttribute("aria-invalid", "true");
+    expect(task()).not.toHaveAttribute("aria-invalid");
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    fireEvent.change(writer(), { target: { value: inference.writer_agent_id } });
+    save();
+    await screen.findByRole("status");
+    expect(onSubmit).toHaveBeenNthCalledWith(1, { ...binding, inference });
+
+    unmount();
+    render(<SchemaForm schema={schema} value={stored} onSubmit={onSubmit} />);
+    expect(task()).toHaveValue(inference.task_id);
+    expect(writer()).toHaveValue(inference.writer_agent_id);
+    save();
+    await screen.findByRole("status");
+    expect(onSubmit).toHaveBeenCalledTimes(2);
+    expect(onSubmit).toHaveBeenNthCalledWith(2, { ...binding, inference });
+  });
+
+  it("still requires the children of an untouched required group", () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    render(<SchemaForm schema={{ ...schema, required: ["inference"] }} onSubmit={onSubmit} />);
+    save();
+    expect(task()).toHaveAttribute("aria-invalid", "true");
+    expect(writer()).toHaveAttribute("aria-invalid", "true");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("keeps an optional group with a stored secret active without sending the mask", () => {
+    const schema: FieldSchema = {
+      type: "object",
+      properties: {
+        credentials: {
+          type: "object",
+          required: ["token", "account"],
+          properties: { token: { type: "string", "x-secret": true }, account: { type: "string" } },
+        },
+      },
+    };
+    const stored = { credentials: { token: "***" } };
+    const { values, secretsSet } = initialState(schema, stored);
+    expect(validate(schema, values, { secretsSet })).toEqual({ "credentials.account": { code: "required" } });
+    const ready = initialState(schema, { credentials: { ...stored.credentials, account: "account-1" } });
+    expect(validate(schema, ready.values, ready)).toEqual({});
+    expect(buildPayload(schema, ready.values, ready.secretsSet)).toEqual({ credentials: { account: "account-1" } });
+  });
+
+  it("preserves a false default in an optional group", () => {
+    const schema: FieldSchema = {
+      type: "object",
+      properties: {
+        group: {
+          type: "object",
+          required: ["enabled"],
+          properties: { enabled: { type: "boolean", default: false } },
+        },
+      },
+    };
+    const expected = { group: { enabled: false } };
+    const { values } = initialState(schema, {});
+    expect(values).toEqual(expected);
+    expect(buildPayload(schema, values)).toEqual(expected);
   });
 });
 

@@ -20,7 +20,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 
 	"github.com/jmoiron/sqlx"
@@ -33,10 +33,12 @@ func main() {
 	workspace := flag.String("workspace", postgres.ChatFixturesWorkspaceSlug, "workspace slug (only e2e-ci-sandbox is accepted)")
 	flag.Parse()
 	if flag.NArg() != 1 || (flag.Arg(0) != "seed" && flag.Arg(0) != "cleanup") {
-		log.Fatal("usage: chat-fixtures [--workspace e2e-ci-sandbox] seed|cleanup")
+		slog.Error("usage: chat-fixtures [--workspace e2e-ci-sandbox] seed|cleanup")
+		os.Exit(1)
 	}
 	if err := run(flag.Arg(0), *workspace); err != nil {
-		log.Fatalf("FAILED: %v", err)
+		slog.Error("chat-fixtures failed", "error", err)
+		os.Exit(1)
 	}
 }
 

@@ -105,6 +105,7 @@ var coreTypes = []WidgetType{
 	{ID: "cost-by-day", Category: "agents", Size: size(6, 4, 4, 3, 12, 8)},
 	{ID: "agent-leaderboard", Category: "agents", Size: size(6, 4, 3, 3, 12, 8)},
 	{ID: "agent-usage", Category: "agents", Size: size(12, 6, 6, 4, 12, 12), Settings: json.RawMessage(agentUsageSchema)},
+	{ID: "runner-quota", Category: "agents", Size: size(12, 8, 6, 4, 12, 12)},
 	// Аналитика задач
 	{ID: "metric", Category: "analytics", Size: size(3, 2, 2, 2, 6, 3), Settings: metricSchema()},
 	{ID: "tasks-breakdown", Category: "analytics", Size: size(6, 4, 4, 3, 12, 8),

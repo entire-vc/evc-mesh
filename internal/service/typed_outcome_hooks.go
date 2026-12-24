@@ -21,13 +21,13 @@ func TurnHooksFor(ts TaskService) TurnHooks {
 }
 
 // CheckHandoffAssignee runs assign_task's assignee checks (typed principal,
-// workspace tenancy, accepts assignments) and enrols the agent in the project.
-func (s *taskService) CheckHandoffAssignee(ctx context.Context, projectID, agentID uuid.UUID) error {
+// workspace tenancy, accepts assignments).
+func (s *taskService) CheckHandoffAssignee(ctx context.Context, taskID, projectID, agentID uuid.UUID) error {
 	return s.ensureAssigneeProjectMember(ctx, projectID, &agentID, domain.AssigneeTypeAgent)
 }
 
 // AfterTurn is best effort: the command is already committed.
-func (s *taskService) AfterTurn(ctx context.Context, taskID uuid.UUID, kind domain.TurnOutcomeKind) {
+func (s *taskService) AfterTurn(ctx context.Context, taskID uuid.UUID, kind domain.TurnOutcomeKind, activityRecorded bool) {
 	if s.ctxCacheInv != nil {
 		s.ctxCacheInv.Invalidate(ctx, taskID)
 	}
@@ -44,7 +44,7 @@ func (s *taskService) AfterTurn(ctx context.Context, taskID uuid.UUID, kind doma
 	// logActivity writes the audit row and publishes the same action to the
 	// event bus; a second publishTaskEvent here put every wait/next/hand_off
 	// into event_bus_messages twice, 35 ms apart (fde4f82f).
-	s.logActivity(ctx, task.ProjectID, taskID, action, changes)
+	s.logTaskEvent(ctx, task.ProjectID, taskID, action, changes, !activityRecorded)
 	if kind == domain.TurnOutcomeHandoff {
 		s.notifyAssignedAgent(ctx, task, "task.assigned", changes)
 	}

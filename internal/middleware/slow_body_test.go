@@ -301,3 +301,27 @@ func TestSlowBody_EscapesPathAgainstLogForging(t *testing.T) {
 		}
 	}
 }
+
+func TestSlowBody_DefaultSlogFallback(t *testing.T) {
+	logs := captureSlog(t)
+	e := echo.New()
+	e.Binder = &BindErrorLogger{}
+	e.Use(SlowBody(SlowBodyConfig{Threshold: 10 * time.Millisecond}))
+	e.POST("/x/:id", func(c echo.Context) error {
+		var req commentReq
+		_ = c.Bind(&req)
+		time.Sleep(25 * time.Millisecond)
+		return c.NoContent(http.StatusBadRequest)
+	})
+	req := httptest.NewRequest(http.MethodPost, "/x/123", strings.NewReader("{"))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	e.ServeHTTP(httptest.NewRecorder(), req)
+
+	out := logs.String()
+	if !strings.Contains(out, "msg=bind-error") {
+		t.Errorf("expected slog bind-error, got: %s", out)
+	}
+	if !strings.Contains(out, "msg=slow-body") {
+		t.Errorf("expected slog slow-body, got: %s", out)
+	}
+}

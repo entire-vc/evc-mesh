@@ -33,7 +33,7 @@ set -euo pipefail
 DOC="${1:-docs/mcp-reference.md}"
 README="${2:-README.md}"
 # Canon read: GitLab files API, project entire-vc/evc-mesh-mcp (id 23), ref main.
-CANON_API="${MCP_CANON_API:-${CI_API_V4_URL:-https://gitlab.example.invalid/api/v4}/projects/entire-vc%2Fevc-mesh-mcp/repository/files}"
+CANON_API="${MCP_CANON_API:-${CI_API_V4_URL:+${CI_API_V4_URL}/projects/entire-vc%2Fevc-mesh-mcp/repository/files}}"
 CANON_REF="${MCP_CANON_REF:-main}"
 CANON_DIR="internal%2Fmcp%2F"
 
@@ -45,14 +45,16 @@ trap 'rm -rf "$tmp"' EXIT
 # ── the server's tool list ───────────────────────────────────────────────────
 # Files declaring tool-name CONSTANTS used as NewTool(<ident>, ...), fetched next to
 # server.go. The literal-only grep could not see a tool registered through a constant:
-# the rename pavel_decision -> record_owner_decision (evc-mesh-mcp,
-# decision_tool_names.go) made that tool drop out of the count, and this gate went red on
-# every MR with "server registers 62" while the server still registered 63.
+# the rename to record_owner_decision (evc-mesh-mcp, decision_tool_names.go) made
+# that tool drop out of the count until constants were resolved too.
 CONST_FILES=(decision_tool_names.go)
 
-# Registered only when the operator opts in (MESH_MCP_LEGACY_TOOL_ALIASES=1). The
-# published binary's tools/list never shows them, so the public catalogue must not either.
-LEGACY_ALIASES=(pavel_decision)
+# Runtime-configured legacy alias helpers: registered only when the operator opts in
+# via MESH_MCP_LEGACY_TOOL_ALIASES=1 + MESH_MCP_LEGACY_DECISION_ALIAS=<name>. The
+# published binary's tools/list never shows them, so the public catalogue must not
+# either. Only identifiers bound directly via `:= legacyDecisionAlias()` in server.go
+# are skipped; any other unresolved NewTool(<ident>, ...) stays a hard refusal (exit 2).
+LEGACY_ALIAS_FUNCS=(legacyDecisionAlias)
 
 if [[ -n "${MCP_SERVER_GO:-}" ]]; then
     [[ -f "$MCP_SERVER_GO" ]] || { echo "ERROR: MCP_SERVER_GO='$MCP_SERVER_GO' not found." >&2; exit 2; }
@@ -66,6 +68,10 @@ else
     if [[ -z "${CI_JOB_TOKEN:-}" && -z "${MCP_CANON_TOKEN:-}" ]]; then
         echo "ERROR: no credentials for the canon repository (CI_JOB_TOKEN / MCP_CANON_TOKEN unset)." >&2
         echo "       Set MCP_SERVER_GO=/path/to/evc-mesh-mcp/internal/mcp/server.go to run offline." >&2
+        exit 2
+    fi
+    if [[ -z "${CANON_API:-}" ]]; then
+        echo "ERROR: no canon API URL (set MCP_CANON_API or CI_API_V4_URL, or use MCP_SERVER_GO)." >&2
         exit 2
     fi
     if [[ -n "${MCP_CANON_TOKEN:-}" ]]; then
@@ -90,23 +96,33 @@ fi
 # named refusal rather than a bare exit code.
 grep -oE 'NewTool\("[a-z_]+"' "$tmp/server.go" | sed 's/.*"\(.*\)"/\1/' > "$tmp/registered_raw" || true
 
-# NewTool(<ident>, ...): resolve each identifier to its string constant. An identifier
-# that resolves to nothing is a hard error, never a skip — a skip is exactly how a
-# registered tool silently fell out of the count.
+# NewTool(<ident>, ...): resolve each identifier to its string constant, except
+# runtime-only legacy alias locals bound directly via LEGACY_ALIAS_FUNCS. Any other
+# identifier that resolves to nothing is a hard error, never a skip — a skip is
+# exactly how a registered tool silently fell out of the count.
 idents=$(grep -oE 'NewTool\([A-Za-z_][A-Za-z0-9_]*[,)]' "$tmp/server.go" | sed -E 's/NewTool\(([A-Za-z0-9_]+).*/\1/' | sort -u || true)
 for ident in $idents; do
     name=$(cat "$tmp"/*.go | grep -oE "(^|[^A-Za-z0-9_])${ident}[[:space:]]*=[[:space:]]*\"[a-z_]+\"" | head -1 | sed 's/.*"\(.*\)"/\1/' || true)
-    if [[ -z "$name" ]]; then
-        echo "ERROR: server.go registers NewTool($ident, ...), but no '$ident = \"...\"' was found in" >&2
-        echo "       server.go or ${CONST_FILES[*]}. Add the file that declares it to CONST_FILES." >&2
-        exit 2
+    if [[ -n "$name" ]]; then
+        echo "$name" >> "$tmp/registered_raw"
+        continue
     fi
-    echo "$name" >> "$tmp/registered_raw"
+    is_legacy_alias=0
+    for fn in "${LEGACY_ALIAS_FUNCS[@]}"; do
+        if grep -qE "(^|[^A-Za-z0-9_])${ident}[[:space:]]*:?=[[:space:]]*${fn}\(\)" "$tmp/server.go"; then
+            is_legacy_alias=1
+            break
+        fi
+    done
+    if [[ "$is_legacy_alias" -eq 1 ]]; then
+        continue
+    fi
+    echo "ERROR: server.go registers NewTool($ident, ...), but no '$ident = \"...\"' was found in" >&2
+    echo "       server.go or ${CONST_FILES[*]}. Add the file that declares it to CONST_FILES." >&2
+    exit 2
 done
 
-sort -u "$tmp/registered_raw" > "$tmp/registered_all"
-printf '%s\n' "${LEGACY_ALIASES[@]}" | sort -u > "$tmp/legacy"
-comm -23 "$tmp/registered_all" "$tmp/legacy" > "$tmp/registered"
+sort -u "$tmp/registered_raw" > "$tmp/registered"
 n_registered=$(wc -l < "$tmp/registered" | tr -d ' ')
 
 # A source we fetched but could not parse is the same failure as one we could not fetch.

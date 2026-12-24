@@ -1,24 +1,59 @@
 package hostlocalqa
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
-
-func loadPolicy(t *testing.T) *Policy {
-	t.Helper()
-	p, err := LoadPolicy()
-	require.NoError(t, err)
-	return p
-}
 
 const (
 	fxRunner   = "11111111-2222-4333-8444-555555555555"
 	fxReceiver = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 	fxRequest  = "99999999-8888-4777-8666-555555555555"
+	fxBrief    = "Host-local QA assignment v1 synthetic brief.\n"
 )
+
+func syntheticTestPolicy() *Policy {
+	agentID := uuid.MustParse("22222222-3333-4444-8555-666666666666")
+	wsID := uuid.MustParse("33333333-4444-4555-8666-777777777777")
+	srcTaskID := uuid.MustParse("44444444-5555-4666-8777-888888888888")
+	textSum := sha256.Sum256([]byte(fxBrief))
+	p := &Policy{
+		AgentID:              agentID,
+		AllowedSenderAgents:  []uuid.UUID{agentID},
+		ArtifactID:           1001,
+		Candidate:            "0.1.0-test/" + strings.Repeat("a", 40),
+		Capability:           Capability,
+		DefaultEnabled:       false,
+		Hostname:             "qa-host.example",
+		MaxExpirySeconds:     MaxExpirySeconds,
+		OperationManifestSHA: strings.Repeat("b", 64),
+		Profile:              "/tmp/qa-profile",
+		QAPackageSHA:         strings.Repeat("c", 64),
+		SchemaVersion:        SchemaVersion,
+		SourceTaskID:         srcTaskID,
+		TextSHA256:           hex.EncodeToString(textSum[:]),
+		Vault:                "/tmp/qa-vault",
+		WorkspaceID:          wsID,
+		Text:                 fxBrief,
+	}
+	raw, _ := json.Marshal(p)
+	polSum := sha256.Sum256(raw)
+	p.SHA256 = hex.EncodeToString(polSum[:])
+	return p
+}
+
+func loadPolicy(t *testing.T) *Policy {
+	t.Helper()
+	p := syntheticTestPolicy()
+	require.NoError(t, p.Validate())
+	return p
+}
 
 // sendMap is a valid sender envelope as a generic map, for mutation.
 func sendMap(p *Policy) map[string]any {

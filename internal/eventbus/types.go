@@ -1,6 +1,10 @@
 package eventbus
 
-import "time"
+import (
+	"time"
+
+	"github.com/entire-vc/evc-mesh/internal/config"
+)
 
 // EventBusConfig holds configuration for the NATS JetStream event bus.
 type EventBusConfig struct {
@@ -28,6 +32,7 @@ type EventBusConfig struct {
 	CleanupBatchSize  int           // default 1000
 	PGWriterBatchSize int           // default 100
 	PGWriterInterval  time.Duration // default 5s
+	OTel              config.OTelConfig
 }
 
 // DefaultConfig returns an EventBusConfig with sensible defaults.

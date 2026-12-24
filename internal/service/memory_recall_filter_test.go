@@ -83,7 +83,7 @@ func TestRecall_ScopeAndTagsAny_ReachBothArms(t *testing.T) {
 		WorkspaceID: wsID,
 		Scope:       domain.ScopeAgent,
 		Tags:        []string{"kind:decision"},
-		TagsAny:     []string{"pavel-decision", "canonical"},
+		TagsAny:     []string{"owner-decision", "canonical"},
 		Limit:       10,
 	})
 	require.NoError(t, err)
@@ -94,7 +94,7 @@ func TestRecall_ScopeAndTagsAny_ReachBothArms(t *testing.T) {
 	want := domain.MemorySearchFilter{
 		Scope:   string(domain.ScopeAgent),
 		Tags:    []string{"kind:decision"},
-		TagsAny: []string{"pavel-decision", "canonical"},
+		TagsAny: []string{"owner-decision", "canonical"},
 	}
 
 	assert.Equal(t, want, probe.bm25Filter,
@@ -193,7 +193,7 @@ func TestRecall_ScopeEnforced_HybridBM25Arm(t *testing.T) {
 // TagsAny reached neither arm; it was applied only after both had truncated.
 func TestRecall_TagsAny_EnforcedOnResults(t *testing.T) {
 	wsID := uuid.New()
-	wanted := memWithScope(wsID, domain.ScopeWorkspace, "pavel-decision")
+	wanted := memWithScope(wsID, domain.ScopeWorkspace, "owner-decision")
 	unwanted := memWithScope(wsID, domain.ScopeWorkspace, "kind:session-checkpoint")
 
 	var gotFilter domain.MemorySearchFilter
@@ -211,12 +211,12 @@ func TestRecall_TagsAny_EnforcedOnResults(t *testing.T) {
 	results, _, err := svc.Recall(context.Background(), domain.RecallOpts{
 		Query:       "what did we decide",
 		WorkspaceID: wsID,
-		TagsAny:     []string{"pavel-decision"},
+		TagsAny:     []string{"owner-decision"},
 		Limit:       10,
 	})
 	require.NoError(t, err)
 
-	assert.Equal(t, []string{"pavel-decision"}, gotFilter.TagsAny,
+	assert.Equal(t, []string{"owner-decision"}, gotFilter.TagsAny,
 		"tags_any must reach the arm as a query predicate — this is the C4 canonical-decision read path")
 	require.Len(t, results, 1)
 	assert.Equal(t, wanted.ID, results[0].ID)

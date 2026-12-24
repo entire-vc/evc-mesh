@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -39,7 +39,7 @@ func replayWritten(c echo.Context, route string, taskID uuid.UUID, render func(j
 	if err != nil {
 		// Not fatal: the write's own transaction still refuses a second row
 		// for this key and answers from the receipt then.
-		log.Printf("[idempotency] receipt lookup %s %s: %v", route, taskID, err)
+		slog.Warn("idempotency receipt lookup failed", "route", route, "task_id", taskID, "error", err)
 		return false, nil
 	}
 	if w == nil {
@@ -110,6 +110,9 @@ var idemReceiptRoutes = map[string]bool{
 	domain.IdemRouteCommentCreate:  true,
 	domain.IdemRouteArtifactCreate: true,
 	domain.IdemRouteTaskFinish:     true,
+	domain.IdemRouteTaskWait:       true,
+	domain.IdemRouteTaskNext:       true,
+	domain.IdemRouteVCSLinkCreate:  true,
 	domain.IdemRouteSessionReport:  true,
 }
 
@@ -125,7 +128,7 @@ func (h *IdempotencyReceiptHandler) Get(c echo.Context) error {
 	route, key := c.QueryParam("route"), c.QueryParam("key")
 	if !idemReceiptRoutes[route] {
 		return c.JSON(http.StatusBadRequest, apierror.ValidationError(map[string]string{
-			"route": "one of comment.create, artifact.create, task.finish, session.report"}))
+			"route": "one of comment.create, artifact.create, task.finish, task.wait, task.next, vcs_link.create, session.report"}))
 	}
 	if key == "" {
 		return c.JSON(http.StatusBadRequest, apierror.ValidationError(map[string]string{"key": "the Idempotency-Key of the write"}))

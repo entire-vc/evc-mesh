@@ -34,7 +34,7 @@ import type { DocumentComment, Workspace } from "@/types";
 const ME = "11111111-1111-1111-1111-111111111111";
 const WORKSPACE = { id: "ws-1", name: "Acme", slug: "acme" } as unknown as Workspace;
 
-const PAVEL = { id: "u1", slug: "pavel", display_name: "Pavel", kind: "user" };
+const OWNER = { id: "u1", slug: "owner", display_name: "Owner", kind: "user" };
 const DANA = {
   id: "a1",
   slug: "dana",
@@ -130,32 +130,32 @@ beforeEach(() => {
   useRulesStore.setState({
     teamDirectory: {
       agents: [{ slug: "dana" }],
-      humans: [{ username: "pavel" }],
+      humans: [{ username: "owner" }],
     } as never,
   });
 });
 
 describe("document comments — the @ picker", () => {
   it("opens on @ and offers a person", async () => {
-    mockedMentionables.mockResolvedValue([PAVEL]);
+    mockedMentionables.mockResolvedValue([OWNER]);
     renderRail(makeController());
 
     fireEvent.change(composer(), {
       target: { value: "ping @pav", selectionStart: 9 },
     });
 
-    expect(await screen.findByRole("option", { name: /Pavel/ })).toBeInTheDocument();
+    expect(await screen.findByRole("option", { name: /Owner/ })).toBeInTheDocument();
     expect(mockedMentionables).toHaveBeenCalledWith("ws-1", "pav");
   });
 
   it("offers an agent as well as a person — both actor types, one menu", async () => {
-    mockedMentionables.mockResolvedValue([DANA, PAVEL]);
+    mockedMentionables.mockResolvedValue([DANA, OWNER]);
     renderRail(makeController());
 
     fireEvent.change(composer(), { target: { value: "@", selectionStart: 1 } });
 
     expect(await screen.findByRole("option", { name: /Dana/ })).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: /Pavel/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /Owner/ })).toBeInTheDocument();
   });
 
   it("inserts the slug the server will resolve, with a trailing space", async () => {
@@ -170,21 +170,21 @@ describe("document comments — the @ picker", () => {
   });
 
   it("picks with Enter rather than submitting the comment", async () => {
-    mockedMentionables.mockResolvedValue([PAVEL]);
+    mockedMentionables.mockResolvedValue([OWNER]);
     const controller = makeController();
     renderRail(controller);
     const el = composer();
     fireEvent.change(el, { target: { value: "@pav", selectionStart: 4 } });
-    await screen.findByRole("option", { name: /Pavel/ });
+    await screen.findByRole("option", { name: /Owner/ });
 
     fireEvent.keyDown(el, { key: "Enter" });
 
-    await waitFor(() => expect(el.value).toBe("@pavel "));
+    await waitFor(() => expect(el.value).toBe("@owner "));
     expect(controller.submitDraft).not.toHaveBeenCalled();
   });
 
   it("moves the selection with the arrow keys", async () => {
-    mockedMentionables.mockResolvedValue([DANA, PAVEL]);
+    mockedMentionables.mockResolvedValue([DANA, OWNER]);
     renderRail(makeController());
     const el = composer();
     fireEvent.change(el, { target: { value: "@", selectionStart: 1 } });
@@ -193,26 +193,26 @@ describe("document comments — the @ picker", () => {
     fireEvent.keyDown(el, { key: "ArrowDown" });
     fireEvent.keyDown(el, { key: "Enter" });
 
-    await waitFor(() => expect(el.value).toBe("@pavel "));
+    await waitFor(() => expect(el.value).toBe("@owner "));
   });
 
   it("closes on Escape without discarding the draft", async () => {
-    mockedMentionables.mockResolvedValue([PAVEL]);
+    mockedMentionables.mockResolvedValue([OWNER]);
     renderRail(makeController());
     const el = composer();
     fireEvent.change(el, { target: { value: "ping @pav", selectionStart: 9 } });
-    await screen.findByRole("option", { name: /Pavel/ });
+    await screen.findByRole("option", { name: /Owner/ });
 
     fireEvent.keyDown(el, { key: "Escape" });
 
     await waitFor(() =>
-      expect(screen.queryByRole("option", { name: /Pavel/ })).not.toBeInTheDocument(),
+      expect(screen.queryByRole("option", { name: /Owner/ })).not.toBeInTheDocument(),
     );
     expect(el.value).toBe("ping @pav");
   });
 
   it("does not open inside an email address", async () => {
-    mockedMentionables.mockResolvedValue([PAVEL]);
+    mockedMentionables.mockResolvedValue([OWNER]);
     renderRail(makeController());
 
     fireEvent.change(composer(), {
@@ -224,25 +224,25 @@ describe("document comments — the @ picker", () => {
   });
 
   it("is available on a reply, not only on a new thread", async () => {
-    mockedMentionables.mockResolvedValue([PAVEL]);
+    mockedMentionables.mockResolvedValue([OWNER]);
     renderRail(makeController({ threads: [makeThread(makeComment())] }));
 
     fireEvent.click(screen.getByRole("button", { name: /reply/i }));
     const reply = screen.getByPlaceholderText(/Reply/i) as HTMLTextAreaElement;
     fireEvent.change(reply, { target: { value: "@pav", selectionStart: 4 } });
 
-    expect(await screen.findByRole("option", { name: /Pavel/ })).toBeInTheDocument();
+    expect(await screen.findByRole("option", { name: /Owner/ })).toBeInTheDocument();
   });
 
   it("is available when editing an existing comment", async () => {
-    mockedMentionables.mockResolvedValue([PAVEL]);
+    mockedMentionables.mockResolvedValue([OWNER]);
     renderRail(makeController({ threads: [makeThread(makeComment())] }));
 
     fireEvent.click(screen.getByRole("button", { name: /edit/i }));
     const box = screen.getByPlaceholderText("Edit your comment") as HTMLTextAreaElement;
     fireEvent.change(box, { target: { value: "@pav", selectionStart: 4 } });
 
-    expect(await screen.findByRole("option", { name: /Pavel/ })).toBeInTheDocument();
+    expect(await screen.findByRole("option", { name: /Owner/ })).toBeInTheDocument();
   });
 });
 
@@ -261,13 +261,13 @@ describe("document comments — how a mention reads afterwards", () => {
   it("links a mentioned person as a person, not as an agent", () => {
     renderRail(
       makeController({
-        threads: [makeThread(makeComment({ body: "@pavel does this hold?" }))],
+        threads: [makeThread(makeComment({ body: "@owner does this hold?" }))],
       }),
     );
 
-    expect(screen.getByRole("link", { name: /@pavel/ })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: /@owner/ })).toHaveAttribute(
       "href",
-      "/w/acme/team/user/pavel",
+      "/w/acme/team/user/owner",
     );
   });
 
@@ -290,11 +290,11 @@ describe("document comments — how a mention reads afterwards", () => {
   it("keeps the rest of the sentence around a mention", () => {
     renderRail(
       makeController({
-        threads: [makeThread(makeComment({ body: "before @pavel after" }))],
+        threads: [makeThread(makeComment({ body: "before @owner after" }))],
       }),
     );
 
-    expect(screen.getByRole("link", { name: /@pavel/ })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /@owner/ })).toBeInTheDocument();
     expect(screen.getByText(/before/)).toBeInTheDocument();
     expect(screen.getByText(/after/)).toBeInTheDocument();
   });

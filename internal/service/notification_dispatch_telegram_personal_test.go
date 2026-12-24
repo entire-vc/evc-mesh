@@ -252,9 +252,9 @@ func TestDispatch_TelegramLogsWhenNoBotIsConfigured(t *testing.T) {
 	settleDispatch()
 	assert.Empty(t, client.messages())
 	out := logged()
-	assert.Contains(t, out, "NOT DELIVERED")
+	assert.Contains(t, out, "notification telegram not delivered")
 	assert.Contains(t, out, "no active Telegram bot configured")
-	assert.Contains(t, out, "1 subscriber(s)")
+	assert.Contains(t, out, "subscribers=1")
 }
 
 // TestDispatch_TelegramLogsWhenChannelIsNotWiredUp: the deps-absent case, which
@@ -288,7 +288,7 @@ func TestDispatch_TelegramSilentWhenNobodyIsWaiting(t *testing.T) {
 	NewNotificationService(repo).(*notificationService).dispatch(commentEvent(wsID))
 
 	settleDispatch()
-	assert.NotContains(t, logged(), "[notification][telegram]")
+	assert.NotContains(t, logged(), "notification telegram")
 }
 
 // TestDispatch_TelegramUnavailableCountIgnoresIrrelevantSubscribers: the number
@@ -311,7 +311,7 @@ func TestDispatch_TelegramUnavailableCountIgnoresIrrelevantSubscribers(t *testin
 	NewNotificationService(repo).(*notificationService).dispatch(event)
 
 	settleDispatch()
-	assert.Contains(t, logged(), "1 subscriber(s)")
+	assert.Contains(t, logged(), "subscribers=1")
 }
 
 // TestDispatch_TelegramLogsUnboundSubscribers: enabled, a username on file, and
@@ -331,7 +331,7 @@ func TestDispatch_TelegramLogsUnboundSubscribers(t *testing.T) {
 	settleDispatch()
 	assert.Empty(t, client.messages())
 	out := logged()
-	assert.Contains(t, out, "NOT DELIVERED")
+	assert.Contains(t, out, "notification telegram not delivered")
 	assert.Contains(t, out, "have not completed /start")
 }
 
@@ -351,7 +351,7 @@ func TestDispatch_TelegramLogsBlockedBot(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return strings.Contains(logged(), "has blocked the bot")
 	}, time.Second, 5*time.Millisecond)
-	assert.Contains(t, logged(), "NOT DELIVERED")
+	assert.Contains(t, logged(), "notification telegram not delivered")
 }
 
 // TestDispatch_TelegramLogsTransientSendFailure: a failure that is not a block
@@ -368,8 +368,9 @@ func TestDispatch_TelegramLogsTransientSendFailure(t *testing.T) {
 	telegramSvc(repo, client).dispatch(commentEvent(wsID))
 
 	require.Eventually(t, func() bool {
-		return strings.Contains(logged(), "send to chat 111 failed")
+		return strings.Contains(logged(), "chat_id=111")
 	}, time.Second, 5*time.Millisecond)
+	assert.Contains(t, logged(), "send failed")
 	assert.NotContains(t, logged(), "has blocked the bot")
 	assert.Empty(t, repo.upsertedPrefs(), "a transient failure unsubscribed the user")
 }

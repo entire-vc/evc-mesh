@@ -17,33 +17,34 @@ import (
 	"github.com/lib/pq"
 
 	"github.com/entire-vc/evc-mesh/internal/extensions/agentchat"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
 // Error codes of the agent-chat user API (agent-chat-openapi).
 const (
-	ChatCodeThreadNotFound  = "thread_not_found"
-	ChatCodeNotAllowed      = "chat_not_allowed"
-	ChatCodeNotEnabled      = "chat_not_enabled"
-	ChatCodeUserOnly        = "user_only"
-	ChatCodeAgentNA         = "agent_not_available"
-	ChatCodeTurnInProgress  = "turn_in_progress"
-	ChatCodeEmptyMessage    = "empty_message"
-	ChatCodeAttachmentNF    = "attachment_not_found"
-	ChatCodeInvalidCursor   = "invalid_cursor"
-	ChatCodeValidationError = "validation_failed"
+	ChatCodeThreadNotFound  = repository.ChatCodeThreadNotFound
+	ChatCodeNotAllowed      = repository.ChatCodeNotAllowed
+	ChatCodeNotEnabled      = repository.ChatCodeNotEnabled
+	ChatCodeUserOnly        = repository.ChatCodeUserOnly
+	ChatCodeAgentNA         = repository.ChatCodeAgentNA
+	ChatCodeTurnInProgress  = repository.ChatCodeTurnInProgress
+	ChatCodeEmptyMessage    = repository.ChatCodeEmptyMessage
+	ChatCodeAttachmentNF    = repository.ChatCodeAttachmentNF
+	ChatCodeInvalidCursor   = repository.ChatCodeInvalidCursor
+	ChatCodeValidationError = repository.ChatCodeValidationError
 )
 
 // Limits of the thread and message API.
 const (
-	ChatTitleMax       = 120
-	ChatAutoTitleRunes = 60
-	ChatBodyMax        = 20000
-	ChatPageDefault    = 30
-	ChatPageMax        = 100
+	ChatTitleMax       = repository.ChatTitleMax
+	ChatAutoTitleRunes = repository.ChatAutoTitleRunes
+	ChatBodyMax        = repository.ChatBodyMax
+	ChatPageDefault    = repository.ChatPageDefault
+	ChatPageMax        = repository.ChatPageMax
 	// DefaultOfflineTurnTTL is how long a turn may wait in queued for a runner
 	// (ADR decision: 24 h) before the sweeper expires it.
-	DefaultOfflineTurnTTL = 24 * time.Hour
+	DefaultOfflineTurnTTL = repository.DefaultOfflineTurnTTL
 )
 
 func chatErr(status int, code, message string) *apierror.Error {
@@ -52,101 +53,43 @@ func chatErr(status int, code, message string) *apierror.Error {
 
 // ChatThreadNotFound is the one answer for a stranger's thread, a deleted one
 // and one that never existed: they must be identical on the wire.
-func ChatThreadNotFound() *apierror.Error {
-	return chatErr(http.StatusNotFound, ChatCodeThreadNotFound, "thread not found")
-}
+var ChatThreadNotFound = repository.ChatThreadNotFound
 
 // ChatTurnRef is the TurnRef of the OpenAPI.
-type ChatTurnRef struct {
-	ID            uuid.UUID `json:"id"`
-	State         string    `json:"state"`
-	QueuePosition *int      `json:"queue_position,omitempty"`
-	AgentOffline  bool      `json:"agent_offline,omitempty"`
-}
+type ChatTurnRef = repository.ChatTurnRef
 
 // ChatThread is the Thread of the OpenAPI. user_id, workspace_id,
 // execution_epoch and the runtime JSONB never leave the server.
-type ChatThread struct {
-	ID            uuid.UUID    `json:"id"`
-	ProjectID     uuid.UUID    `json:"project_id"`
-	AgentID       uuid.UUID    `json:"agent_id"`
-	Title         string       `json:"title"`
-	TitleIsCustom bool         `json:"title_is_custom"`
-	LastMessageAt *time.Time   `json:"last_message_at"`
-	CreatedAt     time.Time    `json:"created_at"`
-	SessionState  string       `json:"session_state"`
-	ActiveTurn    *ChatTurnRef `json:"active_turn"`
-}
+type ChatThread = repository.ChatThread
 
 // ChatAttachmentView is the Attachment of the OpenAPI.
-type ChatAttachmentView struct {
-	ID          uuid.UUID `json:"id"`
-	FileName    string    `json:"file_name"`
-	Mime        string    `json:"mime"`
-	Size        int64     `json:"size"`
-	Width       *int      `json:"width"`
-	Height      *int      `json:"height"`
-	DownloadURL string    `json:"download_url,omitempty"`
-}
+type ChatAttachmentView = repository.ChatAttachmentView
 
 // ChatMessage is the Message of the OpenAPI.
-type ChatMessage struct {
-	ID              uuid.UUID            `json:"id"`
-	ThreadID        uuid.UUID            `json:"thread_id"`
-	Role            string               `json:"role"`
-	Body            string               `json:"body"`
-	Status          string               `json:"status"`
-	Truncated       bool                 `json:"truncated"`
-	TurnID          *uuid.UUID           `json:"turn_id"`
-	ErrorCode       *string              `json:"error_code"`
-	ClientMessageID *string              `json:"client_message_id"`
-	Attachments     []ChatAttachmentView `json:"attachments"`
-	CreatedAt       time.Time            `json:"created_at"`
-}
+type ChatMessage = repository.ChatMessage
 
 // ChatThreadPage and ChatMessagePage are the list envelopes.
-type ChatThreadPage struct {
-	Items      []ChatThread `json:"items"`
-	HasMore    bool         `json:"has_more"`
-	NextCursor *string      `json:"next_cursor"`
-}
+type ChatThreadPage = repository.ChatThreadPage
 
-type ChatMessagePage struct {
-	Items      []ChatMessage `json:"items"`
-	HasMore    bool          `json:"has_more"`
-	NextCursor *string       `json:"next_cursor"`
-	ActiveTurn *ChatTurnRef  `json:"active_turn"`
-}
+type ChatMessagePage = repository.ChatMessagePage
 
 // ChatAccepted is the MessageAccepted of the OpenAPI.
-type ChatAccepted struct {
-	Message ChatMessage `json:"message"`
-	Turn    ChatTurnRef `json:"turn"`
-	// AgentID is the agent whose runner must be woken for a new turn; it never
-	// leaves the server (zero on an idempotent replay: nothing new to claim).
-	AgentID uuid.UUID `json:"-"`
-}
+type ChatAccepted = repository.ChatAccepted
 
 // ChatStopResult is the StopResponse of the OpenAPI.
-type ChatStopResult struct {
-	Stopped bool         `json:"stopped"`
-	Turn    *ChatTurnRef `json:"turn"`
-}
+type ChatStopResult = repository.ChatStopResult
 
 // ChatGate is what a request needs to know before it touches a thread: the
 // project's workspace, the caller's effective role and both settings levels.
-type ChatGate struct {
-	WorkspaceID uuid.UUID
-	Role        string
-	Workspace   agentchat.WorkspaceSettings
-	Project     agentchat.ProjectSettings
-}
+type ChatGate = repository.ChatGate
 
 // AgentChatRepo owns the ext_agent_chat_* tables. Every thread-scoped method
 // takes the caller's user id and puts `user_id = $caller` into the query that
 // resolves the thread: the privacy rule is enforced by SQL, not by a check
 // that runs before it.
 type AgentChatRepo struct{ db *sqlx.DB }
+
+var _ repository.AgentChatRepository = (*AgentChatRepo)(nil)
 
 func NewAgentChatRepo(db *sqlx.DB) *AgentChatRepo { return &AgentChatRepo{db: db} }
 
@@ -248,11 +191,12 @@ type agentChatThreadRow struct {
 	LastMessageAt sql.NullTime `db:"last_message_at"`
 	CreatedAt     time.Time    `db:"created_at"`
 	HasSession    bool         `db:"has_session"`
+	ACPReadOnly   bool         `db:"acp_read_only"`
 	SortAt        time.Time    `db:"sort_at"`
 }
 
 const chatThreadCols = `t.id, t.project_id, t.agent_id, t.title, t.title_is_custom, t.last_message_at, t.created_at,
-	COALESCE(t.runtime->>'session_id', '') <> '' AS has_session,
+	COALESCE(t.runtime->>'session_id', '') <> '' AS has_session, t.acp_read_only,
 	COALESCE(t.last_message_at, t.created_at) AS sort_at`
 
 // Every thread query has this predicate; there is deliberately no variant
@@ -324,7 +268,7 @@ func (r *AgentChatRepo) toThread(ctx context.Context, q sqlx.QueryerContext, ws 
 	}
 	th := ChatThread{ID: row.ID, ProjectID: row.ProjectID, AgentID: row.AgentID, Title: row.Title,
 		TitleIsCustom: row.TitleIsCustom, CreatedAt: row.CreatedAt, ActiveTurn: turn,
-		SessionState: chatSessionState(row.HasSession, turn)}
+		SessionState: chatSessionState(row.HasSession, turn), ACPReadOnly: row.ACPReadOnly}
 	if row.LastMessageAt.Valid {
 		th.LastMessageAt = &row.LastMessageAt.Time
 	}
@@ -333,6 +277,15 @@ func (r *AgentChatRepo) toThread(ctx context.Context, q sqlx.QueryerContext, ws 
 
 // CreateThread starts an empty thread with one of the project's chat agents.
 func (r *AgentChatRepo) CreateThread(ctx context.Context, gate *ChatGate, project, user, agent uuid.UUID, title string) (*ChatThread, error) {
+	return r.createThread(ctx, gate, project, user, agent, title, false)
+}
+
+// CreateACPThread starts a distinct session whose runner cannot use a write workspace.
+func (r *AgentChatRepo) CreateACPThread(ctx context.Context, gate *ChatGate, project, user, agent uuid.UUID) (*ChatThread, error) {
+	return r.createThread(ctx, gate, project, user, agent, "", true)
+}
+
+func (r *AgentChatRepo) createThread(ctx context.Context, gate *ChatGate, project, user, agent uuid.UUID, title string, acpReadOnly bool) (*ChatThread, error) {
 	if !gate.Project.HasAgent(agent) {
 		return nil, chatErr(http.StatusUnprocessableEntity, ChatCodeAgentNA, "the agent is not in the project's chat agent list")
 	}
@@ -342,8 +295,8 @@ func (r *AgentChatRepo) CreateThread(ctx context.Context, gate *ChatGate, projec
 	}
 	id := uuid.New()
 	// A title given at creation is the user's own choice: auto-titling must not overwrite it.
-	_, err := r.db.ExecContext(ctx, `INSERT INTO ext_agent_chat_threads (id, workspace_id, project_id, agent_id, user_id, title, title_is_custom)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)`, id, gate.WorkspaceID, project, agent, user, title, title != "")
+	_, err := r.db.ExecContext(ctx, `INSERT INTO ext_agent_chat_threads (id, workspace_id, project_id, agent_id, user_id, title, title_is_custom, acp_read_only)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, id, gate.WorkspaceID, project, agent, user, title, title != "", acpReadOnly)
 	if err != nil {
 		var pqErr *pq.Error
 		if errors.As(err, &pqErr) && pqErr.Code == "23503" {
@@ -477,6 +430,11 @@ func cancelActiveTurn(ctx context.Context, tx *sqlx.Tx, ws, thread uuid.UUID) er
 
 // StopTurn is POST .../stop: idempotent, 200 with stopped=false when nothing runs.
 func (r *AgentChatRepo) StopTurn(ctx context.Context, ws, project, user, thread uuid.UUID) (*ChatStopResult, error) {
+	return r.StopTurnIfCurrent(ctx, ws, project, user, thread, uuid.Nil)
+}
+
+// StopTurnIfCurrent fences a delayed stop against any newer turn.
+func (r *AgentChatRepo) StopTurnIfCurrent(ctx context.Context, ws, project, user, thread, expected uuid.UUID) (*ChatStopResult, error) {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -503,7 +461,7 @@ func (r *AgentChatRepo) StopTurn(ctx context.Context, ws, project, user, thread 
 	if err != nil {
 		return nil, err
 	}
-	if before == nil {
+	if before == nil || (expected != uuid.Nil && before.ID != expected) {
 		return &ChatStopResult{Stopped: false}, tx.Commit()
 	}
 	if err := cancelActiveTurn(ctx, tx, ws, thread); err != nil {
@@ -550,12 +508,7 @@ const chatMessageCols = `m.id, m.thread_id, m.role, m.body, m.status, m.truncate
 // ChatWireRole is the role clients see for a stored message role. The table
 // keeps 'agent' (the runner protocol reads it), while the web client and the
 // agent-chat e2e harness speak 'assistant'; 'user' and 'system' pass through.
-func ChatWireRole(stored string) string {
-	if stored == "agent" {
-		return "assistant"
-	}
-	return stored
-}
+var ChatWireRole = repository.ChatWireRole
 
 func (row chatMessageRow) toMessage() ChatMessage {
 	m := ChatMessage{ID: row.ID, ThreadID: row.ThreadID, Role: ChatWireRole(row.Role), Body: row.Body, Status: row.Status,
@@ -626,11 +579,7 @@ func (r *AgentChatRepo) ListMessages(ctx context.Context, ws, project, user, thr
 }
 
 // SendInput is the body of POST .../messages.
-type SendInput struct {
-	ClientMessageID string
-	Body            string
-	AttachmentIDs   []uuid.UUID
-}
+type SendInput = repository.SendInput
 
 // SendMessage stores the user message and a queued turn in one transaction.
 // A repeat of (thread, client_message_id) returns the original answer; a send

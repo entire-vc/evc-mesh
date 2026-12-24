@@ -21,7 +21,7 @@ function makeComment(overrides: Partial<DocumentComment> = {}): DocumentComment 
     parent_comment_id: null,
     author_id: ME,
     author_type: "user",
-    author_name: "Pavel",
+    author_name: "Alice",
     body: "This paragraph contradicts the one above.",
     anchor: {
       exact: "the deploy is blocked",

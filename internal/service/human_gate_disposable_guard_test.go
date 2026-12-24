@@ -14,7 +14,7 @@ import (
 // AC3: "throwaway/probe-карточкам hard-гейт запрещён (soft-гейт
 // разрешён)". A disposable task (labeled throwaway/probe/kind:sweep, or titled as a
 // HARNESS FIXTURE) is never coming back to a human for an answer — a hard gate on one
-// just accumulates in Pavel's queue forever. Soft self-releases on the
+// just accumulates in the owner's queue forever. Soft self-releases on the
 // default-on-timeout sweep, so it does not have that failure mode.
 
 // newDisposableArmingTestService seeds a task carrying the given labels/title, mirroring
@@ -101,7 +101,7 @@ func TestArmHumanGate_DisposableAPISoftAllowed(t *testing.T) {
 
 // TestArmHumanGate_DisposableMarkerDowngradedNotDropped is the asymmetric half, mirroring
 // TestArmHumanGate_MarkerSourceAllowsMissingDefault right above it in
-// human_gate_arming_test.go: a live "❓ Blocking @pavel" comment is a real human ask
+// human_gate_arming_test.go: a live "❓ Blocking @owner" comment is a real human ask
 // arriving through a channel this service does not control. Refusing it outright would
 // silently drop the ask for its author — the exact failure class —
 // so a disposable task downgrades the marker to soft instead of refusing it.

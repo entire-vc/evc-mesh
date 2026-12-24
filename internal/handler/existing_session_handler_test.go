@@ -49,7 +49,7 @@ func sendBody(t *testing.T, mut func(m map[string]any)) string {
 	m := map[string]any{
 		"request_id": uuid.NewString(),
 		"target": map[string]any{"workspace_id": uuid.NewString(), "agent_id": uuid.NewString(), "runner_id": uuid.NewString(),
-			"host_id": "h", "hostname": "host-a.example.invalid", "session_id": "s"},
+			"host_id": "h", "hostname": "qa-host.example", "session_id": "s"},
 		"expected_admission_revision": 1, "capability": "readonly_metadata",
 		"text": text, "text_sha256": hex.EncodeToString(sum[:]),
 	}

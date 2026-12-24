@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -88,7 +88,9 @@ type extensionSummaryResponse struct {
 	// InactiveReason says why an installed extension is not active (no slots,
 	// no events) while its row stays installed: mesh_api_incompatible. Absent
 	// for an active extension.
-	InactiveReason string `json:"inactive_reason,omitempty"`
+	InactiveReason    string                    `json:"inactive_reason,omitempty"`
+	CurrentProvenance *domain.PrivateProvenance `json:"current_provenance,omitempty"`
+	PrivatePending    bool                      `json:"private_pending,omitempty"`
 }
 
 // List handles GET /extensions.
@@ -116,7 +118,7 @@ func (h *ExtensionHandler) List(c echo.Context) error {
 func (h *ExtensionHandler) summary(c echo.Context, row *domain.InstalledExtension) (extensionSummaryResponse, bool, error) {
 	m, err := extensions.ParseManifest(row.Manifest)
 	if err != nil {
-		log.Printf("[extensions] skip %q in catalog: %v", row.ExtensionID, err)
+		slog.Warn("skipping extension in catalog", "extension_id", row.ExtensionID, "error", err)
 		return extensionSummaryResponse{}, false, nil
 	}
 	s := extensionSummaryResponse{
@@ -125,6 +127,7 @@ func (h *ExtensionHandler) summary(c echo.Context, row *domain.InstalledExtensio
 		Category: m.Category, Levels: m.Levels, Source: string(row.Source), Installed: true,
 		TrustLevel: string(row.TrustLevel), Blocked: row.Blocked,
 		BlockedReason: row.BlockedReason, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, Manifest: m.EffectiveJSON(), Warnings: m.Warnings, Allowed: true,
+		CurrentProvenance: row.PrivateProvenance, PrivatePending: row.PrivatePending,
 	}
 	if h.allow != nil {
 		ok, aerr := h.allow.Allowed(c.Request().Context(), row.ExtensionID)

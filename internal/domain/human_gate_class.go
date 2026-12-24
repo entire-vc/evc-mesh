@@ -23,7 +23,7 @@ const (
 	HumanGateClassHard HumanGateClass = "hard"
 	// HumanGateClassSoft unfreezes once its arm age exceeds the sweep's window. The
 	// release does not answer the underlying question — it only stops blocking the
-	// fleet — so the card must stay visible in Pavel's digest afterward (contract §5,
+	// fleet — so the card must stay visible in the owner digest afterward (contract §5,
 	// AC1). See HumanGateSoftTimeoutService.
 	HumanGateClassSoft HumanGateClass = "soft"
 )

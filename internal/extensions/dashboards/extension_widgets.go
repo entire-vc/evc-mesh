@@ -2,7 +2,7 @@ package dashboards
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"strings"
 
 	"github.com/google/uuid"
@@ -89,7 +89,7 @@ func (s *Service) catalog(ctx context.Context, a Actor) *Catalog {
 	}
 	ws, err := s.extWidgets.DashboardWidgets(ctx, a.WorkspaceID, a.UserID)
 	if err != nil {
-		log.Printf("[dashboards] extension widgets of workspace %s: %v (left out of the catalog)", a.WorkspaceID, err)
+		slog.Warn("dashboard extension widgets unavailable, leaving out of catalog", "workspace_id", a.WorkspaceID, "error", err)
 		return cat
 	}
 	cat.AddExtensionWidgets(ws)

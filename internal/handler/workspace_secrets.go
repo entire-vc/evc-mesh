@@ -3,7 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -290,7 +290,7 @@ func (h *SecretHandler) logSecretActivity(c echo.Context, action string, secret 
 		"value_sha256_prefix": secret.ValueSHA256Prefix,
 	})
 	if err != nil {
-		log.Printf("[activity] WARNING: failed to encode %s payload for secret %s: %v", action, secret.ID, err)
+		slog.Warn("failed to encode secret activity payload", "action", action, "secret_id", secret.ID, "error", err)
 		return
 	}
 
@@ -310,7 +310,7 @@ func (h *SecretHandler) logSecretActivity(c echo.Context, action string, secret 
 		ActorType:   actorType,
 		Changes:     changes,
 	}); err != nil {
-		log.Printf("[activity] WARNING: failed to log %s for secret %s: %v", action, secret.ID, err)
+		slog.Warn("failed to log secret activity", "action", action, "secret_id", secret.ID, "error", err)
 	}
 }
 

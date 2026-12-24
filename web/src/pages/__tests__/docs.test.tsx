@@ -1258,7 +1258,7 @@ describe("DocsPage — the discussion under the page", () => {
       parent_comment_id: null,
       author_id: "u1",
       author_type: "user",
-      author_name: "Pavel",
+      author_name: "Alice",
       body: "Say why the order matters.",
       anchor: {
         exact: "Run the migration first",
@@ -1356,7 +1356,7 @@ describe("DocsPage — the discussion under the page", () => {
         parent_comment_id: null,
         author_id: "u1",
         author_type: "user",
-        author_name: "Pavel",
+        author_name: "Alice",
         body: "A note on the document as a whole.",
         anchor: null,
         resolved_at: null,
@@ -1375,7 +1375,7 @@ describe("DocsPage — the discussion under the page", () => {
         parent_comment_id: null,
         author_id: "u1",
         author_type: "user",
-        author_name: "Pavel",
+        author_name: "Alice",
         body: "This text isn't here any more.",
         anchor: {
           exact: "a sentence that got deleted",
@@ -1394,7 +1394,7 @@ describe("DocsPage — the discussion under the page", () => {
     }
 
     /**
-     * Product decision reversing an internal ticket (2026-08-23): the rail and
+     * Reversal of an internal ticket (2026-08-23): the rail and
      * the tree are supposed to show the discussion at the same time, not take
      * turns. So with the rail open, each of the three threads legitimately
      * appears TWICE on screen — once per surface — which is why the count
@@ -1622,7 +1622,7 @@ describe("DocsPage — the discussion under the page", () => {
         parent_comment_id: null,
         author_id: "u1",
         author_type: "user",
-        author_name: "Pavel",
+        author_name: "Alice",
         body: (body as { body: string }).body,
         anchor: null,
         resolved_at: null,

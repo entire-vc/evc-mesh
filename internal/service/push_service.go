@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"log/slog"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
 	"github.com/google/uuid"
@@ -48,7 +48,7 @@ func NewPushService(
 	vapidPublic, vapidPrivate, vapidSubject string,
 ) PushService {
 	if vapidPublic == "" || vapidPrivate == "" {
-		log.Println("[push] VAPID keys not set — browser push disabled (safe for local dev)")
+		slog.Info("push: VAPID keys not set, browser push disabled")
 	}
 	return &pushService{
 		subRepo:      subRepo,
@@ -104,8 +104,7 @@ func (s *pushService) SendToUser(ctx context.Context, userID, workspaceID uuid.U
 		// Fail closed, as dispatch does: a membership question that could not be
 		// answered is not permission to send. A missed push is a nuisance; a
 		// comment body on the wrong device is not.
-		log.Printf("[push] failed to resolve membership for user %s in workspace %s, sending nothing: %v",
-			userID, workspaceID, err)
+		slog.Warn("push: failed to resolve workspace membership, sending nothing", "user_id", userID, "workspace_id", workspaceID, "error", err)
 		return nil
 	}
 	if !members[userID] {
@@ -115,7 +114,7 @@ func (s *pushService) SendToUser(ctx context.Context, userID, workspaceID uuid.U
 	// Check browser_push prefs for this user + event type.
 	prefs, err := s.notifRepo.GetPreferencesByWorkspace(ctx, workspaceID)
 	if err != nil {
-		log.Printf("[push] failed to load prefs for workspace %s: %v", workspaceID, err)
+		slog.Warn("push: failed to load workspace preferences", "workspace_id", workspaceID, "error", err)
 		return nil
 	}
 	if !s.pushEnabled(prefs, userID, payload.EventType) {
@@ -124,7 +123,7 @@ func (s *pushService) SendToUser(ctx context.Context, userID, workspaceID uuid.U
 
 	subs, err := s.subRepo.ListByUser(ctx, userID)
 	if err != nil {
-		log.Printf("[push] failed to list subscriptions for user %s: %v", userID, err)
+		slog.Warn("push: failed to list user subscriptions", "user_id", userID, "error", err)
 		return nil
 	}
 	if len(subs) == 0 {
@@ -152,13 +151,13 @@ func (s *pushService) SendToUser(ctx context.Context, userID, workspaceID uuid.U
 			if resp.StatusCode == 410 || resp.StatusCode == 404 {
 				// Subscription expired — clean up.
 				if delErr := s.subRepo.Delete(ctx, sub.ID); delErr != nil {
-					log.Printf("[push] failed to delete stale sub %s: %v", sub.ID, delErr)
+					slog.Warn("push: failed to delete stale subscription", "subscription_id", sub.ID, "error", delErr)
 				}
 				continue
 			}
 		}
 		if sendErr != nil {
-			log.Printf("[push] send to sub %s failed: %v", sub.ID, sendErr)
+			slog.Warn("push: send to subscription failed", "subscription_id", sub.ID, "error", sendErr)
 		}
 	}
 	return nil

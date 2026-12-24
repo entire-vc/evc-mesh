@@ -18,7 +18,7 @@ import { useWorkspaceStore } from "@/stores/workspace";
 import type { Comment, CommentDeliveryOutcome, Project, Workspace } from "@/types";
 
 // A person's @-mention that reached nobody must be visible to
-// them as a miss, with the one action that fixes it. Live case: Pavel wrote
+// them as a miss, with the one action that fixes it. Live case: user wrote
 // "@harper" on Harper's own card parked in backlog; the UI showed only a
 // yellow machine word, and he had to ask whether the agent got it.
 
@@ -47,9 +47,9 @@ function comment(delivery: CommentDeliveryOutcome[]): Comment {
     id: "c-1",
     task_id: "task-1",
     parent_comment_id: null,
-    author_id: "pavel",
+    author_id: "owner",
     author_type: "user",
-    author_name: "Pavel",
+    author_name: "Owner",
     body: "Дорабатывай программу @harper",
     is_internal: false,
     created_at: "2026-09-23T21:04:00Z",

@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import i18n from "@/i18n";
 import { Navigate, useLocation, useSearchParams } from "react-router";
 import { AlertTriangle, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -49,26 +48,9 @@ export function isSafeRedirect(target: string): boolean {
   }
 }
 
-// Bidi controls and zero-width/format characters let a name or host render as
-// something it is not. DCR accepts any client_name that has no ASCII control
-// characters, so strip these before the name goes on a trust decision.
-// eslint-disable-next-line no-misleading-character-class
-const INVISIBLE_CHARS = /[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g;
+import { displayClientName, isSessionExpired } from "@/lib/auth-consent";
 
-/** A 401 that means "your session is gone", as opposed to a 401 the OAuth
- *  server sends for a bad request (an unknown client_id answers 401
- *  invalid_client). api() marks the first kind itself: it only throws
- *  code=UNAUTHORIZED after its refresh attempt failed. Treating every 401 as an
- *  expired session sent a signed-in user with a mistyped client_id to /login
- *  instead of an error page. */
-export function isSessionExpired(err: unknown): boolean {
-  const e = err as { status?: number; code?: string } | null;
-  return e?.status === 401 && e?.code === "UNAUTHORIZED";
-}
-
-export function displayClientName(name: string): string {
-  return name.replace(INVISIBLE_CHARS, "").trim() || i18n.t("integrations:oauthConsent.unnamedApp");
-}
+export { displayClientName, isSessionExpired };
 
 /** The host the browser will actually be sent to, read from the URL itself.
  *  URL.host is punycode, so a Cyrillic look-alike of a familiar name shows as

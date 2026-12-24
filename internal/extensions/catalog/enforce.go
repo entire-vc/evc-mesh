@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
+	"log/slog"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
 )
@@ -54,6 +54,11 @@ const ReasonScopedWithdrawn = "Spark no longer offers this exact release (blocke
 // the state cannot be judged now (Spark unreachable, receipt does not verify)
 // and the row is left as it is, unless the default blocklist alone blocks it.
 func (e *Enforcer) verdict(ctx context.Context, cat *Catalog, row *domain.InstalledExtension) (b Block, hit, ok bool) {
+	if row.HasPrivateAdmissionPin() {
+		// Private bootstrap installs carry separate private provenance and are
+		// never published in Spark's public or scoped catalog; keep their state.
+		return Block{}, false, true
+	}
 	def, defHit := cat.Blocks(row.ExtensionID, row.Version)
 	if !IsScoped(row) || e.Exact == nil {
 		return def, defHit, true
@@ -72,7 +77,7 @@ func (e *Enforcer) exactVerdict(ctx context.Context, row *domain.InstalledExtens
 	case errors.Is(err, ErrSelectionUnavailable):
 		return Block{ID: row.ExtensionID, Version: row.Version, Reason: ReasonScopedWithdrawn}, true, true
 	case err != nil:
-		log.Printf("[extensions] blocklist: exact receipt %s@%s: %v; state kept", row.ExtensionID, row.Version, err)
+		slog.Warn("extension blocklist exact receipt unavailable, state kept", "extension_id", row.ExtensionID, "version", row.Version, "error", err)
 		return Block{}, false, false
 	}
 	if rel := rc.Entry.Latest; rel.CommitSHA != row.CommitSHA || rel.ArtifactSHA256 == nil || *rel.ArtifactSHA256 != row.ArtifactSHA256 {
@@ -88,7 +93,7 @@ func (e *Enforcer) exactVerdict(ctx context.Context, row *domain.InstalledExtens
 func (e *Enforcer) Apply(ctx context.Context, cat *Catalog) {
 	rows, err := e.Store.List(ctx)
 	if err != nil {
-		log.Printf("[extensions] blocklist: list installed: %v", err)
+		slog.Error("extension blocklist list installed failed", "error", err)
 		return
 	}
 	changedAny := false
@@ -106,7 +111,7 @@ func (e *Enforcer) Apply(ctx context.Context, cat *Catalog) {
 		}
 		changed, serr := e.Store.SetBlocked(ctx, row.ExtensionID, hit, b.Reason)
 		if serr != nil {
-			log.Printf("[extensions] blocklist: %s: %v", row.ExtensionID, serr)
+			slog.Error("extension blocklist SetBlocked failed", "extension_id", row.ExtensionID, "error", serr)
 			continue
 		}
 		if !changed {
@@ -120,7 +125,7 @@ func (e *Enforcer) Apply(ctx context.Context, cat *Catalog) {
 		details, _ := json.Marshal(map[string]any{"version": row.Version, "reason": b.Reason, "since": b.Since})
 		if e.Journal != nil {
 			if jerr := e.Journal.AppendJournal(ctx, &domain.InstanceExtensionJournalEntry{ExtensionID: row.ExtensionID, Action: action, Details: details}); jerr != nil {
-				log.Printf("[extensions] blocklist journal %s: %v", row.ExtensionID, jerr)
+				slog.Warn("extension blocklist journal append failed", "extension_id", row.ExtensionID, "error", jerr)
 			}
 		}
 		if e.Notify != nil {

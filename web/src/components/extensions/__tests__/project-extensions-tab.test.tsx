@@ -313,8 +313,8 @@ describe("ProjectExtensionsTab", () => {
 
       it("Bind then Unbind on the same row keeps one list and removes the binding", async () => {
         useMemberStore.setState({ myRole: "admin" });
-        const sandbox = { repo: "entire-vc/mesh-qa-sandbox", host: "gitlab.example.invalid", links: 0, bound: true, source: "binding" };
-        const other = { repo: "entire-vc/evc-mesh-mcp", host: "gitlab.example.invalid", links: 12, bound: false, source: "webhook" };
+        const sandbox = { repo: "entire-vc/mesh-qa-sandbox", host: "git.example.invalid", links: 0, bound: true, source: "binding" };
+        const other = { repo: "entire-vc/evc-mesh-mcp", host: "git.example.invalid", links: 12, bound: false, source: "webhook" };
         withRepos({ repos: [] });
         const base = vi.mocked(api).getMockImplementation()!;
         // The server: PUT binds, DELETE unbinds, the list and repos follow.

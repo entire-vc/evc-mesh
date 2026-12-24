@@ -9,6 +9,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 )
 
 // MemoryDailyRollupRepo writes the daily memory aggregates of the widget
@@ -20,6 +21,8 @@ import (
 type MemoryDailyRollupRepo struct {
 	db *sqlx.DB
 }
+
+var _ repository.MemoryDailyRollupRepository = (*MemoryDailyRollupRepo)(nil)
 
 // NewMemoryDailyRollupRepo creates the repo.
 func NewMemoryDailyRollupRepo(db *sqlx.DB) *MemoryDailyRollupRepo {
@@ -36,10 +39,7 @@ const memoryStatsColumns = `day, workspace_id, project_id, agent_id, caller_kind
 	served_rows, served_superseded, response_chars, top_score_hist`
 
 // UTCDay is the start of t's UTC day.
-func UTCDay(t time.Time) time.Time {
-	y, m, d := t.UTC().Date()
-	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
-}
+var UTCDay = repository.UTCDay
 
 // WriteStatsDay replaces the memory_stats_daily rows of the UTC day of day with
 // memory_stats_rollup over that day and marks the day written. The journal of
@@ -190,7 +190,7 @@ func (r *MemoryDailyRollupRepo) WriteBaseDay(ctx context.Context, day time.Time,
 
 // RecountSimhashAggregates brings the stored daily aggregates derived from
 // content_simhash onto the new hashes once, after the recompute of algorithm
-// has finished; the pre-fix hashes merged unrelated rows.
+// has finished (#37d7268f); the pre-fix hashes merged unrelated rows.
 //
 //   - memory_base_daily dup_groups and dup_rows of every stored day are
 //     recounted with the snapshot's own dup formula over the rows created

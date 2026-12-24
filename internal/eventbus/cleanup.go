@@ -2,7 +2,7 @@ package eventbus
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"time"
 )
 
@@ -13,7 +13,7 @@ const maxCleanupIterations = 100
 // runCleanup is a background goroutine that periodically deletes expired events
 // from PostgreSQL in batches.
 func (eb *EventBus) runCleanup(ctx context.Context) {
-	log.Printf("[eventbus/cleanup] Starting cleanup worker (interval=%s)", eb.cfg.CleanupInterval)
+	slog.Info("eventbus cleanup worker starting", "interval", eb.cfg.CleanupInterval)
 
 	ticker := time.NewTicker(eb.cfg.CleanupInterval)
 	defer ticker.Stop()
@@ -21,7 +21,7 @@ func (eb *EventBus) runCleanup(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			log.Println("[eventbus/cleanup] Shutting down")
+			slog.Info("eventbus cleanup worker shutting down")
 			return
 		case <-ticker.C:
 			eb.cleanupExpired(ctx)
@@ -44,7 +44,7 @@ func (eb *EventBus) cleanupExpired(ctx context.Context) {
 
 		count, err := eb.repo.DeleteExpired(ctx)
 		if err != nil {
-			log.Printf("[eventbus/cleanup] ERROR: delete expired failed: %v", err)
+			slog.Error("eventbus cleanup delete expired failed", "error", err)
 			return
 		}
 
@@ -57,6 +57,6 @@ func (eb *EventBus) cleanupExpired(ctx context.Context) {
 	}
 
 	if totalDeleted > 0 {
-		log.Printf("[eventbus/cleanup] Deleted %d expired events", totalDeleted)
+		slog.Info("eventbus cleanup deleted expired events", "count", totalDeleted)
 	}
 }

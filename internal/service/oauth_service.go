@@ -11,7 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -377,7 +377,7 @@ func (s *oauthService) fetchCIMD(ctx context.Context, clientIDURL string) (*cimd
 		// resolver failed on — to an unauthenticated caller that is an oracle
 		// for which internal hosts resolve and to what. Fixed text out, detail
 		// to the server log.
-		log.Printf("oauth: CIMD fetch for %q failed: %v", clientIDURL, err)
+		slog.Warn("oauth: CIMD fetch failed", "client_id", clientIDURL, "error", err)
 		return nil, oautherror.InvalidClient("failed to fetch client metadata document")
 	}
 	defer resp.Body.Close()
@@ -605,7 +605,7 @@ func (s *oauthService) Decide(ctx context.Context, in ConsentDecisionInput) (str
 	if err != nil {
 		// Not apierror.Wrap: it copies err.Error() (driver/SQL text) into the
 		// response's details field.
-		log.Printf("oauth: consent membership lookup for user %s workspace %s failed: %v", in.UserID, in.WorkspaceID, err)
+		slog.Warn("oauth: consent membership lookup failed", "user_id", in.UserID, "workspace_id", in.WorkspaceID, "error", err)
 		return "", apierror.InternalError("failed to verify workspace membership")
 	}
 	if !isMember {
@@ -723,7 +723,7 @@ func (s *oauthService) getOrCreateGrant(ctx context.Context, userID uuid.UUID, c
 		}
 		blocked, berr := s.connectorRevokedByAdmin(ctx, existing)
 		if berr != nil {
-			log.Printf("oauth: admin-revoke lookup for grant %s failed: %v", existing.ID, berr)
+			slog.Warn("oauth: admin-revoke lookup failed", "grant_id", existing.ID, "error", berr)
 			return nil, oautherror.ServerError("could not verify the connector's standing")
 		}
 		if blocked {
@@ -740,7 +740,7 @@ func (s *oauthService) getOrCreateGrant(ctx context.Context, userID uuid.UUID, c
 	// supervised by this user, in this workspace still means "not this app".
 	revoked, rerr := s.repo.HasAdminRevokedConnector(ctx, workspaceID, userID, agentName)
 	if rerr != nil {
-		log.Printf("oauth: admin-revoked connector lookup for user %s workspace %s failed: %v", userID, workspaceID, rerr)
+		slog.Warn("oauth: admin-revoked connector lookup failed", "user_id", userID, "workspace_id", workspaceID, "error", rerr)
 		return nil, oautherror.ServerError("could not verify the connector's standing")
 	}
 	if revoked {
@@ -855,16 +855,16 @@ func (s *oauthService) discardConnectorAgent(ctx context.Context, agent *domain.
 	// exactly the footprint HasAdminRevokedConnector reads as an admin's
 	// revoke, and would block the user from this application for good.
 	if err := s.agentService.Delete(ctx, agent.ID); err != nil {
-		log.Printf("oauth: discarding connector agent %s failed: %v", agent.ID, err)
+		slog.Warn("oauth: discarding connector agent failed", "agent_id", agent.ID, "error", err)
 		return
 	}
 	if s.agentGrantRepo != nil {
 		home, err := s.agentGrantRepo.GetByAgentAndWorkspace(ctx, agent.ID, agent.WorkspaceID)
 		if err != nil {
-			log.Printf("oauth: discarding connector agent %s: loading its workspace connection failed: %v", agent.ID, err)
+			slog.Warn("oauth: loading workspace connection for discarded connector agent failed", "agent_id", agent.ID, "error", err)
 		} else if home != nil && !home.IsRevoked() {
 			if _, rerr := s.agentGrantRepo.Revoke(ctx, home.ID, agent.WorkspaceID); rerr != nil {
-				log.Printf("oauth: discarding connector agent %s: revoking its workspace connection failed: %v", agent.ID, rerr)
+				slog.Warn("oauth: revoking workspace connection for discarded connector agent failed", "agent_id", agent.ID, "error", rerr)
 			}
 		}
 	}
@@ -1017,7 +1017,7 @@ func (s *oauthService) mirrorProjectMemberships(ctx context.Context, workspaceID
 	}
 	memberships, err := s.projectMemberRepo.ListByWorkspaceAndUser(ctx, workspaceID, supervisorUserID)
 	if err != nil {
-		log.Printf("oauth: mirroring project memberships onto connector agent %s (user %s, workspace %s) failed: %v", newAgentID, supervisorUserID, workspaceID, err)
+		slog.Warn("oauth: mirroring project memberships onto connector agent failed", "agent_id", newAgentID, "user_id", supervisorUserID, "workspace_id", workspaceID, "error", err)
 		return
 	}
 	now := timeNow()
@@ -1032,7 +1032,7 @@ func (s *oauthService) mirrorProjectMemberships(ctx context.Context, workspaceID
 			UpdatedAt: now,
 		}
 		if err := s.projectMemberRepo.Create(ctx, member); err != nil {
-			log.Printf("oauth: mirroring project membership onto connector agent %s for project %s failed: %v", newAgentID, m.ProjectID, err)
+			slog.Warn("oauth: mirroring project membership onto connector agent failed", "agent_id", newAgentID, "project_id", m.ProjectID, "error", err)
 		}
 	}
 }
@@ -1060,7 +1060,7 @@ type ResyncConnectorMembershipsResult struct {
 // has, which IS an escalation relative to the human's current standing).
 // This closes both directions.
 //
-// Deliberately periodic (design option "б"), not wired into
+// Deliberately periodic (task cf226500's option "б"), not wired into
 // getOrCreateGrant's reuse path (option "а"): that path is only exercised
 // when the human goes through /oauth/authorize again, which — given the
 // 30-day refresh-token TTL — can be weeks after their access actually
@@ -1133,7 +1133,7 @@ func (s *oauthService) reconcileProjectMemberships(ctx context.Context, agentID 
 				continue
 			}
 			if err := s.projectMemberRepo.UpdateRoleAgent(ctx, projectID, agentID, hm.Role); err != nil {
-				log.Printf("oauth: resync role update onto connector agent %s for project %s failed: %v", agentID, projectID, err)
+				slog.Warn("oauth: resync role update onto connector agent failed", "agent_id", agentID, "project_id", projectID, "error", err)
 				continue
 			}
 			updated++
@@ -1149,7 +1149,7 @@ func (s *oauthService) reconcileProjectMemberships(ctx context.Context, agentID 
 			UpdatedAt: now,
 		}
 		if err := s.projectMemberRepo.Create(ctx, member); err != nil {
-			log.Printf("oauth: resync add membership onto connector agent %s for project %s failed: %v", agentID, projectID, err)
+			slog.Warn("oauth: resync add membership onto connector agent failed", "agent_id", agentID, "project_id", projectID, "error", err)
 			continue
 		}
 		added++
@@ -1159,7 +1159,7 @@ func (s *oauthService) reconcileProjectMemberships(ctx context.Context, agentID 
 			continue
 		}
 		if err := s.projectMemberRepo.DeleteAgent(ctx, projectID, agentID); err != nil {
-			log.Printf("oauth: resync remove membership from connector agent %s for project %s failed: %v", agentID, projectID, err)
+			slog.Warn("oauth: resync remove membership from connector agent failed", "agent_id", agentID, "project_id", projectID, "error", err)
 			continue
 		}
 		removed++
@@ -1374,7 +1374,7 @@ func (s *oauthService) RefreshTokenGrant(ctx context.Context, clientID, refreshT
 	// outage would permanently disconnect every user who refreshed during it.
 	_, isMember, merr := s.resolveMemberRole(ctx, grant.WorkspaceID, grant.UserID)
 	if merr != nil {
-		log.Printf("oauth: refresh membership lookup failed: %v", merr)
+		slog.Warn("oauth: refresh membership lookup failed", "error", merr)
 		return nil, oautherror.ServerError("membership lookup failed")
 	}
 	if !isMember {
@@ -1430,7 +1430,7 @@ func (s *oauthService) revokeFamilyLogged(ctx context.Context, familyID uuid.UUI
 	// just found compromised.
 	s.authCache.evictFamily(familyID)
 	if err != nil {
-		log.Printf("oauth: revoking token family %s failed: %v", familyID, err)
+		slog.Warn("oauth: revoking token family failed", "family_id", familyID, "error", err)
 	}
 }
 

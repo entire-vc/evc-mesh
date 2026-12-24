@@ -169,11 +169,11 @@ func TestAgentRepositoryAccess_HTTPContract(t *testing.T) {
 
 	status, out := env.call(t, ownerCall, http.MethodPut, path+"/repository-access", map[string]any{
 		"expected_revision": 0,
-		"repositories":      []map[string]string{{"provider": "gitlab", "host": "https://Git.Example.org/", "project_path": "entire-vc/evc-mesh.git"}},
+		"repositories":      []map[string]string{{"provider": "gitlab", "host": "https://Git.Example.Invalid/", "project_path": "entire-vc/evc-mesh.git"}},
 	})
 	require.Equal(t, http.StatusOK, status, out)
 	want := map[string]any{"revision": float64(1), "repositories": []any{
-		map[string]any{"provider": "gitlab", "host": "git.example.org", "project_path": "entire-vc/evc-mesh"}}}
+		map[string]any{"provider": "gitlab", "host": "git.example.invalid", "project_path": "entire-vc/evc-mesh"}}}
 	require.Equal(t, want, out)
 	a, b = read()
 	require.Equal(t, want, a["repository_access"], "editor read shows the saved state")

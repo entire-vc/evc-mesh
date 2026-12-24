@@ -28,7 +28,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 
 	_ "github.com/lib/pq"
@@ -49,7 +49,8 @@ func main() {
 	flag.Parse()
 
 	if err := run(*dryRun, *projectID); err != nil {
-		log.Fatalf("FAILED: %v", err)
+		slog.Error("encrypt-integration-keys failed", "error", err)
+		os.Exit(1)
 	}
 }
 

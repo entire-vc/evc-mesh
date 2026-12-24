@@ -39,8 +39,15 @@ ref), for example `{"service_url": "https://…", "approvals_via_mesh": false}`.
   with it (a field that is not in `settings` is not set).
 - **Never secrets.** A field marked `x-secret` is never sent, neither its key
   nor its value; keys the manifest does not declare are not sent either.
-- **Absent** when the manifest declares no workspace settings or none of them
-  is set: such a body is exactly the one earlier Mesh versions sent.
+- **Empty object** `"settings": {}` when the manifest declares
+  `settings.workspace` (even with no properties) but none of its fields is set
+  (never saved, or reset to defaults), from
+  extension API 1.1 (`mesh_api` `>=1.1`). Treat it as "every setting at its
+  default"; replace what you stored.
+- **Absent** only when the manifest does not declare `settings.workspace`: such a
+  body is exactly the one earlier Mesh versions sent. A Mesh older than 1.1
+  also omits the key when no setting is set, so an extension that must tell a
+  reset from an old Mesh declares `"mesh_api": ">=1.1 <2"`.
 - **Unknown keys.** A service must ignore keys it does not know in `settings`
   and in the body itself, as for every call on this page.
 - **Repeat with the same secret.** The install that carries changed settings is

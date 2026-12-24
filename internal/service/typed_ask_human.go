@@ -169,7 +169,7 @@ func (s *TurnCommandService) AskHuman(ctx context.Context, taskID uuid.UUID, in 
 	if err != nil {
 		return nil, err
 	}
-	s.after(ctx, taskID, domain.TurnOutcomeWait)
+	s.after(ctx, taskID, domain.TurnOutcomeWait, false)
 	return res, nil
 }
 

@@ -9,15 +9,15 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/entire-vc/evc-mesh/internal/extensions"
+	"github.com/entire-vc/evc-mesh/internal/netutil"
 )
 
 //go:embed mesh-extension.json
@@ -100,7 +100,7 @@ func New(d extensions.Deps) *Provider {
 	if d.Inst != nil {
 		b.Inst = legacyInst{d.Inst}
 	}
-	return &Provider{BaseProvider: b, HTTP: &http.Client{Timeout: healthTimeout}}
+	return &Provider{BaseProvider: b, HTTP: netutil.NewSafeHTTPClientFromEnv(healthTimeout)}
 }
 
 // Validate checks the settings of a level. Connection levels need an http(s)
@@ -143,9 +143,8 @@ func (p *Provider) Validate(level extensions.Level, settings map[string]any) err
 }
 
 func httpURL(field, raw string) error {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("%s is not an http(s) URL", field)
+	if _, err := netutil.ValidateHTTPURL(raw); err != nil {
+		return fmt.Errorf("%s is not an http(s) URL: %w", field, err)
 	}
 	return nil
 }
@@ -176,6 +175,9 @@ func (p *Provider) Health(ctx context.Context, r extensions.Resolved) extensions
 	if base == "" {
 		return extensions.HealthReport{Message: "relay_url is not set"}
 	}
+	if _, err := netutil.ValidateHTTPURL(base); err != nil {
+		return extensions.HealthReport{Message: "bad relay_url"}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/health", http.NoBody)
 	if err != nil {
 		return extensions.HealthReport{Message: "bad relay_url"}
@@ -199,10 +201,10 @@ func (p *Provider) Health(ctx context.Context, r extensions.Resolved) extensions
 func (p *Provider) ResolveRelayURL(ctx context.Context, workspaceID uuid.UUID) (relayURL, source string, ok bool) {
 	res, err := p.Resolve(ctx, workspaceID)
 	if err != nil {
-		log.Printf("[teamrelay-integration] resolve failed for workspace %s: %v — trying instance level", workspaceID, err)
+		slog.Warn("teamrelay resolve failed for workspace, trying instance level", "workspace_id", workspaceID, "error", err)
 		res, err = extensions.ResolveSettings(ctx, nil, p.Inst, p.Allow, workspaceID, p.Man.ID)
 		if err != nil {
-			log.Printf("[teamrelay-integration] instance level failed: %v", err)
+			slog.Warn("teamrelay instance level resolve failed", "error", err)
 			return "", "", false
 		}
 	}

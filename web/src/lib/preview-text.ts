@@ -4,7 +4,7 @@
  * The notification bell renders `comment_body` verbatim, so a comment that
  * opens with a rule and a bold marker arrives on screen as literally
  *
- *     --- ❓ **Blocking @pavel**: нужен один из двух вариантов, чтобы...
+ *     --- ❓ **Blocking @owner**: нужен один из двух вариантов, чтобы...
  *
  * In a clamped two-line preview that markup is pure cost: `---` renders as a
  * rule nowhere and occupies a whole line, and every `**` doubles as noise while

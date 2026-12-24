@@ -17,7 +17,7 @@ import (
 // could see it used to be stored "open" for ever. Create now asks GitLab once;
 // these tests pin both what it learns and that GitLab trouble never costs the link.
 
-const liveStatusMRURL = "https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/501"
+const liveStatusMRURL = "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/501"
 
 type fakeMRChecker struct {
 	state gitlabapi.MergeRequestState

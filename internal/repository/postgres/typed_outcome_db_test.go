@@ -31,7 +31,11 @@ type typedOutcomeFixture struct {
 
 func newTypedOutcomeFixture(t *testing.T) *typedOutcomeFixture {
 	t.Helper()
-	db := deliveryOutcomeTestDB(t)
+	return newTypedOutcomeFixtureWithDB(t, deliveryOutcomeTestDB(t))
+}
+
+func newTypedOutcomeFixtureWithDB(t *testing.T, db *sqlx.DB) *typedOutcomeFixture {
+	t.Helper()
 	ctx := context.Background()
 	suffix := uuid.New().String()[:8]
 

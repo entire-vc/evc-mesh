@@ -12,6 +12,7 @@ import (
 
 	"github.com/entire-vc/evc-mesh/internal/extensions"
 	"github.com/entire-vc/evc-mesh/internal/extensions/github"
+	"github.com/entire-vc/evc-mesh/internal/extensions/secretstore"
 )
 
 type conns struct{ row *extensions.Connection }
@@ -142,4 +143,23 @@ func TestResolve_ErrorIsReturned(t *testing.T) {
 	p := github.New(extensions.Deps{Conns: failingConns{}, Inst: inst{nil}})
 	_, err := p.Resolve(context.Background(), uuid.New())
 	require.Error(t, err)
+}
+
+type failingInst struct{}
+
+func (failingInst) InstanceSetting(context.Context, string) (*extensions.InstanceSetting, error) {
+	return nil, errors.New("instance store down")
+}
+
+func TestResolveConfig_ErrorsAndDegradedSecrets(t *testing.T) {
+	ctx := context.Background()
+	p := github.New(extensions.Deps{Conns: failingConns{}, Inst: failingInst{}})
+	_, _, _, ok := p.ResolveConfig(ctx, uuid.New())
+	require.False(t, ok)
+
+	prev := secretstore.SetDefault(&secretstore.Router{Builtin: secretstore.Builtin{}})
+	t.Cleanup(func() { secretstore.SetDefault(prev) })
+	p = prov(nil, instOn("keep:0a1b2c3d-0000-4000-8000-000000000001", "keep:0a1b2c3d-0000-4000-8000-000000000002"))
+	_, _, _, ok = p.ResolveConfig(ctx, uuid.New())
+	require.False(t, ok)
 }

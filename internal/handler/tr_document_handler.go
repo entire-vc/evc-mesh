@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"path"
 	"strings"
@@ -113,7 +113,7 @@ func (h *TrDocumentHandler) Get(c echo.Context) error {
 		// caller's problem to see as an error: the page still has "Open in Team
 		// Relay" to fall back to. Named and logged so a misconfiguration doesn't
 		// look, from the ops side, like a relay that is simply unreachable.
-		log.Printf("[tr-document] relay URL not configured for workspace %s: no active team_relay integration and no instance setting", project.WorkspaceID)
+		slog.Warn("tr-document relay URL not configured", "workspace_id", project.WorkspaceID, "reason", "no active team_relay integration and no instance setting")
 		return c.JSON(http.StatusOK, map[string]any{"available": false})
 	}
 
@@ -161,7 +161,7 @@ func readShareDocument(ctx context.Context, relayURL string, settings domain.Tea
 		return &teamrelay.Document{Path: docPath, Name: path.Base(docPath), Content: string(synced.Content)}, nil
 	}
 	if settings.ShareSlug != "" {
-		log.Printf("[tr-document] read by share id %s failed (%v); falling back to slug %s", settings.ShareID, err, settings.ShareSlug)
+		slog.Warn("tr-document read by share id failed, falling back to slug", "share_id", settings.ShareID, "share_slug", settings.ShareSlug, "error", err)
 		return teamrelay.FetchDocument(ctx, relayURL, settings.ShareSlug, docPath, agentKey)
 	}
 	if errors.Is(err, teamrelay.ErrNotFound) {

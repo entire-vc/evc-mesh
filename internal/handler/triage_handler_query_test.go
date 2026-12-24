@@ -112,7 +112,7 @@ func TestTaskQuery_ViewerScope(t *testing.T) {
 func TestTaskQuery_ParsesEveryFilter(t *testing.T) {
 	user, proj := uuid.New(), uuid.New()
 	svc, rec, err := runTaskQuery(t, "query", taskQueryCaller{user: user, role: domain.RoleMember},
-		"scope=mine&project_id="+proj.String()+"&status_category=todo,review&priority=urgent,high&due_before=2026-12-01&gated=true&sort=due_date&limit=7")
+		"scope=mine&project_id="+proj.String()+"&status_category=todo,review&priority=urgent,high&due_before=2026-12-01&gated=true&runtime_kind=waiting,%20stopped&sort=due_date&limit=7")
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Equal(t, "query", svc.call)
@@ -124,6 +124,7 @@ func TestTaskQuery_ParsesEveryFilter(t *testing.T) {
 	require.NotNil(t, q.DueBefore)
 	assert.True(t, q.DueBefore.Equal(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)))
 	assert.True(t, q.Gated)
+	assert.Equal(t, []domain.RuntimeKind{domain.RuntimeKindWaiting, domain.RuntimeKindStopped}, q.RuntimeKinds)
 	assert.Equal(t, repository.TaskQuerySortDueDate, q.Sort)
 	assert.Equal(t, 7, svc.pg.PageSize)
 }
@@ -135,6 +136,7 @@ func TestTaskQuery_Defaults(t *testing.T) {
 	assert.Equal(t, taskQueryMaxLimit, svc.pg.PageSize)
 	assert.Nil(t, svc.q.AssigneeUserID)
 	assert.Empty(t, svc.q.StatusCategories, "empty means every open category; the repository applies it")
+	assert.Empty(t, svc.q.RuntimeKinds, "no runtime_kind: no runtime filter")
 }
 
 func TestTaskQuery_RefusesBadInput(t *testing.T) {
@@ -148,6 +150,9 @@ func TestTaskQuery_RefusesBadInput(t *testing.T) {
 		{"scope=workspace&priority=critical", "priority"},
 		{"scope=workspace&due_before=tomorrow", "due_before"},
 		{"scope=workspace&gated=maybe", "gated"},
+		{"scope=workspace&runtime_kind=dozing", "runtime_kind"},
+		{"scope=workspace&runtime_kind=working,dozing", "runtime_kind"},
+		{"scope=workspace&runtime_kind=working,", "runtime_kind"},
 		{"scope=workspace&sort=random", "sort"},
 		{"scope=workspace&limit=51", "limit"},
 		{"scope=workspace&limit=0", "limit"},
@@ -174,4 +179,24 @@ func TestTriageList_FiltersAndTotal(t *testing.T) {
 
 	_, _, err = runTaskQuery(t, "triage", taskQueryCaller{user: uuid.New()}, "hard_gates_only=yes-please")
 	requireValidationError(t, err, "hard_gates_only")
+}
+
+func TestTriageList_GatesOnly(t *testing.T) {
+	member := taskQueryCaller{user: uuid.New(), role: domain.RoleMember}
+
+	svc, rec, err := runTaskQuery(t, "triage", member, "gates_only=true")
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "triage", svc.call)
+	assert.True(t, svc.q.GatesOnly)
+
+	for _, query := range []string{"", "gates_only=false", "hard_gates_only=true"} {
+		svc, _, err = runTaskQuery(t, "triage", member, query)
+		require.NoError(t, err)
+		assert.False(t, svc.q.GatesOnly, "%q keeps the full triage queue", query)
+	}
+
+	svc, _, err = runTaskQuery(t, "triage", member, "gates_only=sometimes")
+	requireValidationError(t, err, "gates_only")
+	assert.Empty(t, svc.call, "a bad gates_only must not reach the service")
 }

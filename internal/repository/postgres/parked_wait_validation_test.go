@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/entire-vc/evc-mesh/internal/config"
 	"github.com/entire-vc/evc-mesh/internal/domain"
 	"github.com/entire-vc/evc-mesh/pkg/actorctx"
 )
@@ -145,4 +146,53 @@ func TestParkedSnapshotAllowsMatchingCustomParkReason(t *testing.T) {
 		AssigneeType: domain.AssigneeTypeAgent, CustomFields: json.RawMessage(`{"park_reason":"pipeline"}`),
 	}
 	require.NoError(t, parkedSnapshot(task, plan, owner, time.Now()))
+}
+
+func TestParkedSnapshotConfiguredBacklogPromotionHoldLabels(t *testing.T) {
+	newCase := func(label string) (*domain.Task, domain.ParkedWaitPlan, uuid.UUID) {
+		owner, project := uuid.New(), uuid.New()
+		plan := validParkedPlan()
+		plan.ProjectID, plan.OwnerID, plan.OwnerType = project, owner, domain.AssigneeTypeAgent
+		task := &domain.Task{
+			Version: plan.ExpectedVersion, ProjectID: project, AssigneeID: &owner,
+			AssigneeType: domain.AssigneeTypeAgent, Labels: []string{label},
+		}
+		return task, plan, owner
+	}
+
+	t.Run("empty OSS defaults allow non-default custom triage label", func(t *testing.T) {
+		task, plan, owner := newCase("custom-triage-hold")
+		repo := NewTaskRepo(nil)
+		repo.SetBacklogPromotionConfig(config.BacklogPromotionConfig{})
+		require.NoError(t, parkedSnapshotWithHoldLabels(task, plan, owner, time.Now(), repo.backlogPromotionHoldLabels))
+	})
+
+	for _, tc := range []struct {
+		name string
+		cfg  config.BacklogPromotionConfig
+		lbl  string
+	}{
+		{
+			name: "PassiveWaitLabels blocks configured hold label",
+			cfg:  config.BacklogPromotionConfig{PassiveWaitLabels: []string{" Custom-Triage-Hold "}},
+			lbl:  "custom-triage-hold",
+		},
+		{
+			name: "HumanGateLabels blocks configured hold label",
+			cfg:  config.BacklogPromotionConfig{HumanGateLabels: []string{"needs:lead"}},
+			lbl:  "Needs:Lead",
+		},
+		{
+			name: "NoPromoteLabels blocks configured hold label",
+			cfg:  config.BacklogPromotionConfig{NoPromoteLabels: []string{"hold:release"}},
+			lbl:  "hold:release",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, plan, owner := newCase(tc.lbl)
+			repo := NewTaskRepo(nil)
+			repo.SetBacklogPromotionConfig(tc.cfg)
+			require.Error(t, parkedSnapshotWithHoldLabels(task, plan, owner, time.Now(), repo.backlogPromotionHoldLabels))
+		})
+	}
 }

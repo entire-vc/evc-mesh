@@ -256,3 +256,13 @@ The key pair is created on first use and stored encrypted with the instance encr
 ```
 
 `GET /api/v1/.well-known/jwks.json` — the public key set (`application/jwk-set+json`).
+
+### TokenLedger benchmark read-back
+
+`POST /api/v1/ext/tokenledger/benchmark-context` takes `{"workspace_id":"…"}` and requires
+a signed-in workspace member with TokenLedger enabled there. It returns `token` and `expires_at`
+with `Cache-Control: no-store`. The ES256 token has the same 60-second lifetime and JWKS as an
+iframe token. Its audience is `tokenledger-benchmarks`, its scope is `benchmarks:read`, and the
+signed `workspace_id` selects the TokenLedger data. Pass the token in `Authorization: Bearer …`
+for `GET /api/v1/eval/benchmarks`. Issuance returns `403` without a valid user session or
+workspace membership and `409` when TokenLedger is disabled in the workspace.

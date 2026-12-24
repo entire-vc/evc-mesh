@@ -3,7 +3,7 @@ package external
 import (
 	"bytes"
 	"context"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -22,9 +22,9 @@ import (
 func TestRuntime_SyncSkipsIncompatibleMeshAPI(t *testing.T) {
 	ctx := context.Background()
 	var logs bytes.Buffer
-	prev := log.Writer()
-	log.SetOutput(&logs)
-	t.Cleanup(func() { log.SetOutput(prev) })
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	reg := extensions.NewRegistry()
 	future := strings.Replace(strings.Replace(manifestJSON, `"id":"hello"`, `"id":"future"`, 1),

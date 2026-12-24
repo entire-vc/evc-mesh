@@ -18,8 +18,8 @@ import (
 //
 // The MCP REST client emits repeated params (params.Add per tag) while the handler
 // bound `query:"tags_any"` into a plain string — echo fills that from the FIRST
-// occurrence only. So recall(tags_any=['pavel-decision','canonical']) reached the
-// service as just ['pavel-decision']: a silently narrowed filter, not an error.
+// occurrence only. So recall(tags_any=['owner-decision','canonical']) reached the
+// service as just ['owner-decision']: a silently narrowed filter, not an error.
 // That matters most for the C4 canonical-decision read every agent runs at wake-up.
 
 func recallOptsFrom(t *testing.T, rawQuery string) domain.RecallOpts {
@@ -47,14 +47,14 @@ func recallOptsFrom(t *testing.T, rawQuery string) domain.RecallOpts {
 }
 
 func TestSearch_TagsAny_RepeatedParams(t *testing.T) {
-	opts := recallOptsFrom(t, "tags_any=pavel-decision&tags_any=canonical")
-	assert.Equal(t, []string{"pavel-decision", "canonical"}, opts.TagsAny,
+	opts := recallOptsFrom(t, "tags_any=owner-decision&tags_any=canonical")
+	assert.Equal(t, []string{"owner-decision", "canonical"}, opts.TagsAny,
 		"every repeated tags_any occurrence must reach the service, not just the first")
 }
 
 func TestSearch_TagsAny_CommaSeparated(t *testing.T) {
-	opts := recallOptsFrom(t, "tags_any=pavel-decision,canonical")
-	assert.Equal(t, []string{"pavel-decision", "canonical"}, opts.TagsAny)
+	opts := recallOptsFrom(t, "tags_any=owner-decision,canonical")
+	assert.Equal(t, []string{"owner-decision", "canonical"}, opts.TagsAny)
 }
 
 func TestSearch_TagsAny_MixedEncodings(t *testing.T) {
