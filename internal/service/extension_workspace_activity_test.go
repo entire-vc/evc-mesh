@@ -34,8 +34,8 @@ func (f fakeActivity) WorkspaceProviderRepos(_ context.Context, _ uuid.UUID, pro
 	}
 	at := time.Date(2026, 10, 24, 12, 0, 0, 0, time.UTC)
 	rows := []repository.VCSRepoActivity{
-		{Repo: "entire-vc/evc-mesh", Host: "gitlab.example.invalid", Links: f[provider] - 1, LastEventAt: at},
-		{Repo: "entire-vc/evc-site", Host: "gitlab.example.invalid", Links: 1, LastEventAt: at},
+		{Repo: "entire-vc/evc-mesh", Host: "git.example.invalid", Links: f[provider] - 1, LastEventAt: at},
+		{Repo: "entire-vc/evc-site", Host: "git.example.invalid", Links: 1, LastEventAt: at},
 	}
 	if limit < len(rows) {
 		rows = rows[:limit]
@@ -75,7 +75,7 @@ func TestExtensionWorkspace_GitLabActivityWithoutConnection(t *testing.T) {
 	require.NotNil(t, list[0].Activity.LastEventAt)
 	// The repositories behind the count ride along.
 	require.Len(t, list[0].Activity.Repos, 2)
-	require.Equal(t, service.ExtensionRepoView{Repo: "entire-vc/evc-mesh", Host: "gitlab.example.invalid", Links: 1747, LastEventAt: *list[0].Activity.LastEventAt}, list[0].Activity.Repos[0])
+	require.Equal(t, service.ExtensionRepoView{Repo: "entire-vc/evc-mesh", Host: "git.example.invalid", Links: 1747, LastEventAt: *list[0].Activity.LastEventAt}, list[0].Activity.Repos[0])
 
 	empty, err := gitlabSvc(t, fakeActivity{"github": 220}).List(ctx, uuid.New())
 	require.NoError(t, err)

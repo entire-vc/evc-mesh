@@ -39,7 +39,7 @@ func TestResolveMCPToolName_UnmappedRouteFallsBackToRouteKey(t *testing.T) {
 }
 
 // The three-way collisions documented on mcpToolRoutes (set_project_knowledge
-// vs pavel_decision, publish_event vs publish_summary/report_error) are a
+// vs legacy decision alias, publish_event vs publish_summary/report_error) are a
 // known, deliberate limitation, not a bug — this test pins the current,
 // documented choice so a future edit that silently changes it gets caught.
 func TestResolveMCPToolName_DocumentedAmbiguousRoutesPinnedChoice(t *testing.T) {

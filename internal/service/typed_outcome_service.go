@@ -1,7 +1,10 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 
@@ -37,12 +40,33 @@ type WaitResolver struct {
 	AgentID         uuid.UUID
 	AuthWorkspaceID uuid.UUID
 	Connector       bool
+	Native          bool // Presented native agent key, never actor-shaped delegation.
 }
 
 // ResolveWaitInput is the body of POST /tasks/:task_id/waits/:wait_id/resolve.
 type ResolveWaitInput struct {
-	Resolution string `json:"resolution"`
-	Cause      string `json:"cause"`
+	Resolution  string                   `json:"resolution"`
+	Cause       string                   `json:"cause"`
+	ResultClaim *domain.NamedResultClaim `json:"result_claim,omitempty"`
+}
+
+func (in *ResolveWaitInput) UnmarshalJSON(raw []byte) error {
+	type plain ResolveWaitInput
+	var value plain
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&value); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	if claim, ok := fields["result_claim"]; ok && bytes.Equal(bytes.TrimSpace(claim), []byte("null")) {
+		return fmt.Errorf("result_claim must be an object")
+	}
+	*in = ResolveWaitInput(value)
+	return nil
 }
 
 // ControllerCheck reports whether the caller is a controller of workspace ws
@@ -84,7 +108,11 @@ func (s *typedOutcomeService) ListTurnOutcomes(ctx context.Context, taskID uuid.
 }
 
 func (s *typedOutcomeService) ActiveWait(ctx context.Context, taskID uuid.UUID, agentID *uuid.UUID) (*domain.TaskWait, error) {
-	return s.waits.GetActive(ctx, taskID, agentID)
+	w, err := s.waits.GetActive(ctx, taskID, agentID)
+	if err != nil {
+		return nil, err
+	}
+	return s.withResultSnapshot(ctx, w)
 }
 
 func (s *typedOutcomeService) WaitReceipt(ctx context.Context, taskID, waitID uuid.UUID) (*domain.TaskWait, error) {
@@ -95,6 +123,22 @@ func (s *typedOutcomeService) WaitReceipt(ctx context.Context, taskID, waitID uu
 	if w == nil {
 		return nil, apierror.NotFound("Wait")
 	}
+	return s.withResultSnapshot(ctx, w)
+}
+
+func (s *typedOutcomeService) withResultSnapshot(ctx context.Context, w *domain.TaskWait) (*domain.TaskWait, error) {
+	if w == nil || w.Kind != domain.TaskWaitResult || w.ResolvedAt != nil {
+		return w, nil
+	}
+	r, ok := s.waits.(repository.NamedResultWaitRepository)
+	if !ok {
+		return nil, apierror.Conflict("named result snapshots are unavailable")
+	}
+	snapshot, err := r.ResultSnapshot(ctx, w)
+	if err != nil {
+		return nil, err
+	}
+	w.ResultSnapshot = snapshot
 	return w, nil
 }
 
@@ -129,6 +173,12 @@ func (s *typedOutcomeService) ResolveWait(ctx context.Context, taskID, waitID uu
 	if w == nil {
 		return nil, false, apierror.NotFound("Wait")
 	}
+	if w.Kind == domain.TaskWaitSharedResult {
+		return nil, false, apierror.NotFound("Wait")
+	}
+	if w.ResultObserverGrantID != nil && (!by.Native || by.Connector || by.AgentID != w.AgentID || by.AuthWorkspaceID != ws) {
+		return nil, false, apierror.NotFound("Wait")
+	}
 	if by.AgentID != w.AgentID {
 		allowed := false
 		if s.controllers != nil {
@@ -139,6 +189,23 @@ func (s *typedOutcomeService) ResolveWait(ctx context.Context, taskID, waitID uu
 		if !allowed {
 			return nil, false, apierror.Forbidden("only the wait's own agent or the workspace's controller resolves a wait")
 		}
+	}
+	if in.ResultClaim != nil {
+		if w.Kind != domain.TaskWaitResult {
+			return nil, false, apierror.BadRequest("result_claim is only valid for a named result wait")
+		}
+		if res != domain.WaitResolutionMet && res != domain.WaitResolutionInvalid {
+			return nil, false, apierror.BadRequest("result_claim requires met or invalid resolution")
+		}
+		r, ok := s.waits.(repository.NamedResultWaitRepository)
+		if !ok {
+			return nil, false, apierror.Conflict("named result claims are unavailable")
+		}
+		return r.ClaimResult(ctx, taskID, waitID, by.AgentID, by.AuthWorkspaceID, by.Connector, *in.ResultClaim, res, cause)
+	}
+	// A cause alone is not delivery proof. Cancellation remains available.
+	if w.Kind == domain.TaskWaitResult && res == domain.WaitResolutionMet {
+		return nil, false, apierror.BadRequest("a named result requires a durable server seal; met/cause alone is not delivery proof")
 	}
 	if w.ResolvedAt == nil {
 		var resolved bool

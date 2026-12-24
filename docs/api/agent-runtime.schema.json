@@ -330,6 +330,28 @@
         "policy": {
           "$ref": "#/$defs/routing"
         },
+        "reservation_limits": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/ref"},
+          "maxProperties": 256,
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "max_concurrency": {"type": "integer", "minimum": 1, "maximum": 10000}
+            },
+            "required": ["max_concurrency"]
+          }
+        },
+        "w3_inference": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "task_id": {"$ref": "#/$defs/uuid"},
+            "writer_agent_id": {"$ref": "#/$defs/uuid"}
+          },
+          "required": ["task_id", "writer_agent_id"]
+        },
         "enabled": {
           "type": "boolean"
         }

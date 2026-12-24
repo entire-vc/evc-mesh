@@ -12,11 +12,19 @@ and answers the repeat with the write that happened.
 | `POST /api/v1/tasks/{task_id}/comments` | `comment.create` | the comment |
 | `POST /api/v1/tasks/{task_id}/artifacts` | `artifact.create` | the artifact |
 | `POST /api/v1/tasks/{task_id}/finish` | `task.finish` | the published result (outcome and closing comment) |
+| `POST /api/v1/tasks/{task_id}/wait` | `task.wait` | the wait, outcome and checkout release |
+| `POST /api/v1/tasks/{task_id}/next` | `task.next` | the outcome and checkout extension |
+| `POST /api/v1/tasks/{task_id}/vcs-links` | `vcs_link.create` | the link or update to the existing link |
 | `POST /api/v1/agents/me/sessions/report` | `session.report` | the reported tokens and cost, added to the session a second time |
 | `POST /api/v1/tasks/{task_id}/move` | — (answer store only, see below) | the move and its side effects |
 
 Without the header every route behaves as it does without idempotency: each
 request runs and writes.
+
+The three receipt routes for wait, next and VCS links activate when the
+request includes a [result-write precondition](extensions/agents-me-contract.md#fencing-a-stale-worker).
+`on: shared_result` uses its own receipt and rechecks the disclosure, consent
+and receiver generation on every replay.
 
 `POST /api/v1/gate-intake` is not on this list: it is idempotent by its
 `approval_id`, with a receipt written in the card's transaction and no expiry,
@@ -24,13 +32,14 @@ and does not use the answer store. See [gate-intake.md](gate-intake.md).
 
 ## Two layers
 
-**The receipt** (the four routes with a receipt route). The key is recorded
+**The receipt** (requests with a receipt route). The key is recorded
 next to the written row, in the same database transaction as the write: a
 row in `idempotency_receipts` naming the actor, the receipt route, the task,
 the key, the request fingerprint, the written row's id and a snapshot of the
 written object. The write and its receipt commit together or not at all.
 
-**The answer store** (all five routes). The middleware claims the key before
+**The answer store** (comments, artifacts, finish, session report and move).
+The middleware claims the key before
 the handler runs and stores the answer after it. It catches a repeat that
 arrives while the first request is still running, and replays the exact first
 answer for 24 hours.
@@ -41,8 +50,7 @@ store does not cover.
 
 ## Guarantees
 
-On `comments`, `artifacts`, `finish` and `sessions/report`, with the same key
-from the same caller on the same task:
+On the receipt routes, with the same key from the same caller on the same task:
 
 1. **A write that happened is never repeated**, for as long as its receipt
    exists (receipts do not expire), whatever happened to the answer store:
@@ -87,8 +95,9 @@ GET /api/v1/me/idempotency-receipts?route=<receipt route>&key=<key>&task_id=<tas
 ```
 
 - `200`: the write happened. The body has `resource_id` (the comment, artifact,
-  turn outcome or session id), `created_at` and `response`, the written object
-  as the write answered it.
+  turn outcome, VCS link or session id), `created_at` and `response`. The VCS
+  link receipt stores the POST response in `response.link` with a `created`
+  boolean that records whether POST returned `201` or `200`.
 - `404`, `error_code: idempotency_receipt_not_found`: this key wrote nothing on
   this route and task. Sending the write again with the same key writes it once.
 

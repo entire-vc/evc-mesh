@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -28,14 +28,14 @@ func insufficientStorageErr() error {
 	}
 }
 
-// captureLog redirects the standard logger to a buffer for the duration of
-// the test and restores the previous writer on cleanup.
+// captureLog redirects slog.Default() to a buffer for the duration of
+// the test and restores the previous logger on cleanup.
 func captureLog(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	var buf bytes.Buffer
-	prev := log.Writer()
-	log.SetOutput(&buf)
-	t.Cleanup(func() { log.SetOutput(prev) })
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
 	return &buf
 }
 
@@ -115,7 +115,8 @@ func TestEnsureStream_SucceedsFirstTry(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, stream) // scriptedCreator never returns a real Stream
 	assert.Equal(t, 1, creator.calls)
-	assert.Contains(t, buf.String(), "[eventbus] Stream MESH_EVENTS ensured")
+	assert.Contains(t, buf.String(), "eventbus stream ensured")
+	assert.Contains(t, buf.String(), "stream=MESH_EVENTS")
 }
 
 func TestEnsureStream_NonStorageErrorPassesThroughWithoutRetry(t *testing.T) {
@@ -150,9 +151,10 @@ func TestEnsureStream_InsufficientStorage_RetrySucceedsWithDiscoveredLimit(t *te
 	assert.Equal(t, requested, creator.cfgs[0].MaxBytes, "first attempt must still use the originally configured request")
 
 	logs := buf.String()
-	assert.Contains(t, logs, "[eventbus] Stream MESH_EVENTS ensured", "AC1: the ensured log line must appear even though the bus needed a retry")
+	assert.Contains(t, logs, "eventbus stream ensured with reduced max_bytes", "AC1: the ensured log line must appear even though the bus needed a retry")
+	assert.Contains(t, logs, "stream=MESH_EVENTS")
 	assert.Contains(t, logs, "rejected by NATS as insufficient storage resources")
-	assert.Contains(t, logs, "reduced max_bytes=1000000")
+	assert.Contains(t, logs, "max_bytes=1000000")
 }
 
 // AC2 negative control: jsz's own reported limit is degenerate relative to

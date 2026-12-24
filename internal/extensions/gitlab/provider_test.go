@@ -12,6 +12,7 @@ import (
 
 	"github.com/entire-vc/evc-mesh/internal/extensions"
 	"github.com/entire-vc/evc-mesh/internal/extensions/gitlab"
+	"github.com/entire-vc/evc-mesh/internal/extensions/secretstore"
 )
 
 type conns struct{ row *extensions.Connection }
@@ -130,6 +131,18 @@ func TestResolveConfig_LookupFailureFallsBackToInstance(t *testing.T) {
 	require.False(t, ok)
 }
 
+func TestResolveAPIConfig_OpensUsableTokenWhenWebhookSecretIsUnavailable(t *testing.T) {
+	// The default local backend cannot open a Keep reference.
+	prev := secretstore.SetDefault(&secretstore.Router{Builtin: secretstore.Builtin{}})
+	t.Cleanup(func() { secretstore.SetDefault(prev) })
+	p := prov(nil, instOn("api-token", "keep:0a1b2c3d-0000-4000-8000-000000000001"))
+
+	baseURL, token, err := p.ResolveAPIConfig(context.Background(), uuid.New())
+	require.NoError(t, err)
+	require.Equal(t, "https://git.example", baseURL)
+	require.Equal(t, "api-token", token)
+}
+
 // An enabled row whose settings decode to nothing usable is off.
 func TestResolveConfig_EnabledButEmptyIsOff(t *testing.T) {
 	ctx := context.Background()
@@ -143,4 +156,16 @@ func TestResolve_ErrorIsReturned(t *testing.T) {
 	p := gitlab.New(extensions.Deps{Conns: failingConns{}, Inst: inst{nil}})
 	_, err := p.Resolve(context.Background(), uuid.New())
 	require.Error(t, err)
+}
+
+type failingInst struct{}
+
+func (failingInst) InstanceSetting(context.Context, string) (*extensions.InstanceSetting, error) {
+	return nil, errors.New("instance store down")
+}
+
+func TestResolveConfig_WorkspaceAndInstanceLookupErrors(t *testing.T) {
+	p := gitlab.New(extensions.Deps{Conns: failingConns{}, Inst: failingInst{}})
+	_, _, _, _, ok := p.ResolveConfig(context.Background(), uuid.New())
+	require.False(t, ok)
 }

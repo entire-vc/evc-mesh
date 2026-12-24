@@ -8,27 +8,23 @@ import (
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
 // Presence values of a ChatAgent, as in the agent-chat OpenAPI.
 const (
-	ChatPresenceOnline  = "online"
-	ChatPresenceOffline = "offline"
-	ChatPresenceBusy    = "busy"
+	ChatPresenceOnline  = repository.ChatPresenceOnline
+	ChatPresenceOffline = repository.ChatPresenceOffline
+	ChatPresenceBusy    = repository.ChatPresenceBusy
 )
 
 // ChatAgent is one row of GET /projects/{id}/chat/agents.
-type ChatAgent struct {
-	AgentID        uuid.UUID `json:"agent_id"`
-	Name           string    `json:"name"`
-	ColorToken     string    `json:"color_token"`
-	Presence       string    `json:"presence"`
-	ActiveSessions int       `json:"active_sessions"`
-	QueueLength    int       `json:"queue_length"`
-}
+type ChatAgent = repository.ChatAgent
 
 type ChatAgentPickerRepo struct{ db *sqlx.DB }
+
+var _ repository.ChatAgentPickerRepository = (*ChatAgentPickerRepo)(nil)
 
 func NewChatAgentPickerRepo(db *sqlx.DB) *ChatAgentPickerRepo { return &ChatAgentPickerRepo{db: db} }
 

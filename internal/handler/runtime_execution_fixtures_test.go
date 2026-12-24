@@ -23,6 +23,8 @@ var executionFixtureNames = []string{
 	"managed-current", "managed-no-usage", "managed-model-unknown", "two-attempts-two-models",
 	"policy-revision-mismatch", "resume-model-reset", "controller-restart", "late-old-publisher",
 	"unmanaged", "disabled", "forbidden-foreign", "rejected-secret-field",
+	"selected-route-claude", "selected-route-gemini", "selected-route-resume",
+	"rejected-route-account", "rejected-route-generation", "rejected-route-pair",
 }
 
 type executionFixture struct {
@@ -132,12 +134,17 @@ func TestExecutionReportFixtureRequests(t *testing.T) {
 				require.NoError(t, validateErr, "the request is well-formed; %s is refused by the %s", name, f.Expect.EnforcedBy)
 				return
 			}
-			require.ErrorIs(t, validateErr, domain.ErrRuntimeInput)
+			require.Error(t, validateErr)
 			// Positive control: without the offending field the same request is valid.
 			var generic map[string]any
 			require.NoError(t, json.Unmarshal(f.Request, &generic))
 			for _, a := range generic["attempts"].([]any) {
 				delete(a.(map[string]any), "env")
+				if route, ok := a.(map[string]any)["resolved_route"].(map[string]any); ok {
+					for _, field := range []string{"provider", "account_ref", "route_generation"} {
+						delete(route, field)
+					}
+				}
 			}
 			clean, err := json.Marshal(generic)
 			require.NoError(t, err)

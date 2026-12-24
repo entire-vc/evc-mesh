@@ -55,7 +55,7 @@ import (
 	"database/sql"
 	"flag"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"sort"
 
@@ -66,14 +66,15 @@ import (
 
 func main() {
 	if err := run(); err != nil {
-		log.Fatal(err)
+		slog.Error("backfill failed", "error", err)
+		os.Exit(1)
 	}
 }
 
 // run holds all resources (db, tx) as locals with their own defers, so a
 // mid-function failure always unwinds through those defers before the process
 // exits — main() itself never defers anything, which is what lets it use
-// log.Fatal safely on the returned error (same structure as cmd/collapse-memories).
+// os.Exit(1) safely on the returned error (same structure as cmd/collapse-memories).
 func run() error {
 	dryRun := flag.Bool("dry-run", true, "print the backfill plan without writing (default true — pass -dry-run=false to apply)")
 	limit := flag.Int("limit", 25, "max sample rows to print per section (0 = print all)")

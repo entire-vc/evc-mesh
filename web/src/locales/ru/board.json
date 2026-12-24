@@ -117,14 +117,24 @@
     "assigneeFilter": {
       "button": "Исполнители",
       "title": "Фильтр по исполнителю",
-      "clear": "Сбросить"
+      "clear": "Сбросить",
+      "all": "Все",
+      "user": "Пользователи",
+      "agent": "Агенты",
+      "type": "Тип исполнителя",
+      "people": "Конкретные исполнители",
+      "legacyUnassigned": "Включено в сохранённый выбор",
+      "clearUnassigned": "Убрать задачи без исполнителя из сохранённого выбора"
     },
     "subtasks": "Подзадачи",
     "closed": "Закрытые",
     "waitingOnMe": "Ждёт меня",
     "filters": "Фильтры",
     "searchPlaceholder": "Поиск задач...",
-    "newRecurring": "Новая повторяющаяся задача",
+    "newRecurring": "Создать повторяемую задачу",
+    "activeFilters": "Активные фильтры",
+    "activeSearch": "Поиск: {{query}}",
+    "clearSearch": "Сбросить текстовый фильтр: {{query}}",
     "newTask": "Новая задача"
   },
   "priority": {

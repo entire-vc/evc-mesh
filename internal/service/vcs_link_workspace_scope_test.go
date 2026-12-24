@@ -95,7 +95,7 @@ func newWorkspaceScopeHarness(t *testing.T) *workspaceScopeHarness {
 	taskSvc := &fakeTaskService{taskRepo: taskRepo, statusRepo: statusRepo}
 	commentSvc := &fakeCommentService{}
 	repo := newFakeVCSLinkRepo()
-	seedProjectRepos(repo, taskRepo, projA, "https://gitlab.example.invalid/throwaway/repo/-/merge_requests/1")
+	seedProjectRepos(repo, taskRepo, projA, "https://git.example.invalid/throwaway/repo/-/merge_requests/1")
 
 	svc := NewVCSLinkService(repo,
 		WithVCSTaskRepo(taskRepo),
@@ -119,7 +119,7 @@ func (h *workspaceScopeHarness) mergedMREvent(workspaceID uuid.UUID, title strin
 		MRTitle:     title,
 		MRState:     "merged",
 		ProjectPath: "throwaway/repo",
-		MRURL:       "https://gitlab.example.invalid/throwaway/repo/-/merge_requests/42",
+		MRURL:       "https://git.example.invalid/throwaway/repo/-/merge_requests/42",
 		WorkspaceID: workspaceID,
 	}
 }
@@ -206,7 +206,7 @@ func TestHandleGitLabMergeRequestEvent_CrossWorkspaceSecret_IgnoresStoredLinkFal
 	h := newWorkspaceScopeHarness(t)
 	ctx := context.Background()
 
-	// Seed a pre-existing link for a review pointing at taskA (workspace A) —
+	// Seed a pre-existing link for MR !42 pointing at taskA (workspace A) —
 	// as if an earlier, correctly-scoped delivery created it.
 	_, err := h.repo.Upsert(ctx, &domain.VCSLink{
 		ID:         uuid.New(),
@@ -214,7 +214,7 @@ func TestHandleGitLabMergeRequestEvent_CrossWorkspaceSecret_IgnoresStoredLinkFal
 		Provider:   domain.VCSProviderGitLab,
 		LinkType:   domain.VCSLinkTypePR,
 		ExternalID: "42",
-		URL:        "https://gitlab.example.invalid/throwaway/repo/-/merge_requests/42",
+		URL:        "https://git.example.invalid/throwaway/repo/-/merge_requests/42",
 		Status:     domain.VCSLinkStatusOpen,
 		Metadata:   []byte("{}"),
 	})
@@ -236,7 +236,7 @@ func TestHandleGitLabMergeRequestEvent_CrossWorkspaceSecret_IgnoresStoredLinkFal
 func TestPatchShipSHAByURL_WorkspaceIsolation(t *testing.T) {
 	h := newWorkspaceScopeHarness(t)
 	ctx := context.Background()
-	mrURL := "https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/77"
+	mrURL := "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/77"
 	ship := "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"
 
 	taskB := &domain.Task{ID: fixedTaskID(202), ProjectID: h.projB}

@@ -110,6 +110,9 @@ func (in *Installer) prepareMove(ctx context.Context, id, targetVersion, scope s
 	if row == nil {
 		return nil, apierror.NotFound("extension")
 	}
+	if row.HasPrivateAdmissionPin() {
+		return nil, apierror.Conflict("the extension is pinned by a private admission; moving to the public catalog is refused")
+	}
 	if row.Source != domain.ExtensionSourceRepo {
 		return nil, apiErr(http.StatusConflict, repoinstall.CodeNotRepoInstall, fmt.Sprintf("%s is installed from %s; only a repository install moves to the catalog", id, row.Source))
 	}
@@ -151,7 +154,7 @@ func (in *Installer) prepareMove(ctx context.Context, id, targetVersion, scope s
 	if rel.ArtifactSHA256 == nil || *rel.ArtifactSHA256 == "" {
 		return nil, apiErr(http.StatusUnprocessableEntity, CodeDigest, "the catalog gives no artifact digest for this version")
 	}
-	if !repoinstall.MeshAPICompatible(rel.MeshAPI, extensions.ExtensionsAPIVersion) {
+	if !repoinstall.MeshAPICompatibleHere(rel.MeshAPI) {
 		return nil, apiErr(http.StatusUnprocessableEntity, repoinstall.CodeIncompatible, fmt.Sprintf("needs Mesh API %s", rel.MeshAPI))
 	}
 	// The same version is a valid target (the usual case: the release the
@@ -221,6 +224,9 @@ func (in *Installer) MoveToCatalog(ctx context.Context, actor uuid.UUID, id stri
 	}
 	if row == nil {
 		return nil, apierror.NotFound("extension")
+	}
+	if row.HasPrivateAdmissionPin() {
+		return nil, apierror.Conflict("the extension is pinned by a private admission; moving to the public catalog is refused")
 	}
 	if row.Source == domain.ExtensionSourceCatalog && row.Version == req.TargetVersion && row.CommitSHA == req.TargetCommitSHA &&
 		scopeName(row.CatalogScope) == scope {

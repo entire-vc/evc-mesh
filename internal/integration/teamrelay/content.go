@@ -48,12 +48,13 @@ type Document struct {
 // own an internal ticket existed: query strings reach proxy logs, referrers and history),
 // so it travels only as a header, from this process.
 func FetchDocument(ctx context.Context, relayURL, shareSlug, docPath, agentKey string) (*Document, error) {
-	if relayURL == "" {
-		return nil, fmt.Errorf("teamrelay: relay URL not configured")
+	baseURL, err := validateRelayBaseURL(relayURL)
+	if err != nil {
+		return nil, err
 	}
 
 	endpoint := fmt.Sprintf("%s/v1/web/shares/%s/files?path=%s",
-		strings.TrimRight(relayURL, "/"),
+		baseURL,
 		url.PathEscape(shareSlug),
 		url.QueryEscape(docPath),
 	)

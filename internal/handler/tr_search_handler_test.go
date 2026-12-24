@@ -9,6 +9,8 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/entire-vc/evc-mesh/internal/netutil"
 )
 
 // Team Relay search's base URL used to come from a raw environment-variable
@@ -63,6 +65,7 @@ func TestTrSearchHandler_RelayNotConfigured_RefusesWithNamedReason(t *testing.T)
 // still lets a search succeed — the resolver's "workspace row wins, then
 // env, then refuse" order, exercised through the handler end to end.
 func TestTrSearchHandler_EnvFallback_Succeeds(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/v1/web/shares/demo", r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
@@ -80,6 +83,7 @@ func TestTrSearchHandler_EnvFallback_Succeeds(t *testing.T) {
 // The relay URL comes from the team-relay extension: a workspace row governs
 // and the search goes to that relay, with only the relay itself faked.
 func TestTrSearchHandler_WorkspaceRowThroughExtension_Succeeds(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	var hit bool
 	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hit = true

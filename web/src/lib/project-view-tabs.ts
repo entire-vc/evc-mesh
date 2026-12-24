@@ -30,6 +30,8 @@ export interface ProjectViewTabDescriptor {
    * tab first.
    */
   overflowRank: number;
+  /** Always in the project menu, after responsive overflow tabs. */
+  menuOrder?: number;
 }
 
 // Every route is `/w/<ws>/p/<proj>/<segment>` and every label `viewTabs.tabs.<id>`;
@@ -44,6 +46,7 @@ const builtin = (
   Icon,
   path: (ws, proj) => `/w/${ws}/p/${proj}${id === "board" ? "" : `/${id}`}`,
   overflowRank,
+  ...(id === "updates" ? { menuOrder: 0 } : id === "stats" ? { menuOrder: 1 } : {}),
 });
 
 export const BUILTIN_PROJECT_TABS: readonly ProjectViewTabDescriptor[] = [
@@ -81,6 +84,7 @@ export function projectTabsWith(
       Icon: Puzzle,
       path: (ws, proj) => `/w/${ws}/p/${proj}/x/${extensionId}`,
       overflowRank: 8,
+      ...(extensionId === "tokenledger" ? { menuOrder: 2 } : {}),
     })),
   ];
 }
@@ -88,7 +92,8 @@ export function projectTabsWith(
 /**
  * Splits `tabs` into the ones that stay in the strip and the ones that go to
  * the "…" menu, given each tab's natural width and the room available.
- * Both results keep the original list order.
+ * The strip keeps list order. Responsive overflow precedes fixed menu entries,
+ * which follow menuOrder regardless of viewport width.
  */
 export function splitTabsByWidth(
   tabs: readonly ProjectViewTabDescriptor[],
@@ -99,15 +104,17 @@ export function splitTabsByWidth(
   const order = tabs
     .map((_, i) => i)
     .sort((a, b) => (tabs[a]?.overflowRank ?? 0) - (tabs[b]?.overflowRank ?? 0) || b - a);
-  const hidden = new Set<number>();
-  let total = widths.reduce((sum, w) => sum + w, 0);
+  const hidden = new Set(tabs.flatMap((tab, i) => tab.menuOrder !== undefined ? [i] : []));
+  let total = widths.reduce((sum, w, i) => sum + (hidden.has(i) ? 0 : w), 0);
   for (const i of order) {
     if (total <= available) break;
+    if (hidden.has(i)) continue;
     hidden.add(i);
     total -= widths[i] ?? 0;
   }
   return {
     visible: tabs.filter((_, i) => !hidden.has(i)),
-    overflow: tabs.filter((_, i) => hidden.has(i)),
+    overflow: tabs.filter((_, i) => hidden.has(i))
+      .sort((a, b) => (a.menuOrder ?? -1) - (b.menuOrder ?? -1)),
   };
 }

@@ -13,6 +13,10 @@ type fakeGitHubExtension struct {
 	instanceSecret        string
 }
 
+func (f fakeGitHubExtension) ResolveAPIConfig(context.Context, uuid.UUID) (string, error) {
+	return f.token, nil
+}
+
 func (f fakeGitHubExtension) ResolveConfig(context.Context, uuid.UUID) (token, webhookSecret, source string, ok bool) {
 	return f.token, f.secret, f.source, f.ok
 }

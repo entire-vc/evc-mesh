@@ -21,6 +21,7 @@ type parityEnv struct {
 
 func newParityEnv(t *testing.T) *parityEnv {
 	t.Helper()
+	t.Setenv("MESH_BACKLOG_PROMOTION_WORKSPACE_ID", testBacklogScopeWorkspaceID.String())
 	h := newBacklogHarness()
 	pid := uuid.New()
 	b := h.addStatus(t, pid, "Backlog", domain.StatusCategoryBacklog)
@@ -76,18 +77,27 @@ func TestParity_HumanGate_Supervised(t *testing.T) {
 }
 
 func TestParity_HumanGate_GateLabelSpellings(t *testing.T) {
-	// `blocked-on-pavel` (hyphenated, what agents emit) and `blocked:pavel` must both
-	// hold: norm_label makes the spelling irrelevant.
-	for _, l := range []string{"human-verify", "kind:human-verify", "blocked-on-pavel", "blocked:pavel", "Needs:Pavel", "host:macbook"} {
+	// `blocked-on-owner` (hyphenated, what agents emit) and `blocked:owner` must both
+	// hold: normLabel makes the spelling irrelevant; deployment-specific labels work via env.
+	for _, l := range []string{"human-verify", "kind:human-verify", "blocked-on-owner", "blocked:owner", "Needs:Owner", "blocked-on-human"} {
 		e := newParityEnv(t)
 		e.wantHold(t, e.task(t, func(x *domain.Task) { x.Labels = []string{l} }))
 	}
+	t.Run("configured env human gate label holds and ignores non-matching", func(t *testing.T) {
+		t.Setenv("MESH_BACKLOG_HUMAN_GATE_LABELS", "needs:custom,host:workstation")
+		for _, l := range []string{"needs:custom", "needs-on-custom", "host:workstation"} {
+			e := newParityEnv(t)
+			e.wantHold(t, e.task(t, func(x *domain.Task) { x.Labels = []string{l} }))
+		}
+		e := newParityEnv(t)
+		e.wantPromote(t, e.task(t, func(x *domain.Task) { x.Labels = []string{" ", "unrelated"} }))
+	})
 }
 
 func TestParity_HumanGate_DescriptionAskHoldsButQuotedMarkerDoesNot(t *testing.T) {
 	e := newParityEnv(t)
-	armed := e.task(t, func(x *domain.Task) { x.Description = "context\n\n❓ **Blocking @pavel**: approve?" })
-	quoted := e.task(t, func(x *domain.Task) { x.Description = "the marker is written as `❓ Blocking @pavel` in code" })
+	armed := e.task(t, func(x *domain.Task) { x.Description = "context\n\n❓ **Blocking @owner**: approve?" })
+	quoted := e.task(t, func(x *domain.Task) { x.Description = "the marker is written as `❓ Blocking @owner` in code" })
 	ds, _ := e.svc.SweepAdvisory(context.Background())
 	if decisionFor(t, ds, armed.ID).Promote {
 		t.Fatal("a marker at the start of a description line is an open ask and must hold")
@@ -95,6 +105,15 @@ func TestParity_HumanGate_DescriptionAskHoldsButQuotedMarkerDoesNot(t *testing.T
 	if !decisionFor(t, ds, quoted.ID).Promote {
 		t.Fatal("a marker quoted as code documents the mechanism and must not arm it")
 	}
+
+	t.Run("configured env addressee holds including leading space before @", func(t *testing.T) {
+		t.Setenv("MESH_BACKLOG_HUMAN_GATE_ADDRESSEES", "owner, , @alice")
+		e2 := newParityEnv(t)
+		delegated := e2.task(t, func(x *domain.Task) { x.Description = "❓ **Blocking @alice**: approve?" })
+		e2.wantHold(t, delegated)
+		unmatched := e2.task(t, func(x *domain.Task) { x.Description = "❓ **Blocking @someone-else**: fyi" })
+		e2.wantPromote(t, unmatched)
+	})
 }
 
 func TestParity_HumanGate_ServerFlagStillHolds(t *testing.T) {
@@ -189,11 +208,9 @@ func TestParity_WakeConditionTypesFailClosed(t *testing.T) {
 
 // --- the class the sweep does not see ----------
 
-// The sweep scans one hard-wired workspace and only the projects its key belongs to
-// (6 of 12 in the Entire VC workspace on 2026-09-20; KidCash and Editorial sit in
-// other workspaces). The server rule scans every backlog card. Decision: the rule
-// applies the SAME guards to them — nothing is silently dropped for being outside the
-// sweep's reach — and whether to ENFORCE there is a cutover decision, not parity.
+// The sweep scans one configured workspace and only the projects its key belongs to.
+// The server rule scans every backlog card. Decision: the rule applies the SAME guards
+// to them — nothing is silently dropped for being outside the sweep's reach.
 func TestParity_CardsOutsideSweepScopeGetTheSameGuards(t *testing.T) {
 	e := newParityEnv(t)
 	otherProject := uuid.New() // a project no sweep identity belongs to
@@ -212,7 +229,7 @@ func TestParity_CardsOutsideSweepScopeGetTheSameGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	if decisionFor(t, ds, gated.ID).Promote {
-		t.Fatal("a Pavel-assigned card outside the sweep's scope must be held like any other")
+		t.Fatal("a user-assigned card outside the sweep's scope must be held like any other")
 	}
 	if !decisionFor(t, ds, open.ID).Promote {
 		t.Fatal("an ungated card outside the sweep's scope is evaluated normally, not dropped")

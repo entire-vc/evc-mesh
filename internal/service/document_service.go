@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"strings"
 	"unicode"
 
@@ -59,7 +59,7 @@ const docSplitHint = "split sections into child documents (create_doc with paren
 // must never be — a document is stored and served as text/markdown, and
 // anything else belongs in a task artifact, not here.
 //
-// This exists because an audit found 140
+// This exists because task 3e6f8029-88e2-41b4-8dfc-e60a19ca78dc found 140
 // documents whose "body" was a raw PNG's bytes: SyncMount/RefreshIfStale
 // (teamrelay_mount_service.go) walk a Team Relay share's files-index and
 // upload whatever bytes come back with no check that they are text at all —
@@ -103,7 +103,7 @@ func rejectBinaryBody(body []byte) error {
 // careless about UTF-8 validity) is going to write that tail as \r\n\x1a\n,
 // never as four raw bytes. A bytes.Contains for the full 8-byte signature
 // against the raw payload would miss that, which is not a hypothetical —
-// verified live in the fix for AC1:
+// verified live in the fix for AC1 of task 3e6f8029-88e2-41b4-8dfc-e60a19ca78dc:
 // a payload with the control-char tail escaped and only the leading \x89
 // left raw parses successfully, decodes to a body starting with U+FFFD, and
 // slipped past the very first version of this raw check because it searched
@@ -480,7 +480,7 @@ func (s *documentService) GetByIDInWorkspace(ctx context.Context, id, workspaceI
 	bodyRewrittenByRefresh := false
 	if s.trRefresher != nil && doc.SourceKind == domain.DocumentSourceTeamRelay {
 		if refreshErr := s.trRefresher.RefreshIfStale(ctx, doc); refreshErr != nil {
-			log.Printf("[documents] team relay refresh failed for %s: %v — serving last synced copy", doc.ID, refreshErr)
+			slog.Warn("documents: team relay refresh failed, serving last synced copy", "doc_id", doc.ID, "error", refreshErr)
 		} else {
 			// RefreshIfStale bumps the version only on the branch where it
 			// actually rewrote the body — a same-hash refresh that merely
@@ -866,7 +866,7 @@ func (s *documentService) updateOnce(ctx context.Context, id, workspaceID uuid.U
 			return
 		}
 		if delErr := s.storage.Delete(ctx, newKey); delErr != nil {
-			log.Printf("documents: could not remove unreferenced body %s: %v", newKey, delErr)
+			slog.Warn("documents: could not remove unreferenced body", "storage_key", newKey, "error", delErr)
 		}
 	}
 
@@ -899,7 +899,7 @@ func (s *documentService) updateOnce(ctx context.Context, id, workspaceID uuid.U
 	// stored on both sides.
 	if newSourceSHA256 != "" {
 		if _, stampErr := s.documentRepo.RefreshSyncedCopy(ctx, doc.ID, newSourceSHA256, doc.UpdatedAt, false); stampErr != nil {
-			log.Printf("teamrelay: write-back for copy %s landed but stamping source_sha256 failed: %v", doc.ID, stampErr)
+			slog.Warn("teamrelay: write-back landed but stamping source_sha256 failed", "doc_id", doc.ID, "error", stampErr)
 		} else {
 			sha := newSourceSHA256
 			doc.SourceSHA256 = &sha
@@ -1302,13 +1302,13 @@ func stringOrEmpty(v *string) string {
 
 func (s *documentService) reanchorComments(ctx context.Context, documentID uuid.UUID, body string) {
 	if s.commentRepo == nil {
-		log.Printf("[documents] re-anchor skipped for document %s: no comment repository wired — stored anchors will describe the previous body", documentID)
+		slog.Warn("documents: re-anchor skipped, no comment repository wired", "doc_id", documentID)
 		return
 	}
 
 	anchors, err := s.commentRepo.ListAnchorsByDocument(ctx, documentID)
 	if err != nil {
-		log.Printf("[documents] re-anchor failed to read anchors for document %s: %v — stored anchors now describe the previous body", documentID, err)
+		slog.Warn("documents: re-anchor failed to read anchors", "doc_id", documentID, "error", err)
 		return
 	}
 	if len(anchors) == 0 {
@@ -1359,11 +1359,11 @@ func (s *documentService) reanchorComments(ctx context.Context, documentID uuid.
 	}
 
 	if err := s.commentRepo.UpdateAnchorPositions(ctx, positions); err != nil {
-		log.Printf("[documents] re-anchor failed to write %d anchors for document %s: %v — stored anchors now describe the previous body", len(positions), documentID, err)
+		slog.Warn("documents: re-anchor failed to write anchors", "count", len(positions), "doc_id", documentID, "error", err)
 		return
 	}
 	if orphaned > 0 {
-		log.Printf("[documents] re-anchor on document %s: %d of %d anchored comments lost their text and were orphaned", documentID, orphaned, len(positions))
+		slog.Info("documents: re-anchor orphaned comments", "doc_id", documentID, "orphaned", orphaned, "total", len(positions))
 	}
 }
 

@@ -196,14 +196,31 @@ func NormalizeVCSURL(raw string) string {
 
 // CreateVCSLinkInput holds the data needed to create a VCS link.
 type CreateVCSLinkInput struct {
-	TaskID     uuid.UUID       `json:"task_id"`
-	Provider   VCSProvider     `json:"provider"`
-	LinkType   VCSLinkType     `json:"link_type"`
-	ExternalID string          `json:"external_id"`
-	URL        string          `json:"url"`
-	Title      string          `json:"title"`
-	Status     VCSLinkStatus   `json:"status"`
-	Metadata   json.RawMessage `json:"metadata"`
+	Fence      *ResultFence        `json:"-"`
+	Receipt    *IdempotencyReceipt `json:"-"`
+	TaskID     uuid.UUID           `json:"task_id"`
+	Provider   VCSProvider         `json:"provider"`
+	LinkType   VCSLinkType         `json:"link_type"`
+	ExternalID string              `json:"external_id"`
+	URL        string              `json:"url"`
+	Title      string              `json:"title"`
+	Status     VCSLinkStatus       `json:"status"`
+	Metadata   json.RawMessage     `json:"metadata"`
+}
+
+// VCSLinkWrite is an explicit link creation, status upsert, or mention binding.
+type VCSLinkWrite struct {
+	Link    *VCSLink
+	Upsert  bool
+	BindTo  *uuid.UUID
+	Fence   *ResultFence
+	Receipt *IdempotencyReceipt
+}
+
+// VCSLinkWriteResult preserves the link and its create-vs-update HTTP status for a replay.
+type VCSLinkWriteResult struct {
+	Link    *VCSLink `json:"link"`
+	Created bool     `json:"created"`
 }
 
 // VCSLinkRoleReview marks a link whose task is a review of the PR/MR rather

@@ -13,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/entire-vc/evc-mesh/internal/netutil"
 )
 
 // ---------------------------------------------------------------------------
@@ -20,6 +22,7 @@ import (
 // ---------------------------------------------------------------------------
 
 func TestSyncFilesIndex_ReadsSHA256AndUpdatedAt(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	// AC-2: the response has to carry sha256 and updated_at, or R3 (staleness
 	// check) and R8 (safe write-back) have nothing to compare against. Asserted
 	// on the parsed VALUE, not just that the call succeeded.
@@ -46,6 +49,7 @@ func TestSyncFilesIndex_ReadsSHA256AndUpdatedAt(t *testing.T) {
 }
 
 func TestSyncFilesIndex_EmptyListIsNotNil(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`[]`))
 	}))
@@ -59,6 +63,7 @@ func TestSyncFilesIndex_EmptyListIsNotNil(t *testing.T) {
 }
 
 func TestSyncFilesIndex_RejectedKeyIsErrKeyRejected(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
@@ -71,6 +76,7 @@ func TestSyncFilesIndex_RejectedKeyIsErrKeyRejected(t *testing.T) {
 }
 
 func TestSyncFilesIndex_ForeignShareIsErrForeignShare(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	// Distinct from ErrKeyRejected: a real key, wrong share (403), measured live
 	// on this exact protocol per an internal ticket. Collapsing this into ErrKeyRejected
 	// would tell an operator to rotate a key that was never the problem.
@@ -95,6 +101,7 @@ func TestSyncFilesIndex_ForeignShareIsErrForeignShare(t *testing.T) {
 // bare {"detail": "..."} default — verified against the Team Relay source
 // directly, not assumed.
 func TestSyncFilesIndex_ExpiredKeyIsErrKeyExpired(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"error":{"code":403,"message":"Agent key has expired","request_id":"req-1"}}`))
@@ -115,6 +122,7 @@ func TestSyncFilesIndex_ExpiredKeyIsErrKeyExpired(t *testing.T) {
 // match too loose (a substring check instead of an exact one, say) would
 // pass the positive test above for the wrong reason.
 func TestSyncFilesIndex_ForeignShareWithRealEnvelope_IsStillErrForeignShare(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"error":{"code":403,"message":"Agent key not valid for this share","request_id":"req-2"}}`))
@@ -129,6 +137,7 @@ func TestSyncFilesIndex_ForeignShareWithRealEnvelope_IsStillErrForeignShare(t *t
 }
 
 func TestSyncFilesIndex_UnreachableIsErrUnreachable(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	// A closed server: connection refused, not a status code. This is the
 	// "we could not ask" case, distinct from "we asked and were told no".
 	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {}))
@@ -149,6 +158,7 @@ func TestSyncFilesIndex_RefusesWithoutARelayURL(t *testing.T) {
 // --- AC-7: no /v1/web/shares/... in this client's code path ---------------
 
 func TestSyncFilesIndex_NeverCallsTheWebPublishFamily(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.NotContains(t, r.URL.Path, "/v1/web/shares/")
 		w.Write([]byte(`[]`))
@@ -161,6 +171,7 @@ func TestSyncFilesIndex_NeverCallsTheWebPublishFamily(t *testing.T) {
 // --- version tolerance ------------------------------------------------------
 
 func TestSyncFilesIndex_UnknownFieldDoesNotBreakParsing(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	// Go ignores unknown JSON fields by construction — this test documents
 	// that fact against the REAL parse path rather than asserting nothing.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -176,6 +187,7 @@ func TestSyncFilesIndex_UnknownFieldDoesNotBreakParsing(t *testing.T) {
 }
 
 func TestSyncFilesIndex_TypeChangeOnAConsumedFieldFailsLoudly(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	// The counterpart to the unknown-field test above: a type change on a field
 	// we DO declare (size: int64) must not silently zero out — it must error,
 	// so a caller building on Size never gets a wrong number instead of a
@@ -196,6 +208,7 @@ func TestSyncFilesIndex_TypeChangeOnAConsumedFieldFailsLoudly(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestSyncDownload_ReadsBodyAndHashFromHeaders(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "Notes/Welcome.md", r.URL.Query().Get("path"))
 		w.Header().Set("ETag", `"deadbeef"`)
@@ -217,6 +230,7 @@ func TestSyncDownload_ReadsBodyAndHashFromHeaders(t *testing.T) {
 // A validator the proxy weakened or decorated must not overflow the
 // varchar(64) hash columns: that error aborted the mount sync of every project.
 func TestSyncDownload_HashFitsColumnWhenETagIsWeakOrDecorated(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	body := []byte("# Hello")
 	sum := sha256.Sum256(body)
 	want := hex.EncodeToString(sum[:])
@@ -242,6 +256,7 @@ func TestSyncDownload_HashFitsColumnWhenETagIsWeakOrDecorated(t *testing.T) {
 }
 
 func TestSyncDownload_MissingIsErrNotFound(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	// Negative control for AC-5: a document that isn't there gets a distinct,
 	// named error — never confused with an empty-but-present document.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -257,6 +272,7 @@ func TestSyncDownload_MissingIsErrNotFound(t *testing.T) {
 }
 
 func TestSyncDownload_ReadsCyrillicPathAndBody(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	// AC-3: a document with a Cyrillic title reads whole. The path travels as
 	// a query parameter — url.QueryEscape handles the encoding — and the
 	// server is trusted to echo back what the request asked for.
@@ -281,6 +297,7 @@ func TestSyncDownload_ReadsCyrillicPathAndBody(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestRequestFileToken_UsesAPlaceholderHashWhenNoneIsKnown(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	// The load-bearing finding this codifies: sha256/content_length are
 	// required by the request SCHEMA but not verified server-side on read
 	// (shares.py:297-327, measured live). An attachment resolved
@@ -291,7 +308,7 @@ func TestRequestFileToken_UsesAPlaceholderHashWhenNoneIsKnown(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotBody, _ = io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"token":"ft_abc","base_url":"https://cp.tr.entire.vc/shares/s1/files/image.png"}`))
+		_, _ = w.Write([]byte(`{"token":"ft_abc","base_url":"https://cp.tr.example.invalid/shares/s1/files/image.png"}`))
 	}))
 	defer srv.Close()
 
@@ -299,14 +316,15 @@ func TestRequestFileToken_UsesAPlaceholderHashWhenNoneIsKnown(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, "ft_abc", token)
-	assert.Equal(t, "https://cp.tr.entire.vc/shares/s1/files/image.png", baseURL)
+	assert.Equal(t, "https://cp.tr.example.invalid/shares/s1/files/image.png", baseURL)
 	assert.Contains(t, string(gotBody), unverifiedPlaceholderSHA256)
 }
 
 func TestRequestFileToken_ReturnsTheServersBaseURLVerbatim(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	// The load-bearing rule from the brief: don't reconstruct the server's
 	// quote(path, safe='/') encoding — use base_url as returned.
-	const serverURL = "https://cp.tr.entire.vc/shares/s1/files/nested%2Fpath/with%20space.png"
+	const serverURL = "https://cp.tr.example.invalid/shares/s1/files/nested%2Fpath/with%20space.png"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"token":"t","base_url":"` + serverURL + `"}`))
 	}))
@@ -331,6 +349,7 @@ func TestRequestFileToken_ReturnsTheServersBaseURLVerbatim(t *testing.T) {
 // reachable through this one, because our POST body is JSON, not a URL a
 // browser parses.
 func TestRequestFileToken_DoesNotTruncateHashUnlikeTheBrowserEmbedPath(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	var gotBody []byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotBody, _ = io.ReadAll(r.Body)
@@ -347,6 +366,7 @@ func TestRequestFileToken_DoesNotTruncateHashUnlikeTheBrowserEmbedPath(t *testin
 }
 
 func TestRequestFileToken_DoesNotDropQueryTailUnlikeTheBrowserEmbedPath(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	var gotBody []byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotBody, _ = io.ReadAll(r.Body)
@@ -363,6 +383,7 @@ func TestRequestFileToken_DoesNotDropQueryTailUnlikeTheBrowserEmbedPath(t *testi
 }
 
 func TestRequestFileToken_TolerateMalformedPercentEscapeUnlikeGosURLParser(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	// A literal '%' not followed by two hex digits is a legal Obsidian
 	// filename character with no encoding intent behind it — verified live
 	// that a real browser passes it through unmodified. net/url.Parse and
@@ -383,6 +404,7 @@ func TestRequestFileToken_TolerateMalformedPercentEscapeUnlikeGosURLParser(t *te
 }
 
 func TestFetchAttachment_TwoHopFlow(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	// Hop 1: base_url/download-url with Bearer file-token → presigned URL.
 	// Hop 2: GET the presigned URL with NO relay credential attached.
 	fileBytes := []byte("PNGDATA")
@@ -411,6 +433,7 @@ func TestFetchAttachment_TwoHopFlow(t *testing.T) {
 }
 
 func TestFetchAttachment_NotInIndexIsStillFetchable(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	// AC-5's sharper form: an attachment absent from files-index (which only
 	// lists sync-artifact rows — see SyncIndexEntry) must still be fetchable
 	// through the file-token flow, because that flow never consults the index
@@ -453,6 +476,7 @@ func TestFetchAttachment_NotInIndexIsStillFetchable(t *testing.T) {
 }
 
 func TestFetchAttachment_NonexistentAttachmentIsErrNotFound(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	relaySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
@@ -485,6 +509,7 @@ func TestFetchAttachment_NonexistentAttachmentIsErrNotFound(t *testing.T) {
 // part is real and kept below, with the mock's rejection trigger now an
 // arbitrary string instead of a claim about a specific character.
 func TestRequestFileToken_PropagatesServerRejection(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		if bytes.Contains(body, []byte("reject-me")) {
@@ -504,6 +529,7 @@ func TestRequestFileToken_PropagatesServerRejection(t *testing.T) {
 // Without this, TestRequestFileToken_PropagatesServerRejection could pass
 // vacuously against a mock (or a mutated client) that errors unconditionally.
 func TestRequestFileToken_PropagatesServerRejection_AcceptedPathSucceeds(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		if bytes.Contains(body, []byte("reject-me")) {
@@ -529,6 +555,7 @@ func TestRequestFileToken_PropagatesServerRejection_AcceptedPathSucceeds(t *test
 // the body. Asserted against what the server actually receives, because every
 // one of these is a place a blind write could hide.
 func TestSyncWrite_SendsConditionalPutOnTheSyncFamily(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	var gotMethod, gotPath, gotQuery, gotIfMatch, gotKey, gotCT, gotBody string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotMethod, gotPath, gotQuery = r.Method, r.URL.Path, r.URL.Query().Get("path")
@@ -560,6 +587,7 @@ func TestSyncWrite_SendsConditionalPutOnTheSyncFamily(t *testing.T) {
 // because that is the only signal that distinguishes "the original moved" from
 // "the relay is broken".
 func TestSyncWrite_PreconditionFailedIsErrSyncConflict(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusPreconditionFailed)
 		_, _ = w.Write([]byte(`{"detail":"sha256 mismatch: the file changed since it was read"}`))
@@ -575,6 +603,7 @@ func TestSyncWrite_PreconditionFailedIsErrSyncConflict(t *testing.T) {
 // 428 means we sent an unconditional write — our bug, and deliberately a
 // different sentinel so no caller can "handle" it by retrying.
 func TestSyncWrite_PreconditionRequiredIsItsOwnSentinel(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusPreconditionRequired)
 	}))
@@ -605,6 +634,7 @@ func TestSyncWrite_EmptyPreconditionNeverLeavesTheProcess(t *testing.T) {
 // A key without the write scope is a 403, and must stay legible as one — this
 // is the error an operator sees if the agent key was minted read-only.
 func TestSyncWrite_MissingWriteScopeIsErrForeignShare(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"detail":"agent key lacks required scope: write"}`))
@@ -618,6 +648,7 @@ func TestSyncWrite_MissingWriteScopeIsErrForeignShare(t *testing.T) {
 // A 200 with no sha256 poisons the next write's precondition, so it is refused
 // here rather than stored.
 func TestSyncWrite_ResponseWithoutHashIsAnError(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"path":"p.md","size":1}`))
 	}))

@@ -2,9 +2,15 @@ package extensions
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"github.com/google/uuid"
 )
+
+// ErrConnectionLookup distinguishes a workspace read failure from a failure
+// reading the instance level.
+var ErrConnectionLookup = errors.New("workspace connection lookup failed")
 
 // Connection is a workspace-level connection row for one extension.
 type Connection struct {
@@ -52,7 +58,7 @@ func resolveLevels(ctx context.Context, conns ConnectionStore, inst InstanceStor
 	if conns != nil {
 		c, err := conns.Connection(ctx, workspaceID, extensionID)
 		if err != nil {
-			return Resolved{}, err
+			return Resolved{}, fmt.Errorf("%w: %w", ErrConnectionLookup, err)
 		}
 		if c != nil {
 			res.Source = SourceWorkspace
@@ -101,6 +107,30 @@ func (b BaseProvider) Manifest() Manifest { return b.Man }
 
 func (b BaseProvider) Resolve(ctx context.Context, workspaceID uuid.UUID) (Resolved, error) {
 	return ResolveSettings(ctx, b.Conns, b.Inst, b.Allow, workspaceID, b.Man.ID)
+}
+
+type instanceLookup func(context.Context, string) (*InstanceSetting, error)
+
+func (f instanceLookup) InstanceSetting(ctx context.Context, extensionID string) (*InstanceSetting, error) {
+	return f(ctx, extensionID)
+}
+
+// ResolveLiveConnection reads the governing settings without opening instance
+// secrets. A live API check fails closed if it cannot read the workspace's
+// override. An empty workspace placeholder still inherits the instance.
+func (b BaseProvider) ResolveLiveConnection(ctx context.Context, workspaceID uuid.UUID, hasConnection func(Resolved) bool) (Resolved, error) {
+	res, err := resolveLevels(ctx, b.Conns, nil, workspaceID, b.Man.ID)
+	if err != nil {
+		return Resolved{}, err
+	}
+	if res.Source == SourceWorkspace && (!res.Enabled || hasConnection(res)) {
+		return ApplyAllowList(ctx, b.Allow, b.Man.ID, res)
+	}
+	inst := b.Inst
+	if store, ok := inst.(*DBInstanceStore); ok {
+		inst = instanceLookup(store.storedInstanceSetting)
+	}
+	return ResolveSettings(ctx, nil, inst, b.Allow, workspaceID, b.Man.ID)
 }
 
 func (b BaseProvider) Health(_ context.Context, r Resolved) HealthReport {

@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"strings"
 
 	"github.com/google/uuid"
@@ -267,7 +267,7 @@ func (s *taskDependencyService) Create(ctx context.Context, dep *domain.TaskDepe
 	bornSatisfied := dep.EvidenceSatisfied() || (dep.Condition != domain.DependencyConditionTaskDone && dep.ConditionSatisfied)
 	if dep.DependencyType == domain.DependencyTypeBlocks && bornSatisfied && s.resolver != nil {
 		if rerr := s.resolver.CheckDependencyResolution(ctx, dep.DependsOnTaskID); rerr != nil {
-			log.Printf("[task-dependency] WARNING: resolution check after create of satisfied edge on %s failed: %v", dep.DependsOnTaskID, rerr)
+			slog.Warn("task dependency: resolution check after create of satisfied edge failed", "depends_on_task_id", dep.DependsOnTaskID, "error", rerr)
 		}
 	}
 
@@ -379,7 +379,7 @@ func (s *taskDependencyService) UpdateCondition(ctx context.Context, id uuid.UUI
 	}
 	if updated.ConditionSatisfied && !dep.ConditionSatisfied && s.resolver != nil {
 		if rerr := s.resolver.CheckDependencyResolution(ctx, updated.DependsOnTaskID); rerr != nil {
-			log.Printf("[task-dependency] WARNING: resolution check after condition met on %s failed: %v", updated.DependsOnTaskID, rerr)
+			slog.Warn("task dependency: resolution check after condition met failed", "depends_on_task_id", updated.DependsOnTaskID, "error", rerr)
 		}
 	}
 	return updated, nil
@@ -636,11 +636,11 @@ func (s *taskDependencyService) assertSameTenancy(ctx context.Context, task, dep
 func (s *taskDependencyService) workspaceOf(ctx context.Context, projectID uuid.UUID) (uuid.UUID, bool) {
 	proj, err := s.projectRepo.GetByID(ctx, projectID)
 	if err != nil {
-		log.Printf("[task-dependency] cannot resolve workspace of project %s, refusing cross-project edge: %v", projectID, err)
+		slog.Warn("task dependency: cannot resolve workspace of project, refusing cross-project edge", "project_id", projectID, "error", err)
 		return uuid.Nil, false
 	}
 	if proj == nil {
-		log.Printf("[task-dependency] project %s has no row, refusing cross-project edge", projectID)
+		slog.Warn("task dependency: project has no row, refusing cross-project edge", "project_id", projectID)
 		return uuid.Nil, false
 	}
 	return proj.WorkspaceID, true

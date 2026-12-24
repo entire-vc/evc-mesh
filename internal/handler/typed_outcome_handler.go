@@ -19,6 +19,19 @@ import (
 type TypedOutcomeHandler struct {
 	outcomes service.TypedOutcomeService
 	tasks    taskIDResolver
+	shared   *SharedResultHandler
+}
+
+func (h *TypedOutcomeHandler) WithSharedResults(shared *SharedResultHandler) *TypedOutcomeHandler {
+	h.shared = shared
+	return h
+}
+
+func (h *TypedOutcomeHandler) sharedReceipt(c echo.Context, w *domain.TaskWait) error {
+	if h.shared == nil {
+		return handleError(c, apierror.NotFound("Shared result"))
+	}
+	return h.shared.receipt(c, w.TaskID, w.ID)
 }
 
 // NewTypedOutcomeHandler creates the handler.
@@ -69,6 +82,12 @@ func (h *TypedOutcomeHandler) GetActiveWait(c echo.Context) error {
 		if rerr != nil {
 			return handleError(c, rerr)
 		}
+		if w.Kind == domain.TaskWaitSharedResult {
+			return h.sharedReceipt(c, w)
+		}
+		if err = checkObserverWaitReader(c, w); err != nil {
+			return handleError(c, err)
+		}
 		return c.JSON(http.StatusOK, w)
 	}
 	var agentID *uuid.UUID
@@ -90,6 +109,12 @@ func (h *TypedOutcomeHandler) GetActiveWait(c echo.Context) error {
 			Message:   "no active wait on this task",
 		})
 	}
+	if w.Kind == domain.TaskWaitSharedResult {
+		return h.sharedReceipt(c, w)
+	}
+	if err = checkObserverWaitReader(c, w); err != nil {
+		return handleError(c, err)
+	}
 	return c.JSON(http.StatusOK, w)
 }
 
@@ -105,6 +130,15 @@ func (h *TypedOutcomeHandler) ResolveWait(c echo.Context) error {
 	if err != nil {
 		return c.JSON(http.StatusBadRequest, apierror.BadRequest("invalid wait id"))
 	}
+	if h.shared != nil {
+		w, readErr := h.outcomes.WaitReceipt(c.Request().Context(), taskID, waitID)
+		if readErr != nil {
+			return handleError(c, readErr)
+		}
+		if w.Kind == domain.TaskWaitSharedResult {
+			return h.shared.resolve(c, taskID, waitID)
+		}
+	}
 	var in service.ResolveWaitInput
 	if err = c.Bind(&in); err != nil {
 		return c.JSON(http.StatusBadRequest, apierror.BadRequest("invalid request body"))
@@ -113,6 +147,8 @@ func (h *TypedOutcomeHandler) ResolveWait(c echo.Context) error {
 	by.AgentID, _ = mw.GetAgentID(c)
 	by.AuthWorkspaceID, _ = mw.GetAgentAuthWorkspaceID(c)
 	_, by.Connector = mw.GetOAuthConnectorUserID(c)
+	_, _, nativeErr := observerNativeActor(c)
+	by.Native = nativeErr == nil
 	w, resolved, err := h.outcomes.ResolveWait(c.Request().Context(), taskID, waitID, by, in)
 	if err != nil {
 		return handleError(c, err)

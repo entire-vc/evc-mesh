@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 
 // Bindings of project p1: extension ids bound (enabled) to it.
@@ -57,6 +57,7 @@ describe("Header project strip: Updates and extension tabs", () => {
   it("shows the strip on a project's /stats with Statistics active", () => {
     renderAt("/w/ws/p/proj/stats");
     expect(document.querySelector(".mesh-project-tabs")).not.toBeNull();
+    fireEvent.click(document.querySelector('.mesh-project-tabs button[aria-haspopup="menu"]')!);
     const active = document.querySelector('.mesh-project-tabs [aria-current="page"]');
     expect(active?.getAttribute("data-tab-id")).toBe("stats");
   });

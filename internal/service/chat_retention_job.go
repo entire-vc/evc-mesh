@@ -2,10 +2,10 @@ package service
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"time"
 
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 )
 
 // chatRetentionBatch bounds one pass so a large backlog never holds a worker.
@@ -15,11 +15,11 @@ const chatRetentionBatch = 200
 // their workspace's history retention are soft-deleted, and threads soft-deleted
 // more than 30 days ago are purged (rows and S3 objects).
 type ChatRetentionJob struct {
-	repo     *postgres.ChatThreadDeleteRepo
+	repo     repository.ChatThreadDeleteRepository
 	interval time.Duration
 }
 
-func NewChatRetentionJob(repo *postgres.ChatThreadDeleteRepo, interval time.Duration) *ChatRetentionJob {
+func NewChatRetentionJob(repo repository.ChatThreadDeleteRepository, interval time.Duration) *ChatRetentionJob {
 	if interval <= 0 {
 		interval = time.Hour
 	}
@@ -30,14 +30,14 @@ func NewChatRetentionJob(repo *postgres.ChatThreadDeleteRepo, interval time.Dura
 // still runs.
 func (j *ChatRetentionJob) RunOnce(ctx context.Context) {
 	if n, err := j.repo.ExpireHistory(ctx, chatRetentionBatch); err != nil {
-		log.Printf("chat retention: expire history: %v", err)
+		slog.Warn("chat retention: expire history failed", "error", err)
 	} else if n > 0 {
-		log.Printf("chat retention: soft-deleted %d thread(s) past history retention", n)
+		slog.Info("chat retention: soft-deleted expired threads", "threads", n)
 	}
 	if res, err := j.repo.PurgeDeleted(ctx, chatRetentionBatch); err != nil {
-		log.Printf("chat retention: purge: %v", err)
+		slog.Warn("chat retention: purge failed", "error", err)
 	} else if res.Threads > 0 {
-		log.Printf("chat retention: purged %d thread(s), %d object(s)", res.Threads, res.Objects)
+		slog.Info("chat retention: purged deleted threads", "threads", res.Threads, "objects", res.Objects)
 	}
 }
 

@@ -6,7 +6,7 @@ package middleware
 // docs/mcp-reference.md. It exists so agent_sessions.tool_breakdown can be
 // keyed by the names agents actually call ("recall", "remember",
 // "get_task", ...) instead of raw HTTP routes — the audit finding this
-// closes (§1.6) specifically asked for a tool_breakdown that
+// closes (§1.6, task ce1bc187) specifically asked for a tool_breakdown that
 // shows those three names, not an internal route inventory.
 //
 // Coverage is NOT all 63 documented tools. A handful have no route of their
@@ -16,7 +16,7 @@ package middleware
 //     composed or handled entirely inside the MCP server
 //     (entire-vc/evc-mesh-mcp, a separate repo); there is no Mesh REST route
 //     that is theirs alone.
-//   - pavel_decision and set_project_knowledge both resolve to
+//   - legacy decision alias and set_project_knowledge both resolve to
 //     POST /api/v1/projects/:proj_id/knowledge — the route can't tell them
 //     apart, so both are counted under "set_project_knowledge".
 //   - publish_summary and report_error are documented convenience wrappers
@@ -77,7 +77,7 @@ var mcpToolRoutes = map[string]string{
 	"POST /api/v1/memories/:id/archive":        "archive_memory",
 	"POST /api/v1/memories/:id/unarchive":      "archive_memory",
 	"GET /api/v1/projects/:proj_id/knowledge":  "get_project_knowledge",
-	"POST /api/v1/projects/:proj_id/knowledge": "set_project_knowledge", // also pavel_decision — see doc comment above
+	"POST /api/v1/projects/:proj_id/knowledge": "set_project_knowledge", // also legacy decision alias — see doc comment above
 	"GET /api/v1/canonical_updates":            "get_canonical_updates",
 
 	// Project Updates

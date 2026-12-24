@@ -38,7 +38,7 @@ func newOIDCE2E(t *testing.T, keys *service.OIDCKeySet) *oidcE2E {
 	t.Helper()
 	env := newOAuthE2EEnv(t)
 	clientID := "keep-console-" + uuid.New().String()[:8]
-	redirectURI := "https://keep.example.com/console/login/oidc/callback"
+	redirectURI := "https://keep.example.invalid/console/login/oidc/callback"
 	settings := service.OIDCSettings{
 		Issuer: env.issuer,
 		Keys:   keys,
@@ -55,7 +55,7 @@ func newOIDCE2E(t *testing.T, keys *service.OIDCKeySet) *oidcE2E {
 
 func newOIDCKeys(t *testing.T) *service.OIDCKeySet {
 	t.Helper()
-	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	k, err := rsa.GenerateKey(rand.Reader, 3072)
 	require.NoError(t, err)
 	ks, err := service.NewOIDCKeySet(k)
 	require.NoError(t, err)

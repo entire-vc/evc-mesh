@@ -6,10 +6,9 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -424,8 +423,9 @@ func TestAuthHandler_Refresh_RotationWriteFails_LogsCause(t *testing.T) {
 	cookie := findRefreshCookie(t, regRec)
 
 	var logBuf bytes.Buffer
-	log.SetOutput(&logBuf)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	repo.failCreate.Store(true)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", http.NoBody)
@@ -434,7 +434,10 @@ func TestAuthHandler_Refresh_RotationWriteFails_LogsCause(t *testing.T) {
 	require.NoError(t, h.Refresh(e.NewContext(req, rec)))
 
 	require.Equal(t, http.StatusInternalServerError, rec.Code)
-	assert.Contains(t, logBuf.String(), "ERROR POST /api/v1/auth/refresh: context deadline exceeded")
+	assert.Contains(t, logBuf.String(), "level=ERROR")
+	assert.Contains(t, logBuf.String(), "method=POST")
+	assert.Contains(t, logBuf.String(), "path=/api/v1/auth/refresh")
+	assert.Contains(t, logBuf.String(), "context deadline exceeded")
 }
 
 // TestAuthHandler_Refresh_ReusedToken_ClearsCookieAndReturns401 pins AC7 (from
@@ -555,18 +558,18 @@ func TestIsRequestSecure_DoesNotTrustForwardedProto(t *testing.T) {
 	}{
 		{
 			name:       "public host behind proxy that rewrote XFP to http",
-			host:       "mesh.entire.host",
+			host:       "mesh.example.invalid",
 			fwdProto:   "http",
 			wantSecure: true,
 		},
 		{
 			name:       "public host, XFP absent entirely",
-			host:       "mesh.entire.host",
+			host:       "mesh.example.invalid",
 			wantSecure: true,
 		},
 		{
 			name:       "public host, attacker-supplied XFP cannot downgrade",
-			host:       "mesh.entire.host",
+			host:       "mesh.example.invalid",
 			fwdProto:   "http, http",
 			wantSecure: true,
 		},

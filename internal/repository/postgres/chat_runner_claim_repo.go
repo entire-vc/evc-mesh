@@ -10,22 +10,23 @@ import (
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
 // Runner protocol defaults (Mesh Doc agent-chat-runner-protocol §11).
 const (
-	ChatLeaseSeconds = 60
-	ChatMaxAttempts  = 3
+	ChatLeaseSeconds = repository.ChatLeaseSeconds
+	ChatMaxAttempts  = repository.ChatMaxAttempts
 )
 
 // Stable codes of the runner protocol (§10). Clients branch on these.
 const (
-	ChatErrStaleClaim     = "chat_stale_claim"
-	ChatErrLeaseExpired   = "chat_lease_expired"
-	ChatErrTurnTerminal   = "chat_turn_terminal"
-	ChatErrNotClaimHolder = "chat_not_claim_holder"
-	ChatErrTurnNotFound   = "chat_turn_not_found"
+	ChatErrStaleClaim     = repository.ChatErrStaleClaim
+	ChatErrLeaseExpired   = repository.ChatErrLeaseExpired
+	ChatErrTurnTerminal   = repository.ChatErrTurnTerminal
+	ChatErrNotClaimHolder = repository.ChatErrNotClaimHolder
+	ChatErrTurnNotFound   = repository.ChatErrTurnNotFound
 )
 
 func chatProtocolError(status int, code, message string, ctx map[string]any) *apierror.Error {
@@ -34,44 +35,12 @@ func chatProtocolError(status int, code, message string, ctx map[string]any) *ap
 
 // ChatClaimParams says who claims what. AgentIDs is already authorised by the
 // caller; the repo still pins every row to WorkspaceID.
-type ChatClaimParams struct {
-	WorkspaceID  uuid.UUID
-	AgentIDs     []uuid.UUID
-	RunnerID     uuid.UUID
-	Max          int
-	LeaseSeconds int
-	MaxAttempts  int
-}
+type ChatClaimParams = repository.ChatClaimParams
 
-type ChatClaimedAttachment struct {
-	ID       uuid.UUID `db:"id"`
-	FileName string    `db:"file_name"`
-	Mime     string    `db:"mime"`
-	Size     int64     `db:"size"`
-	Width    *int      `db:"width"`
-	Height   *int      `db:"height"`
-}
+type ChatClaimedAttachment = repository.ChatClaimedAttachment
 
 // ChatClaimedTurn is a freshly claimed turn with what the runner needs to run it.
-type ChatClaimedTurn struct {
-	TurnID         uuid.UUID
-	ThreadID       uuid.UUID
-	AgentID        uuid.UUID
-	ProjectID      uuid.UUID
-	WorkspaceID    uuid.UUID
-	Attempt        int
-	ClaimToken     string
-	ExecutionEpoch int64
-	LeaseUntil     time.Time
-	CreatedAt      time.Time
-	ExpiresAt      time.Time
-	RequestedBy    uuid.UUID
-	DisplayName    string
-	MessageID      uuid.UUID
-	Body           string
-	Attachments    []ChatClaimedAttachment
-	Runtime        []byte
-}
+type ChatClaimedTurn = repository.ChatClaimedTurn
 
 type chatClaimRow struct {
 	ID             uuid.UUID     `db:"id"`
@@ -123,16 +92,23 @@ func (r *ChatRunnerRepo) ClaimTurns(ctx context.Context, p ChatClaimParams) ([]C
 		return nil, err
 	}
 
+	if p.ACPReadOnly {
+		if _, err = tx.ExecContext(ctx, `SELECT set_config('app.chat_acp_claim', 'yes', true)`); err != nil {
+			return nil, err
+		}
+	}
 	var rows []chatClaimRow
 	if qerr := tx.SelectContext(ctx, &rows, `
 		WITH cand AS (
-			SELECT id FROM ext_agent_chat_turns
-			 WHERE workspace_id = $1 AND agent_id = ANY($2)
+			SELECT tn.id FROM ext_agent_chat_turns tn
+			JOIN ext_agent_chat_threads th ON th.id = tn.thread_id AND th.workspace_id = tn.workspace_id
+			 WHERE tn.workspace_id = $1 AND tn.agent_id = ANY($2)
+			   AND (NOT th.acp_read_only OR $7)
 			   AND ((state = 'queued' AND expires_at > now())
 			     OR (state = 'claimed' AND lease_until <= now() AND attempt < $3))
-			 ORDER BY created_at, id
+			 ORDER BY tn.created_at, tn.id
 			 LIMIT $4
-			 FOR UPDATE SKIP LOCKED
+			 FOR UPDATE OF tn SKIP LOCKED
 		)
 		UPDATE ext_agent_chat_turns t
 		   SET state = 'claimed',
@@ -145,7 +121,7 @@ func (r *ChatRunnerRepo) ClaimTurns(ctx context.Context, p ChatClaimParams) ([]C
 		 WHERE t.id = cand.id
 		RETURNING t.id, t.thread_id, t.agent_id, t.user_message_id, t.attempt, t.claim_token,
 		          t.lease_until, t.created_at, t.expires_at, COALESCE(t.execution_epoch, 0) AS execution_epoch`,
-		p.WorkspaceID, agents, p.MaxAttempts, p.Max, p.RunnerID, p.LeaseSeconds); qerr != nil {
+		p.WorkspaceID, agents, p.MaxAttempts, p.Max, p.RunnerID, p.LeaseSeconds, p.ACPReadOnly); qerr != nil {
 		return nil, qerr
 	}
 
@@ -158,15 +134,16 @@ func (r *ChatRunnerRepo) ClaimTurns(ctx context.Context, p ChatClaimParams) ([]C
 		}
 		// The thread counter is the execution generation: +1 on every claim.
 		var th struct {
-			ProjectID uuid.UUID `db:"project_id"`
-			UserID    uuid.UUID `db:"user_id"`
-			Epoch     int64     `db:"execution_epoch"`
-			Runtime   []byte    `db:"runtime"`
+			ProjectID   uuid.UUID `db:"project_id"`
+			UserID      uuid.UUID `db:"user_id"`
+			Epoch       int64     `db:"execution_epoch"`
+			Runtime     []byte    `db:"runtime"`
+			ACPReadOnly bool      `db:"acp_read_only"`
 		}
 		if qerr := tx.GetContext(ctx, &th, `
 			UPDATE ext_agent_chat_threads SET execution_epoch = execution_epoch + 1
 			 WHERE id = $1 AND workspace_id = $2
-			RETURNING project_id, user_id, execution_epoch, runtime`, row.ThreadID, p.WorkspaceID); qerr != nil {
+			RETURNING project_id, user_id, execution_epoch, runtime, acp_read_only`, row.ThreadID, p.WorkspaceID); qerr != nil {
 			return nil, qerr
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE ext_agent_chat_turns SET execution_epoch = $2 WHERE id = $1`,
@@ -174,6 +151,7 @@ func (r *ChatRunnerRepo) ClaimTurns(ctx context.Context, p ChatClaimParams) ([]C
 			return nil, err
 		}
 		turn.ProjectID, turn.RequestedBy, turn.ExecutionEpoch, turn.Runtime = th.ProjectID, th.UserID, th.Epoch, th.Runtime
+		turn.ACPReadOnly = th.ACPReadOnly
 
 		if qerr := tx.GetContext(ctx, &turn.DisplayName, `SELECT display_name FROM users WHERE id = $1`, th.UserID); qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
 			return nil, qerr
@@ -200,12 +178,7 @@ func (r *ChatRunnerRepo) ClaimTurns(ctx context.Context, p ChatClaimParams) ([]C
 }
 
 // ChatLease is what a successful lease renewal reports.
-type ChatLease struct {
-	LeaseUntil      time.Time
-	State           string
-	CancelRequested bool
-	ExecutionEpoch  int64
-}
+type ChatLease = repository.ChatLease
 
 // RenewLease extends the lease of a claimed or streaming turn (§5.2). Checks in
 // protocol order: the turn belongs to the caller's agent (else 404, no existence

@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"net/url"
 	"regexp"
 	"sort"
@@ -134,7 +134,7 @@ func containsFold(list []string, want string) bool {
 func (s *taskService) shadowRecordReviewRoute(ctx context.Context, task *domain.Task, authorID *uuid.UUID, authorType domain.AssigneeType, next *domain.TaskStatus) {
 	defer func() {
 		if r := recover(); r != nil {
-			log.Printf("[shadow-review] panic on task %s: %v", task.ID, r)
+			slog.Error("shadow review: panic", "task_id", task.ID, "panic", r)
 		}
 	}()
 	if s.rulesConfigSvc == nil || s.agentRepo == nil || s.projectRepo == nil {

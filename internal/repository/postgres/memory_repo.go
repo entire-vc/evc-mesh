@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -141,7 +142,7 @@ func (r *MemoryRepo) Upsert(ctx context.Context, m *domain.Memory, intent domain
 	// The stored fingerprint is always the one of the content being written.
 	// Computed here rather than trusted from the caller: Remember set it, but
 	// the event-extraction and import paths did not, and ON CONFLICT then
-	// overwrote a row's hash with NULL.
+	// overwrote a row's hash with NULL (#37d7268f).
 	contentSimhash := simhash.Compute(m.Content)
 	m.ContentSimhash = &contentSimhash
 
@@ -605,7 +606,7 @@ func (r *MemoryRepo) ftsORFallback(
 // to_tsquery OR-fragment (roughly proportional to how many distinct terms matched). Sorting
 // raw AND scores next to raw-but-discounted OR scores compares numbers with different units.
 //
-// Measured live (fixture from recency_control.py): a row matching ALL FOUR
+// Measured live (task f13865d5, fixture from recency_control.py): a row matching ALL FOUR
 // query terms scored 0.025 on the AND (cover-density) scale while four PARTIAL matches
 // scored 0.08-0.24 on the discounted OR scale — the exact match ranked dead last, the
 // opposite of the "exact AND matches always outrank partial ones" invariant this function's
@@ -1455,9 +1456,40 @@ func (r *MemoryRepo) CleanExpired(ctx context.Context) (int64, error) {
 	return result.RowsAffected()
 }
 
+// protectedArchiveTags returns the tags excluded from workspace checkpoint archiving,
+// combining the neutral defaults with any comma-separated overrides from
+// MESH_MEMORY_ARCHIVE_PROTECTED_TAGS.
+func protectedArchiveTags() []string {
+	tags := []string{
+		"canonical",
+		"owner-decision",
+		"kind:canonical-decision",
+		"kind:decision",
+		"kind:incident",
+	}
+	seen := make(map[string]struct{}, len(tags))
+	for _, t := range tags {
+		seen[t] = struct{}{}
+	}
+	if extra := strings.TrimSpace(os.Getenv("MESH_MEMORY_ARCHIVE_PROTECTED_TAGS")); extra != "" {
+		for _, part := range strings.Split(extra, ",") {
+			t := strings.TrimSpace(part)
+			if t == "" {
+				continue
+			}
+			if _, ok := seen[t]; !ok {
+				seen[t] = struct{}{}
+				tags = append(tags, t)
+			}
+		}
+	}
+	return tags
+}
+
 // ArchiveStaleWorkspaceCheckpoints sets archived=true for workspace-scoped session-checkpoint
 // memories older than olderThan with importance_score < maxImportance.
-// Entries tagged canonical/alex-decision/kind:decision/kind:incident are never touched.
+// Entries tagged canonical/owner-decision/kind:decision/kind:incident (or configured via
+// MESH_MEMORY_ARCHIVE_PROTECTED_TAGS) are never touched.
 func (r *MemoryRepo) ArchiveStaleWorkspaceCheckpoints(ctx context.Context, olderThan time.Duration, maxImportance float64) (int64, error) {
 	cutoff := time.Now().Add(-olderThan)
 	result, err := r.db.ExecContext(ctx, `
@@ -1470,14 +1502,8 @@ func (r *MemoryRepo) ArchiveStaleWorkspaceCheckpoints(ctx context.Context, older
 		  AND importance_score < $1
 		  AND created_at < $2
 		  AND archived = false
-		  AND NOT (
-		    tags @> ARRAY['canonical']::text[]
-		    OR tags @> ARRAY['pavel-decision']::text[]
-		    OR tags @> ARRAY['kind:canonical-decision']::text[]
-		    OR tags @> ARRAY['kind:decision']::text[]
-		    OR tags @> ARRAY['kind:incident']::text[]
-		  )
-	`, maxImportance, cutoff)
+		  AND NOT (tags && $3::text[])
+	`, maxImportance, cutoff, pq.Array(protectedArchiveTags()))
 	if err != nil {
 		return 0, fmt.Errorf("archive stale workspace checkpoints: %w", err)
 	}
@@ -1918,7 +1944,7 @@ func (r *MemoryRepo) ftsRankedORFallback(
 	// Candidates are the rows matching at least ceil(n/2) of the query's n lexemes, counted
 	// through the GIN expression index with one single-term scan per lexeme and capped at
 	// memoryORCandidateCap; only those are ranked. Evaluating the OR tsquery on every match
-	// and ranking each recomputed to_tsvector took 12s in production (8k of 8.7k rows match).
+	// and ranking each recomputed to_tsvector took 12s on prod (8k of 8.7k rows match).
 	var lexemes pq.StringArray
 	if err := r.db.GetContext(ctx, &lexemes, `SELECT tsvector_to_array(to_tsvector('english', replace($1, '|', ' ')))`, orFragment); err != nil {
 		return andRows, fmt.Errorf("fts ranked or fallback: lexemes: %w", err)

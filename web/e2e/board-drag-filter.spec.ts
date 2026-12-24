@@ -15,8 +15,8 @@ import { rateLimitAware } from "./api-retry";
  * What this suite proves:
  *   1. dragging a card to another column changes its status SERVER-SIDE, not
  *      just its position in the DOM (§1n — a repaint is not a move);
- *   2. the toolbar search filter actually narrows the visible card set to the
- *      matching task, and restores it when cleared.
+ *   2. a legacy saved text filter narrows the visible card set to the matching
+ *      task, stays visible, and restores the board when cleared.
  *
  * Own login, own browser context — not shared with authed-app.spec.ts or any
  * other spec file. Mesh rotates refresh tokens one-shot; replaying a session
@@ -40,6 +40,7 @@ let projectSlug = "";
 
 let dragTaskId = "";
 let controlTaskId = "";
+let savedViewId = "";
 const createdTaskIds: string[] = [];
 let sourceStatusId = "";
 let targetStatusId = "";
@@ -181,6 +182,10 @@ test.beforeAll(async ({ browser }) => {
 test.afterAll(async () => {
   const cleanupFailures: string[] = [];
   try {
+    if (savedViewId) {
+      const deleted = await api.delete(`/api/v1/views/${savedViewId}`, { headers: authHeaders() });
+      if (!deleted.ok()) cleanupFailures.push("owned view DELETE failed");
+    }
     for (const taskId of createdTaskIds) {
       try {
         const delRes = await api.delete(`/api/v1/tasks/${taskId}`, { headers: authHeaders() });
@@ -272,7 +277,7 @@ test("dragging a card to another column moves it server-side, not just in the DO
   expect(pageErrors, "uncaught page errors during the drag").toEqual([]);
 });
 
-test("the toolbar search filter narrows to the matching card and back", async () => {
+test("a saved text filter is visible, narrows to the matching card and clears", async () => {
   // Exercise a cold board with a slow task response, rather than inheriting
   // the drag test's loaded DOM. The precondition must wait for real cards.
   const tasksUrl = `**/api/v1/projects/${projectId}/tasks*`;
@@ -310,30 +315,50 @@ test("the toolbar search filter narrows to the matching card and back", async ()
   while (pendingTaskRoutes.size) await Promise.all([...pendingTaskRoutes]);
   await page.unroute(tasksUrl);
 
-  // The board toolbar's search box shares its placeholder with the global
-  // header search (web/src/components/layout/header.tsx) — a cmdk-style
-  // combobox. Disambiguate by role: the toolbar's is a plain shadcn <Input>
-  // (implicit role=textbox), the header's is role=combobox.
-  const searchBox = page.getByRole("textbox", { name: "Search tasks..." });
-  await searchBox.fill(runTag);
-
-  // BEHAVIOR assert: exactly one card left, and it is the right one — a
-  // search box that (wrongly) always narrowed to "the first card" would
-  // still pass a bare count-of-1 assertion, so name the id too.
-  await expect(page.locator('[data-testid="task-card"]')).toHaveCount(1, { timeout: 10_000 });
-  await expect(taskCard(dragTaskId)).toBeVisible();
-
-  await expect(taskCard(controlTaskId)).toHaveCount(0);
-  await searchBox.fill("");
-  await expect(taskCard(dragTaskId)).toBeVisible();
-  await expect(taskCard(controlTaskId)).toBeVisible();
-
-  // Reversible: clearing the filter restores the exact pre-filter count, not
-  // just "more than one" (which a filter stuck in a different broken state
-  // could also satisfy).
-  await expect(page.locator('[data-testid="task-card"]')).toHaveCount(cardCountBefore, {
-    timeout: 10_000,
+  // Old saved views still carry a text filter. There is only the global
+  // header search now; restoring a view must expose a removable active chip.
+  const viewName = `${SCRATCH_PREFIX} saved filter ${runTag}-${Date.now()}`;
+  const createdView = await api.post(`/api/v1/projects/${projectId}/views`, {
+    headers: authHeaders(), data: { name: viewName, view_type: "board", filters: { search: runTag } },
   });
+  expect(createdView.status()).toBe(201);
+  savedViewId = ((await createdView.json()) as { id: string }).id;
+  try {
+    const views = await api.get(`/api/v1/projects/${projectId}/views`, { headers: authHeaders() });
+    expect(((await views.json()) as { views: Array<{ id: string; filters: { search?: string } }> }).views
+      .find((view) => view.id === savedViewId)?.filters.search).toBe(runTag);
+    await page.reload();
+    await page.locator(".mesh-project-tabs button[aria-haspopup]").click();
+    await page.getByText(viewName, { exact: true }).click();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("combobox", { name: /search/i })).toHaveCount(1);
+    await expect(page.getByRole("textbox", { name: "Search tasks..." })).toHaveCount(0);
+
+    // BEHAVIOR assert: exactly one card left, and it is the right one — a
+    // search box that (wrongly) always narrowed to "the first card" would
+    // still pass a bare count-of-1 assertion, so name the id too.
+    await expect(page.locator('[data-testid="task-card"]')).toHaveCount(1, { timeout: 10_000 });
+    await expect(taskCard(dragTaskId)).toBeVisible();
+
+    await expect(taskCard(controlTaskId)).toHaveCount(0);
+    await page.getByRole("button", { name: `Clear search filter: ${runTag}` }).click();
+    await expect(taskCard(dragTaskId)).toBeVisible();
+    await expect(taskCard(controlTaskId)).toBeVisible();
+
+    // Reversible: clearing the filter restores the exact pre-filter count, not
+    // just "more than one" (which a filter stuck in a different broken state
+    // could also satisfy).
+    await expect(page.locator('[data-testid="task-card"]')).toHaveCount(cardCountBefore, {
+      timeout: 10_000,
+    });
+  } finally {
+    const viewIdToDelete = savedViewId;
+    savedViewId = "";
+    if (viewIdToDelete) {
+      const deleted = await api.delete(`/api/v1/views/${viewIdToDelete}`, { headers: authHeaders() });
+      expect(deleted.ok(), "owned saved view DELETE must succeed").toBe(true);
+    }
+  }
 
   expect(failedApiCalls, "filtering made API calls that failed").toEqual([]);
   expect(pageErrors, "uncaught page errors while filtering").toEqual([]);
@@ -354,3 +379,67 @@ test("the toolbar search filter narrows to the matching card and back", async ()
   );
   expect(http5xx, "HTTP 5xx responses detected (F1)").toEqual([]);
 });
+
+for (const locale of ["en", "ru"] as const) {
+  for (const width of [1440, 393]) {
+    test(`project search, recurring task and overflow navigation (${locale}, ${width})`, async () => {
+      test.setTimeout(90_000);
+      await pinUiLocale(page, locale);
+      await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
+      try {
+        await page.goto(boardUrl());
+        await expect(taskCard(dragTaskId)).toBeVisible();
+        const search = page.locator('header input[name="mesh-task-search"]');
+        await expect(search).toHaveCount(1);
+        await expect(search).toBeVisible();
+        await expect(page.locator('.mesh-mobile-board-toolbar input[type="text"]')).toHaveCount(0);
+        for (const query of [dragTaskTitle, `#${dragTaskId.slice(0, 8)}`]) {
+          await search.fill(query);
+          await page.getByRole("option").filter({ hasText: dragTaskTitle }).click();
+          await expect(page).toHaveURL(new RegExp(`/t/${dragTaskId}$`));
+          await expect(page.getByRole("heading", { name: dragTaskTitle, exact: true })).toBeVisible();
+          await page.locator('.mesh-project-tabs button[data-tab-id="board"]').click();
+          await expect(page).toHaveURL(new RegExp(`${boardUrl()}$`));
+        }
+
+        await page.getByRole("button", { name: locale === "ru" ? "Создать повторяемую задачу" : "New recurring task", exact: true }).click();
+        await expect(page.getByRole("dialog", { name: locale === "ru" ? "Новое расписание повторов" : "New Recurring Schedule" })).toBeVisible();
+        await page.keyboard.press("Escape");
+
+        const more = page.locator('.mesh-project-tabs button[aria-haspopup="menu"]');
+        for (const [id, title, route] of [
+          ["updates", locale === "ru" ? "Обновления" : "Updates", "updates"],
+          ["stats", locale === "ru" ? "Статистика" : "Statistics", "stats"],
+        ]) {
+          await expect(page.locator(`.mesh-project-tabs button[data-tab-id="${id}"]`)).toHaveCount(0);
+          await expect(page.getByRole("menuitem", { name: title, exact: true })).toHaveCount(0);
+          await more.click();
+          const fixed = await page.getByRole("menuitem").evaluateAll((els) => els.map((el) => (el as HTMLElement).dataset.tabId).filter((id) => id === "updates" || id === "stats"));
+          expect(fixed).toEqual(["updates", "stats"]);
+          await page.getByRole("menuitem", { name: title, exact: true }).click();
+          await expect(page).toHaveURL(new RegExp(`/${route}$`));
+          await expect(more).toHaveClass(/bg-muted/);
+          await more.click();
+          await expect(page.getByRole("menuitem", { name: title, exact: true })).toHaveAttribute("aria-current", "page");
+          await page.keyboard.press("Escape");
+          await page.goto(`${boardUrl()}/${route}`);
+          await expect(more).toHaveClass(/bg-muted/);
+          await page.locator('.mesh-project-tabs button[data-tab-id="board"]').click();
+          await expect(page).toHaveURL(new RegExp(`${boardUrl()}$`));
+        }
+        await more.click();
+        const calendar = page.getByRole("menuitem", { name: locale === "ru" ? "Календарь" : "Calendar", exact: true });
+        if (await calendar.count()) await calendar.click();
+        else {
+          await page.keyboard.press("Escape");
+          await page.locator('.mesh-project-tabs button[data-tab-id="calendar"]').click();
+        }
+        await expect(page).toHaveURL(/\/calendar$/);
+        expect(pageErrors, "uncaught page errors during navigation").toEqual([]);
+      } finally {
+        await page.unroute("**/api/v1/auth/me");
+        await page.setViewportSize({ width: 1280, height: 720 });
+      }
+    });
+  }
+}

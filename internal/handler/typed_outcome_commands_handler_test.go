@@ -108,8 +108,8 @@ func TestTypedOutcomeCommandHandler_Refusals(t *testing.T) {
 	}{
 		{"finish without result_kind", domain.NewOutcomeError(domain.CodeMissingResultKind, "result_kind is required"),
 			func(h *TypedOutcomeCommandHandler) echo.HandlerFunc { return h.FinishTask }, "task_id", task, `{}`, 422, domain.CodeMissingResultKind},
-		{"ask a person", domain.NewOutcomeError(domain.CodeNotAnAgent, "no agent alex"),
-			func(h *TypedOutcomeCommandHandler) echo.HandlerFunc { return h.AskAgent }, "task_id", task, `{"to":"alex"}`, 422, domain.CodeNotAnAgent},
+		{"ask a person", domain.NewOutcomeError(domain.CodeNotAnAgent, "no agent owner"),
+			func(h *TypedOutcomeCommandHandler) echo.HandlerFunc { return h.AskAgent }, "task_id", task, `{"to":"owner"}`, 422, domain.CodeNotAnAgent},
 		{"answer by a stranger", apierror.Forbidden("only the addressee"),
 			func(h *TypedOutcomeCommandHandler) echo.HandlerFunc { return h.AnswerDecision }, "decision_request_id", task, `{"answer":"x"}`, 403, ""},
 		{"ask on a bad task id", nil,

@@ -85,7 +85,7 @@ type accountEditTarget struct {
 //     large one and sign in as them.
 func (s *workspaceMemberService) authorizeAccountEdit(ctx context.Context, workspaceID, targetUserID uuid.UUID) (*accountEditTarget, error) {
 	actorID, actorType := actorctx.FromContext(ctx)
-	if actorType != domain.ActorTypeUser || actorID == uuid.Nil {
+	if actorType != domain.ActorTypeUser || actorID == uuid.Nil || actorctx.IsUserPAT(ctx) {
 		return nil, apierror.Forbidden("only a workspace owner or admin signed in as a person can change another member's account")
 	}
 	if actorID == targetUserID {

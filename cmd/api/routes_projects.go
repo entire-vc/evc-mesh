@@ -65,6 +65,7 @@ func registerProjectRoutes(deps *apiDeps) {
 	// workspace-role bypass here beyond what the gate itself decides.
 	api.GET("/projects/:proj_id/chat/threads", agentChatHandler.ListThreads, projAccess)
 	api.POST("/projects/:proj_id/chat/threads", agentChatHandler.CreateThread, projAccess)
+	api.POST("/projects/:proj_id/chat/acp/:acp_agent_id", agentChatHandler.ACP, projAccess)
 	api.GET("/projects/:proj_id/chat/threads/:thread_id", agentChatHandler.GetThread, projAccess)
 	api.PATCH("/projects/:proj_id/chat/threads/:thread_id", agentChatHandler.RenameThread, projAccess)
 	api.GET("/projects/:proj_id/chat/threads/:thread_id/messages", agentChatHandler.ListMessages, projAccess)
@@ -124,6 +125,7 @@ func registerProjectRoutes(deps *apiDeps) {
 	api.GET("/projects/:proj_id/statuses", statusHandler.List, projAccess)
 	api.POST("/projects/:proj_id/statuses", statusHandler.Create, projAccess, connectorRBAC(mw.PermManageProject))
 	api.PATCH("/projects/:proj_id/statuses/:status_id", statusHandler.Update, projAccess, connectorRBAC(mw.PermManageProject))
+	api.DELETE("/projects/:proj_id/statuses/:status_id", statusHandler.Delete, projAccess, rbac(mw.PermManageProject))
 	api.PUT("/projects/:proj_id/statuses/reorder", statusHandler.Reorder, projAccess, connectorRBAC(mw.PermManageProject))
 
 	// Custom field routes.

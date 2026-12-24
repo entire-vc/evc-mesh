@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -615,9 +615,9 @@ func TestInstallCodeName(t *testing.T) {
 func TestHandshake_InstallCodeNeverLeaks(t *testing.T) {
 	const canary = "CANARY-install-code-5f0e9d"
 	var logs strings.Builder
-	prev := log.Writer()
-	log.SetOutput(&logs)
-	t.Cleanup(func() { log.SetOutput(prev) })
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
 	ctx := context.Background()
 
 	var errs []string

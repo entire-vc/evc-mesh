@@ -8,7 +8,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -17,6 +17,7 @@ import (
 
 	"github.com/entire-vc/evc-mesh/internal/extensions"
 	"github.com/entire-vc/evc-mesh/internal/extensions/secretstore"
+	"github.com/entire-vc/evc-mesh/internal/netutil"
 )
 
 //go:embed mesh-extension.json
@@ -74,8 +75,13 @@ func (p *Provider) Validate(level extensions.Level, settings map[string]any) err
 		if err != nil {
 			return err
 		}
-		if s.BaseURL == "" && s.Token == "" && s.WebhookSecret == "" {
+		if strings.TrimSpace(s.BaseURL) == "" && s.Token == "" && s.WebhookSecret == "" {
 			return errors.New("base_url, token or webhook_secret is required")
+		}
+		if s.BaseURL != "" {
+			if _, err := netutil.ValidateHTTPURL(s.BaseURL); err != nil {
+				return fmt.Errorf("base_url is not an http(s) URL: %w", err)
+			}
 		}
 		return nil
 	case extensions.LevelProject:
@@ -145,7 +151,7 @@ func decode(r extensions.Resolved) Config {
 	if s.Token != "" {
 		plain, reason := secretstore.Open(context.Background(), s.Token)
 		if reason != "" {
-			log.Printf("[gitlab-integration] Token unavailable: %s", reason)
+			slog.Warn("gitlab token unavailable", "reason", reason)
 			c.Degraded = reason
 		}
 		c.Token = plain
@@ -153,7 +159,7 @@ func decode(r extensions.Resolved) Config {
 	if s.WebhookSecret != "" {
 		plain, reason := secretstore.Open(context.Background(), s.WebhookSecret)
 		if reason != "" {
-			log.Printf("[gitlab-integration] WebhookSecret unavailable: %s", reason)
+			slog.Warn("gitlab webhook_secret unavailable", "reason", reason)
 			c.Degraded = reason
 		}
 		c.WebhookSecret = plain
@@ -161,19 +167,17 @@ func decode(r extensions.Resolved) Config {
 	return c
 }
 
-// ResolveConfig is what the GitLab runtime asks before every live check: the
-// configuration governing workspaceID right now and where it came from
-// ("workspace" | "instance"), ok=false when GitLab is off for it. A failed
-// workspace lookup falls back to the instance level.
+// ResolveConfig returns the full settings and source ("workspace" or
+// "instance"). A failed workspace lookup falls back to the instance level.
 func (p *Provider) ResolveConfig(ctx context.Context, workspaceID uuid.UUID) (baseURL, token, webhookSecret, source string, ok bool) {
 	res, err := p.Resolve(ctx, workspaceID)
-	if err != nil {
-		log.Printf("[gitlab-integration] resolve failed for workspace %s: %v — trying instance level", workspaceID, err)
+	if errors.Is(err, extensions.ErrConnectionLookup) {
+		slog.Warn("gitlab resolve failed for workspace, trying instance level", "workspace_id", workspaceID, "error", err)
 		res, err = extensions.ResolveSettings(ctx, nil, p.Inst, p.Allow, workspaceID, p.Man.ID)
-		if err != nil {
-			log.Printf("[gitlab-integration] instance level failed: %v", err)
-			return "", "", "", "", false
-		}
+	}
+	if err != nil {
+		slog.Warn("gitlab resolve failed for workspace", "workspace_id", workspaceID, "error", err)
+		return "", "", "", "", false
 	}
 	if !res.Enabled {
 		return "", "", "", "", false
@@ -186,6 +190,27 @@ func (p *Provider) ResolveConfig(ctx context.Context, workspaceID uuid.UUID) (ba
 		return "", "", "", "", false
 	}
 	return c.BaseURL, c.Token, c.WebhookSecret, string(res.Source), true
+}
+
+// ResolveAPIConfig opens only the GitLab API token. An unavailable token
+// is an error, and empty values mean the workspace has no API credentials.
+func (p *Provider) ResolveAPIConfig(ctx context.Context, workspaceID uuid.UUID) (baseURL, token string, err error) {
+	res, err := p.ResolveLiveConnection(ctx, workspaceID, hasConnection)
+	if err != nil || !res.Enabled {
+		return "", "", err
+	}
+	cfg, err := extensions.DecodeSettings[Settings](res.Settings)
+	if err != nil {
+		return "", "", err
+	}
+	if cfg.BaseURL == "" || cfg.Token == "" {
+		return "", "", nil
+	}
+	token, reason := secretstore.Open(ctx, cfg.Token)
+	if reason != "" {
+		return "", "", fmt.Errorf("open %s API token: %s", ID, reason)
+	}
+	return cfg.BaseURL, token, nil
 }
 
 // InstanceWebhookSecret is the webhook secret of the instance level alone, ""

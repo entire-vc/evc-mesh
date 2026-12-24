@@ -52,7 +52,7 @@ describe("ViewTabBar", () => {
     localStorage.clear();
   });
 
-  it("shows all seven built-in tabs in the strip", () => {
+  it("shows primary built-in tabs in the strip", () => {
     renderBar("board");
     const strip = screen.getByRole("button", { name: "Board" }).parentElement!;
     const labels = within(strip)
@@ -65,8 +65,6 @@ describe("ViewTabBar", () => {
       "Dependencies",
       "Calendar",
       "Docs",
-      "Updates",
-      "Statistics",
       "",
     ]);
   });
@@ -85,11 +83,12 @@ describe("ViewTabBar", () => {
     );
   });
 
-  it("navigates to timeline and updates from the strip", () => {
+  it("navigates to timeline from the strip and updates from the menu", () => {
     renderBar("board");
     fireEvent.click(screen.getByRole("button", { name: "Dependencies" }));
     expect(navigate).toHaveBeenCalledWith("/w/acme/p/mesh/timeline");
-    fireEvent.click(screen.getByRole("button", { name: "Updates" }));
+    openKebab();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Updates" }));
     expect(navigate).toHaveBeenCalledWith("/w/acme/p/mesh/updates");
   });
 
@@ -102,7 +101,7 @@ describe("ViewTabBar", () => {
     renderBar("list", "project-1");
     openKebab();
     const items = screen.getAllByRole("menuitem");
-    expect(items.map((i) => i.textContent?.trim())).toEqual(["Save current view"]);
+    expect(items.map((i) => i.textContent?.trim())).toEqual(["Updates", "Statistics", "Save current view"]);
     expect(screen.getAllByRole("button", { name: /more views/i })).toHaveLength(1);
   });
 
@@ -187,30 +186,30 @@ describe("ViewTabBar", () => {
         .map((b) => b.textContent?.trim());
 
     it("shows every built-in tab when they all fit", () => {
-      room = 7 * 80 + 44;
+      room = 5 * 80 + 44;
       renderBar("board");
-      expect(stripLabels()).toEqual(["Board", "List", "Dependencies", "Calendar", "Docs", "Updates", "Statistics"]);
+      expect(stripLabels()).toEqual(["Board", "List", "Dependencies", "Calendar", "Docs"]);
     });
 
     it("remembers the split for this width, and a stale one is corrected by the measurement", () => {
-      room = 6 * 80 + 44;
+      room = 4 * 80 + 44;
       const { unmount } = renderBar("board");
       const stored = JSON.parse(localStorage.getItem("mesh.projectTabs.split")!);
-      expect(stored[1]).toEqual(["calendar"]);
+      expect(stored[1]).toEqual(["calendar", "updates", "stats"]);
       expect(stored[0]).toMatch(new RegExp(`\\|${window.innerWidth}$`));
       unmount();
 
       // Same width, but a viewport that now fits everything: the seed renders
       // first, the measurement then puts Calendar back.
-      room = 7 * 80 + 44;
+      room = 5 * 80 + 44;
       renderBar("board");
       expect(stripLabels()).toContain("Calendar");
     });
 
     it("moves Calendar into the menu first when the strip is short", () => {
-      room = 6 * 80 + 44;
+      room = 4 * 80 + 44;
       renderBar("board", "project-1");
-      expect(stripLabels()).toEqual(["Board", "List", "Dependencies", "Docs", "Updates", "Statistics"]);
+      expect(stripLabels()).toEqual(["Board", "List", "Dependencies", "Docs"]);
       fireEvent.click(screen.getByRole("button", { name: /more views/i }));
       fireEvent.click(screen.getByRole("menuitem", { name: /calendar/i }));
       expect(navigate).toHaveBeenCalledWith("/w/acme/p/mesh/calendar");
@@ -219,9 +218,9 @@ describe("ViewTabBar", () => {
     it("reserves the measured trigger width, not a fixed 44px", () => {
       // 6 tabs + 44px would fit; with a 53px trigger the next tab must move out.
       kebab = 49;
-      room = 6 * 80 + 44;
+      room = 4 * 80 + 44;
       renderBar("board");
-      expect(stripLabels()).toEqual(["Board", "List", "Dependencies", "Docs", "Updates"]);
+      expect(stripLabels()).toEqual(["Board", "List", "Dependencies"]);
     });
 
     it("drops Calendar, Statistics, Updates, Docs, Dependencies, then List as the strip narrows", () => {
@@ -238,7 +237,7 @@ describe("ViewTabBar", () => {
     });
 
     it("marks the menu trigger active when the current tab overflowed", () => {
-      room = 5 * 80 + 44;
+      room = 4 * 80 + 44;
       renderBar("calendar");
       const trigger = screen.getByRole("button", { name: /more views/i });
       expect(trigger.className).toContain("bg-muted");
@@ -271,7 +270,7 @@ describe("ViewTabBar", () => {
           />
         </MemoryRouter>,
       );
-      expect(stripLabels()).toHaveLength(8);
+      expect(stripLabels()).toHaveLength(6);
     });
   });
 
@@ -280,6 +279,37 @@ describe("ViewTabBar", () => {
     openKebab();
     const nested = Array.from(document.querySelectorAll("button button"));
     expect(nested).toEqual([]);
+  });
+
+  it.each(["updates", "stats", "ext:tokenledger"] as const)("keeps %s in the menu even with unlimited width and marks the active route", (currentView) => {
+    render(<MemoryRouter><ViewTabBar currentView={currentView} wsSlug="acme" projectSlug="mesh"
+      tabs={projectTabsWith([{ extensionId: "tokenledger", title: "Token spend" }])} /></MemoryRouter>);
+    for (const name of ["Updates", "Statistics", "Token spend"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+      expect(screen.queryByRole("menuitem", { name })).toBeNull();
+    }
+    const trigger = screen.getByRole("button", { name: /more views/i });
+    expect(trigger.className).toContain("bg-muted");
+    fireEvent.click(trigger);
+    const items = screen.getAllByRole("menuitem");
+    expect(items.map((item) => item.textContent?.trim())).toEqual(["Updates", "Statistics", "Token spend"]);
+    expect(items.find((item) => item.dataset.tabId === currentView)).toHaveAttribute("aria-current", "page");
+    for (const [name, path] of [["Updates", "updates"], ["Statistics", "stats"], ["Token spend", "x/tokenledger"]]) {
+      if (!screen.queryByRole("menuitem", { name })) openKebab();
+      fireEvent.click(screen.getByRole("menuitem", { name }));
+      if (`${currentView}` !== ({ updates: "updates", stats: "stats", "x/tokenledger": "ext:tokenledger" }[path!])) {
+        expect(navigate).toHaveBeenLastCalledWith(`/w/acme/p/mesh/${path}`);
+      }
+    }
+  });
+
+  it("uses the extension id even if renamed; another extension with the same title stays a normal tab", () => {
+    const tabs = projectTabsWith([{ extensionId: "tokenledger", title: "Renamed ledger" }, { extensionId: "other", title: "Token spend" }]);
+    expect(tabs.find((tab) => tab.id === "ext:tokenledger")?.menuOrder).toBe(2);
+    expect(tabs.find((tab) => tab.id === "ext:other")?.menuOrder).toBeUndefined();
+    render(<MemoryRouter><ViewTabBar currentView="board" wsSlug="acme" projectSlug="mesh" tabs={projectTabsWith([])} /></MemoryRouter>);
+    openKebab();
+    expect(screen.queryByRole("menuitem", { name: "Token spend" })).toBeNull();
   });
 });
 

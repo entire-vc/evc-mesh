@@ -695,3 +695,100 @@ func TestDeletePreference_RepositoryErrorIsPropagated(t *testing.T) {
 
 	require.Error(t, svc.DeletePreference(context.Background(), uuid.New(), uuid.New()))
 }
+
+type errNotifRepoAll struct {
+	*fakeNotificationRepo
+	createErr      error
+	projReadersErr error
+	upsertErr      error
+}
+
+func (r *errNotifRepoAll) CreateNotification(ctx context.Context, n *domain.Notification) error {
+	if r.createErr != nil {
+		return r.createErr
+	}
+	return r.fakeNotificationRepo.CreateNotification(ctx, n)
+}
+
+func (r *errNotifRepoAll) FilterProjectReaders(ctx context.Context, wsID, projID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
+	if r.projReadersErr != nil {
+		return nil, r.projReadersErr
+	}
+	return r.fakeNotificationRepo.FilterProjectReaders(ctx, wsID, projID, ids)
+}
+
+func (r *errNotifRepoAll) UpsertPreference(ctx context.Context, p *domain.NotificationPreference) error {
+	if r.upsertErr != nil {
+		return r.upsertErr
+	}
+	return r.fakeNotificationRepo.UpsertPreference(ctx, p)
+}
+
+type errPushSvc struct{ fakePushService }
+
+func (f *errPushSvc) SendToUser(context.Context, uuid.UUID, uuid.UUID, domain.PushPayload) error {
+	return errors.New("push send boom")
+}
+
+type errTelegramTokenLookup struct {
+	err error
+	cfg *domain.IntegrationConfig
+}
+
+func (l *errTelegramTokenLookup) GetByProvider(context.Context, uuid.UUID, domain.IntegrationProvider) (*domain.IntegrationConfig, error) {
+	return l.cfg, l.err
+}
+
+type errProbeTelegramClient struct {
+	fakeTelegramClient
+	getMeErr error
+}
+
+func (c *errProbeTelegramClient) GetMe(context.Context, string) (string, error) {
+	return "", c.getMeErr
+}
+
+func TestNotificationService_ErrorLoggingPaths(t *testing.T) {
+	ctx := context.Background()
+	wsID, projID, userID := uuid.New(), uuid.New(), uuid.New()
+
+	// 1. CreateNotification err + push SendToUser err + telegram GetByProvider err + FilterProjectReaders err.
+	repo := &errNotifRepoAll{
+		fakeNotificationRepo: &fakeNotificationRepo{
+			prefs: []domain.NotificationPreference{
+				{ID: uuid.New(), WorkspaceID: wsID, UserID: &userID, Channel: "in_app", Events: pq.StringArray{"comment.created"}, IsEnabled: true},
+				{ID: uuid.New(), WorkspaceID: wsID, UserID: &userID, Channel: "browser_push", Events: pq.StringArray{"comment.created"}, IsEnabled: true},
+				{ID: uuid.New(), WorkspaceID: wsID, UserID: &userID, Channel: "telegram", Events: pq.StringArray{"comment.created"}, IsEnabled: true, Config: []byte(`{"chat_id":1,"scope":"all"}`)},
+			},
+			members: map[uuid.UUID]bool{userID: true},
+		},
+		createErr:      errors.New("create notif boom"),
+		projReadersErr: errors.New("proj readers boom"),
+	}
+	tgLookup := &errTelegramTokenLookup{err: errors.New("integration lookup boom")}
+	tgClient := &errProbeTelegramClient{getMeErr: errors.New("unexpected probe failure")}
+	svc := NewNotificationService(
+		repo,
+		WithPushService(&errPushSvc{}),
+		WithTelegramService(tgClient, tgLookup, nil, nil),
+	).(*notificationService)
+
+	ev := commentEvent(wsID)
+	ev.ProjectID = &projID
+	svc.dispatch(ev)
+	_ = svc.projectReaders(ctx, ev, []uuid.UUID{userID}, map[uuid.UUID]bool{userID: true})
+
+	// 2. disableTelegramForUser GetPreferencesByWorkspace error and UpsertPreference error.
+	repo.prefsErr = errors.New("prefs load boom")
+	svc.disableTelegramForUser(ctx, wsID, userID)
+
+	repo.prefsErr = nil
+	repo.upsertErr = errors.New("upsert boom")
+	svc.disableTelegramForUser(ctx, wsID, userID)
+
+	// 3. TelegramReachable non-typed probe failure.
+	tgLookup.err = nil
+	tgLookup.cfg = &domain.IntegrationConfig{ID: uuid.New(), IsActive: true, Config: []byte(`{"bot_token":"tok"}`)}
+	ok, _ := svc.TelegramReachable(ctx, wsID)
+	assert.False(t, ok)
+}

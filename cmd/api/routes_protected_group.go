@@ -7,6 +7,8 @@ import (
 	"github.com/labstack/echo/v4"
 
 	mw "github.com/entire-vc/evc-mesh/internal/middleware"
+	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
+	"github.com/entire-vc/evc-mesh/internal/service"
 )
 
 // registerProtectedGroup builds the authenticated api group with its
@@ -37,10 +39,20 @@ func registerProtectedGroup(deps *apiDeps) {
 	// The Keep metadata probe answers in its own closed error envelope, so this is
 	// first: it must see the 401/403/404/429 the guards below produce.
 	api.Use(mw.KeepMetadataEnvelope())
+	api.Use(mw.RunnerPrivateAdmissionEnvelope())
 	api.Use(mw.ExtensionAuth(extensionActorService))
 	// A cst_ chat-session token is resolved here too (invalid = 401, no
 	// fall-through) and DualAuth then skips the request.
 	api.Use(mw.ChatSessionAuth(chatSessionService))
+	// An mpat_ personal API token is resolved here too (invalid = 401, no
+	// fall-through) and DualAuth then skips the request. UserPATGuard below
+	// pins it to its workspace and scopes.
+	deps.userAPITokenService = service.NewUserAPITokenService(
+		postgres.NewUserAPITokenRepo(db), deps.userRepo,
+		func(ctx context.Context, wsID, userID uuid.UUID) (bool, error) {
+			return mw.UserWorkspaceMembership(ctx, db, wsID, userID)
+		})
+	api.Use(mw.UserPATAuth(deps.userAPITokenService))
 	api.Use(mw.DualAuth(authService, agentService, oauthService))
 	// A viewer-role agent credential is read-only: every non-GET/HEAD request is
 	// refused here, once for the whole group, including routes with no rbac().
@@ -74,6 +86,11 @@ func registerProtectedGroup(deps *apiDeps) {
 	// guarded by construction rather than by the author remembering.
 	// Must run after WorkspaceRLS, which resolves and stores the workspace role.
 	api.Use(mw.RequireWorkspaceMemberScoped(db))
+	// A personal API token (mpat_) reaches only the workspace it is pinned to,
+	// through routes whose path names that workspace (plus a short allowlist),
+	// and only within its scopes. Inert for every other principal. After the
+	// workspace guard: it reads the workspace that guard checked.
+	api.Use(mw.UserPATGuard(db))
 	// Project membership for every route naming a task or an object of one. Those
 	// routes have no :proj_id, so without this a workspace member outside the
 	// project read and edited its tasks by id. Group-level for the same reason as

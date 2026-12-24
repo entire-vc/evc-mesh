@@ -49,8 +49,9 @@ returns the reason in the same turn.
 | `id` | uuid | |
 | `task_id`, `agent_id` | uuid | the waiting card and agent |
 | `session_id` | string ≤ 200, nullable | runner session that declared it |
-| `kind` | `card` \| `mr` \| `pipeline` \| `time` \| `decision` \| `human` \| `merge` \| `registered` \| `manual` | |
+| `kind` | `card` \| `result` \| `mr` \| `pipeline` \| `time` \| `decision` \| `human` \| `merge` \| `registered` \| `manual` | |
 | `target_task_id`, `target_condition` | uuid, dependency condition | `card`; condition defaults to `task_done` |
+| `target_task_id`, `result_name`, `result_head_sha`, `result_preview_ref`, `result_publisher_id` | uuid, string, string, string, uuid | `result`: exact frozen source binding; no dependency or target condition |
 | `criterion` | string ≤ 500 | `card` with `target_condition: artifact_published`: the result the target must publish; the edge stores the same text and the producer's evidence must name it |
 | `released_by` | `evidence` \| `closure_without_evidence` \| `target_state` | a met `card` wait: what released its edge. `closure_without_evidence` — an evidence-only condition (`access_ready`, `contract_ready`, `artifact_published`) released only because the target reached done/cancelled, the named result was never recorded |
 | `target_status`, `target_closed_by`, `target_closed_at` | string, string, timestamp | a met `card` wait: the target's status name and its latest status change (actor name, time) at the moment the wait was met — the receipt the runner words the wake from |
@@ -152,8 +153,9 @@ on the asking card, so a question needs no separate card to wake the
 addressee. Agent key only, like every `/agents/me/...` route; without one
 `401 unauthorized`.
 
-Query: `state` (optional, only `open`; any other value is `400
-validation_failed`), `limit` (1–200, default 100; a larger value is read as 200).
+Query parameters are `state` (optional, only `open`), `limit` (1–200, defaults
+to 100 and caps at 200), and `cursor` (optional, copied from the preceding
+page's `next_cursor`). Invalid cursors return `400 validation_failed`.
 
 Scope: requests whose `to_agent_id` is the caller, `state = open`, on cards that
 are not deleted (nor their project), in **the workspace the presented key
@@ -163,7 +165,13 @@ serves several workspaces lists each workspace's questions with that
 workspace's key; a key never lists another workspace's questions, and a
 revoked grant empties the list.
 
-`200` — oldest first, no cursor; `{"items": []}` when there is nothing to answer.
+A `200` response includes `items` sorted by `created_at` and then `id`, both
+ascending. Each page reapplies the scope above and starts strictly after the
+last request on the preceding page. `next_cursor` is an opaque string when
+another page exists, and JSON `null` on the last page, including an empty inbox.
+Closing an earlier request leaves the position of unread requests unchanged.
+A new request after the cursor can appear during the current pass. A new
+request before it can appear on the next pass from the beginning.
 
 ```json
 {
@@ -180,7 +188,8 @@ revoked grant empties the list.
         "workspace_id": "uuid", "status_category": "in_progress"
       }
     }
-  ]
+  ],
+  "next_cursor": null
 }
 ```
 
@@ -235,9 +244,13 @@ Common to all commands:
 
 ```json
 {
-  "on": "card | mr | pipeline | time | merge | registered | manual",
+  "on": "card | result | mr | pipeline | time | merge | registered | manual",
   "target_task_id": "uuid",            "target_condition": "task_done | shipped | deployed | accepted | artifact_published | ...",
   "criterion": "≤ 500 chars, card + artifact_published only",
+  "result_name": "exact artifact name, 1–500 chars",
+  "result_head_sha": "40 or 64 lowercase hex",
+  "result_preview_ref": "https://hostname/… | artifact:<uuid>, ≤ 2048 chars",
+  "result_publisher_id": "source assignee UUID",
   "vcs_link_id": "uuid",               "provider": "gitlab | github", "project_path": "group/project", "mr_iid": 12,
   "pipeline_id": 7001,                 "required_jobs": ["test"],
   "until": "merged | green | changed | finished",
@@ -251,7 +264,10 @@ Common to all commands:
 }
 ```
 
-Only the fields of the chosen `on` are read, with one exception: the fields
+`result` accepts only its five binding fields above and the common `session_id`,
+`turn_id`, `note`. Other fields, including null values or empty arrays, are
+`invalid_target`. Any `result_*` key on another kind is also refused, including
+null. Other kinds read their own fields, with the following exceptions: the fields
 added with `merge` and `registered` (`after_sha`, `after_pipeline_id`,
 `after_status`, `registration`, `registration_ref`) are refused with
 `invalid_target` on a kind that does not read them, never silently dropped.
@@ -271,6 +287,18 @@ Errors: `invalid_target`, `self_wait`, `already_met`, `time_out_of_bounds`,
 
 How the target is confirmed:
 
+- `result` — the source is a different, non-deleted card in the same workspace.
+  The caller must be an active workspace member with a valid checkout. Source
+  assignment must have type `agent` or `user` and exactly match
+  `result_publisher_id`. Membership, source assignment and workspace are checked
+  in the write transaction. The exact binding is stored and returned by both
+  registration and `GET /tasks/:task_id/wait?wait_id=:wait_id`, even after source
+  reassignment or wait resolution. Names and refs are not trimmed or normalized.
+  This observer creates no dependency, does not alter `parent_task_id`, and does
+  not enter the completion graph. Existing `card` cycle checks still apply.
+  Rejected registration writes no wait, outcome or comment and keeps checkout.
+  Source artifact matching and resolution belong to the compatible consumer;
+  the API does not claim that a person approved anything.
 - `card` — the card is accessible in the source workspace, or the calling
   agent has home membership/an active workspace grant in both workspaces.
   Only this typed command may create a cross-workspace `blocks` edge;
@@ -331,6 +359,9 @@ How the target is confirmed:
   baseline `after_sha` + `after_status: "opened"`. The PR is confirmed live
   from the workspace's GitHub (or a pr link of this card); merged or closed is
   `already_met`.
+  For `mr`, `merge`, and GitLab `pipeline` checks, failure to read the
+  provider settings or API token returns `503 service_unavailable` without
+  registering a wait.
 - `manual` — a passive wait a lead allowed by labelling the card
   `wake:manual`: there is no event to observe and no timer. Declared on the
   waiting card itself (`target_task_id`, when given, must be this card; it is
@@ -384,6 +415,109 @@ for `time`, `until = until_at`. Such a state is not refreshed by the runner, so
 it reads stale only after its `until`, not after the usual 15 minutes.
 A timer cannot ask anyone to act: a wait on another agent is `ask_agent`, on a
 person `ask_human` (command 8).
+
+#### Named result source and rollout
+
+The server reads existing artifacts on the bound source card and returns the
+authoritative snapshot through the receiver wait. Native consumers without
+source read may use an [exact result observer grant](result-observer-grants.md).
+`Name` must
+equal `result_name`, authenticated `UploadedBy` must equal the frozen
+`result_publisher_id`, and metadata must contain:
+
+```json
+{
+  "mesh_named_result": {
+    "version": 1,
+    "outcome": "approved | rejected",
+    "head_sha": "exact result_head_sha",
+    "preview_ref": "exact result_preview_ref",
+    "source_url": "result source URL"
+  }
+}
+```
+
+This is a transfer receipt, not a human approval. Migration
+`20261203100_named_result_waits.sql` makes reserved-envelope presence and content,
+artifact ID, task, name, uploader, uploader type, artifact type and creation time
+immutable after INSERT. Adding an envelope to old content is refused. Unrelated
+metadata enrichment, including the asynchronous TR publisher's fields, remains
+allowed. There is no public artifact metadata update route.
+
+#### Atomic named-result delivery (claim/seal v1)
+
+Exact-wait inspect of an active result observer adds `result_snapshot` with
+`version: 1`, an opaque `revision`, `outcome` (`pending`, `approved`, `rejected`,
+or `conflict`) and all exact-bound `artifacts`. Each event carries `artifact_id`,
+server-computed `digest`, `outcome` and `source_url`. Only `data` artifacts from
+the frozen authenticated publisher with a version-1 reserved envelope count.
+The digest covers immutable identity and the reserved envelope; unrelated TR
+metadata does not change it. The read fails closed above 1,000 candidate events
+for the exact binding; it never chooses from a truncated event set.
+
+The consumer persists a delivery intent before resolving:
+
+```json
+{
+  "resolution": "met",
+  "cause": "named result claimed",
+  "result_claim": {
+    "version": 1,
+    "intent_id": "consumer-generated UUID persisted before delivery",
+    "expected_revision": "exact result_snapshot.revision",
+    "receiver_session_id": "exact wait.session_id, or explicit null",
+    "binding": {
+      "target_task_id": "source UUID",
+      "result_name": "exact name",
+      "result_head_sha": "exact SHA",
+      "result_preview_ref": "exact preview reference",
+      "result_publisher_id": "frozen publisher UUID"
+    }
+  }
+}
+```
+
+POST the body to `/tasks/:task_id/waits/:wait_id/resolve`. The server checks
+the caller, receiver assignment, session, active wait and exact binding in the
+same transaction as the authoritative event read. Publication INSERT/DELETE,
+cancellation and supersede serialize with this claim. A stale revision returns
+409 without resolving; inspect and rescan. A pending snapshot cannot resolve.
+Both approved and rejected events produce `conflict` and require `invalid`;
+one outcome requires `met`. Duplicate events produce one delivery manifest.
+Free-form `met`/`cause` without a claim is refused for this kind.
+
+The existing `{wait, resolved}` response adds `wait.result_manifest` containing
+version, wait/receiver/intent/session identities, the full binding, revision,
+outcome and the exact event proofs. It is immutable. A repeat of the same intent
+and proof returns that manifest with `resolved: false`, even after subsequent
+publications or source-event deletion. A different intent or cancellation after
+sealing returns 409. Inspect of the resolved wait returns the stored manifest
+without scanning later events. A new business revision needs a new binding/wait.
+The consumer must verify the whole proof and retain its local session/generation
+CAS before restoring READY; an absent or mismatched proof never authorizes
+delivery. This receipt does not constitute a real human approval.
+
+Migration `20261203110_named_result_seal.sql` adds the manifest, serialization
+trigger and a database constraint refusing unsealed `met`, including writes
+from an old API binary. Keep this additive schema on binary rollback. Clean
+Down/Up is supported; Down with result waits or source receipts fails closed.
+
+Install and verify a compatible result consumer before deploying this API.
+The existing resolve route ends the wait, for example
+`POST /tasks/:task_id/waits/:wait_id/resolve` with
+`{"resolution":"cancelled","cause":"observer cancelled"}`. Exact-wait inspect
+retains the binding after resolution; checkout is not needed for resolution.
+
+Before operational rollback, block new wait registrations at ingress and cancel
+active result waits through the authorized resolve route. Restore the previous
+API binaries, retain the additive schema and receipts, then reopen registration.
+A clean database supports Down/Up. Down fails
+closed if any result wait (including a resolved one) or reserved artifact
+envelope exists; do not delete receipts to force schema rollback.
+Old binaries refuse new result registrations and may omit the binding from
+inspect. Keep the compatible consumer installed: it must fail closed on a
+missing binding until the new API is restored. Main-branch CI automatically
+deploys the backend, so the consumer installation gate must be met before merge.
 
 ### 2. `continue_next` — `POST /api/v1/tasks/:task_id/next`
 
@@ -461,7 +595,24 @@ kind, writes the evidence as the closing comment, resolves the caller's active
 wait as `cancelled`, and releases the checkout. Existing move gates (closing
 comment length, done-evidence on linked MRs, open subtasks) still apply and
 return their own errors. `200` — envelope with `outcome`, `released: true`.
-Errors: `missing_result_kind`, `missing_evidence`.
+Errors: `missing_result_kind`, `missing_evidence`; `400` when `to` is absent
+or not `done` / `review` (`to` is required).
+
+The evidence comment this call writes is itself the done-evidence for a card
+without VCS links: a card with no artifact, no earlier comment and no linked
+MR (a recurring `[Updates]` card after `post_project_update`, for example)
+closes to `done` in this one call, with no separate `add_comment` first. A
+linked MR that is not merged still refuses with `422 done_evidence_required`.
+For a strict review gate, a URL in either `evidence` or `evidence_links` is
+also evidence for this same call. The closing comment and transition commit
+together; a refused gate persists neither. Plain text without qualifying
+evidence still returns `422 review_evidence_required`.
+The same comment counts for a `transition_gate.require_comment` rule («Agent
+must comment before done»): it is judged as if already stored (the caller's,
+not internal), and its `evidence` text alone, without the `**Result: …**`
+header the server adds, must reach `min_comment_length` characters. A closing
+call with enough evidence needs no earlier comment; a shorter one is refused
+with `422 rule_violation` and writes nothing.
 
 ### 6. `hand_off` — `POST /api/v1/tasks/:task_id/handoff`
 
@@ -492,7 +643,7 @@ The typed form of `❓ Blocking @<person>: <question>`.
 
 ```json
 {
-  "to": "alex",
+  "to": "owner",
   "question": "≤ 2000 chars",
   "recommended_default": "one line ≤ 500: what you do if nobody answers (optional)",
   "deadline": "2026-11-12T09:00:00Z (optional, future)",

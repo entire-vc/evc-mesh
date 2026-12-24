@@ -57,7 +57,7 @@ func TestHandleMR_ClosedRedeliveryAfterUpsertFailure_OneLinkClosedOneComment(t *
 	})
 	require.NoError(t, linkRepo.Create(ctx, &domain.VCSLink{
 		ID: uuid.New(), TaskID: sibling.ID, Provider: domain.VCSProviderGitLab, LinkType: domain.VCSLinkTypePR,
-		ExternalID: "1", URL: "https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/1",
+		ExternalID: "1", URL: "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/1",
 		Status: domain.VCSLinkStatusMerged, Metadata: []byte("{}"), CreatedAt: time.Now(),
 	}))
 
@@ -70,7 +70,7 @@ func TestHandleMR_ClosedRedeliveryAfterUpsertFailure_OneLinkClosedOneComment(t *
 
 	ev := GitLabWebhookEvent{
 		Action: "open", MRIID: 314, MRTitle: "MESH-" + task.ID.String(),
-		MRURL:   "https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/314",
+		MRURL:   "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/314",
 		MRState: "opened", ProjectPath: "entire-vc/evc-mesh",
 	}
 	_, err := svc.HandleGitLabMergeRequestEvent(ctx, ev)

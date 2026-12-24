@@ -9,42 +9,26 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
+
+	"github.com/entire-vc/evc-mesh/internal/repository"
 )
 
 // Upload session kinds: what a confirmed upload becomes.
 const (
-	UploadKindDocumentAttachment = "document_attachment"
-	UploadKindArtifact           = "artifact"
+	UploadKindDocumentAttachment = repository.UploadKindDocumentAttachment
+	UploadKindArtifact           = repository.UploadKindArtifact
 )
 
 // UploadSession is one upload_sessions row: a declared two-step upload.
-type UploadSession struct {
-	ID            uuid.UUID  `db:"id"`
-	WorkspaceID   uuid.UUID  `db:"workspace_id"`
-	Kind          string     `db:"kind"`
-	TargetID      uuid.UUID  `db:"target_id"`
-	Name          string     `db:"name"`
-	MimeType      string     `db:"mime_type"`
-	ArtifactType  *string    `db:"artifact_type"`
-	SizeBytes     int64      `db:"size_bytes"`
-	SHA256        string     `db:"sha256"`
-	StagingKey    string     `db:"staging_key"`
-	CreatedBy     uuid.UUID  `db:"created_by"`
-	CreatedByType string     `db:"created_by_type"`
-	CreatedAt     time.Time  `db:"created_at"`
-	ExpiresAt     time.Time  `db:"expires_at"`
-	ConfirmedAt   *time.Time `db:"confirmed_at"`
-	ResultID      *uuid.UUID `db:"result_id"`
-	ClaimedUntil  *time.Time `db:"claimed_until"`
-	// PendingResultID is the id the result row gets; set by the first Claim.
-	PendingResultID *uuid.UUID `db:"pending_result_id"`
-}
+type UploadSession = repository.UploadSession
 
 const uploadSessionCols = `id, workspace_id, kind, target_id, name, mime_type, artifact_type, size_bytes,
 	sha256, staging_key, created_by, created_by_type, created_at, expires_at, confirmed_at, result_id, claimed_until, pending_result_id`
 
 // UploadSessionRepo stores two-step upload sessions.
 type UploadSessionRepo struct{ db *sqlx.DB }
+
+var _ repository.UploadSessionRepository = (*UploadSessionRepo)(nil)
 
 // NewUploadSessionRepo returns an UploadSessionRepo on db.
 func NewUploadSessionRepo(db *sqlx.DB) *UploadSessionRepo { return &UploadSessionRepo{db: db} }

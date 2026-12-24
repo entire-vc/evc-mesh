@@ -54,8 +54,8 @@ describe("ArtifactList — unified attachment source picker (R6)", () => {
       if (path === "/api/v1/tasks/task-1/artifacts") {
         return Promise.resolve({ items: [], total: 0 });
       }
-      if (path === "/api/v1/projects/proj-1/integrations/team-relay") {
-        return Promise.resolve({ enabled: false });
+      if (path === "/api/v1/projects/proj-1/integrations") {
+        return Promise.resolve({ integrations: [] });
       }
       if (path === "/api/v1/projects/proj-1/documents/search") {
         return Promise.resolve({
@@ -100,8 +100,8 @@ describe("ArtifactList — unified attachment source picker (R6)", () => {
       if (path === "/api/v1/tasks/task-1/artifacts") {
         return Promise.resolve({ items: [], total: 0 });
       }
-      if (path === "/api/v1/projects/proj-1/integrations/team-relay") {
-        return Promise.resolve({ enabled: true });
+      if (path === "/api/v1/projects/proj-1/integrations") {
+        return Promise.resolve({ integrations: [{ type: "team_relay", enabled: true }] });
       }
       if (path === "/api/v1/projects/proj-1/tr/search") {
         return Promise.resolve({
@@ -140,8 +140,8 @@ describe("ArtifactList — unified attachment source picker (R6)", () => {
       if (path === "/api/v1/tasks/task-1/artifacts") {
         return Promise.resolve({ items: [], total: 0 });
       }
-      if (path === "/api/v1/projects/proj-1/integrations/team-relay") {
-        return Promise.resolve({ enabled: false });
+      if (path === "/api/v1/projects/proj-1/integrations") {
+        return Promise.resolve({ integrations: [] });
       }
       return Promise.reject(new Error(`unexpected path: ${path}`));
     });

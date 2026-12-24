@@ -25,7 +25,7 @@ import (
 	"encoding/pem"
 	"flag"
 	"io"
-	"log"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
@@ -154,11 +154,13 @@ func main() {
 	secret := flag.String("secret", "", "events secret the requests are signed with")
 	flag.Parse()
 	if *secret == "" {
-		log.Fatal("keepstub: -secret is required")
+		slog.Error("keepstub: -secret is required")
+		os.Exit(1)
 	}
 	cert, err := selfSigned(*certOut)
 	if err != nil {
-		log.Fatalf("keepstub: certificate: %v", err)
+		slog.Error("keepstub: certificate failed", "error", err)
+		os.Exit(1)
 	}
 	s := &store{secret: []byte(*secret), values: map[string]string{}, version: map[string]int{}, nonces: map[string]bool{}}
 	mux := http.NewServeMux()
@@ -166,6 +168,9 @@ func main() {
 	mux.HandleFunc("POST /orgs/{org_id}/mesh/secrets/{ref}/resolve", s.resolve)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	srv := &http.Server{Addr: *addr, Handler: mux, TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}, ReadHeaderTimeout: 5 * time.Second}
-	log.Printf("keepstub: listening on https://%s", *addr)
-	log.Fatal(srv.ListenAndServeTLS("", ""))
+	slog.Info("keepstub: listening", "url", "https://"+*addr)
+	if err := srv.ListenAndServeTLS("", ""); err != nil {
+		slog.Error("keepstub: server exited", "error", err)
+		os.Exit(1)
+	}
 }

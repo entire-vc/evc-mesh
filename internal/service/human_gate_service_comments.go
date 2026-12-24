@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"regexp"
 	"strings"
 	"time"
@@ -24,6 +24,9 @@ import (
 // times in 30 minutes. A service comment carries no intent of the author, so it
 // is never a withdrawal.
 var serviceCommentPrefixes = []string{
+	// Grafana recovery comments use the ask owner's key. Their alert state
+	// ("resolved") says nothing about whether the owner's question is withdrawn.
+	"<!-- alert-member:",
 	"[fiddler]",
 	"[intake",
 	"[balancer",
@@ -36,7 +39,7 @@ var serviceCommentPrefixes = []string{
 }
 
 // isServiceComment reports whether body is machinery output (fiddler, intake,
-// balancer, no-stall, server Auto notices) rather than the author's own words.
+// balancer, no-stall, alert membership, server Auto notices) rather than the author's own words.
 func isServiceComment(body string) bool {
 	head := strings.ToLower(strings.TrimSpace(body))
 	for _, p := range serviceCommentPrefixes {
@@ -81,7 +84,7 @@ func (s *commentService) findAnswerSincePriorMarker(ctx context.Context, task *d
 	for {
 		page, err := s.commentRepo.ListByTask(ctx, taskID, repository.CommentFilter{IncludeInternal: true}, pg)
 		if err != nil {
-			log.Printf("[human-gate] WARNING: ListByTask on task %s failed during repeat-ask check: %v", taskID, err)
+			slog.Warn("human gate: ListByTask failed during repeat-ask check", "task_id", taskID, "error", err)
 			return nil
 		}
 		if page != nil {
@@ -136,7 +139,7 @@ func (s *commentService) findAnswerSincePriorMarker(ctx context.Context, task *d
 	if s.hgdRepo != nil {
 		rows, err := s.hgdRepo.ListByTask(ctx, taskID)
 		if err != nil {
-			log.Printf("[human-gate] WARNING: decision ListByTask on task %s failed during repeat-ask check: %v", taskID, err)
+			slog.Warn("human gate: decision ListByTask failed during repeat-ask check", "task_id", taskID, "error", err)
 		}
 		for _, d := range rows {
 			if !d.IsDecision() || d.RevokedAt != nil || !d.CreatedAt.After(lastMarkerAt) {
@@ -179,7 +182,7 @@ func (s *commentService) postRepeatAskNotice(ctx context.Context, task *domain.T
 		UpdatedAt: now,
 	}
 	if err := s.commentRepo.Create(ctx, sysComment); err != nil {
-		log.Printf("[human-gate] WARNING: create repeat-ask notice on task %s failed: %v", task.ID, err)
+		slog.Warn("human gate: create repeat-ask notice failed", "task_id", task.ID, "error", err)
 		return
 	}
 	if s.ctxCacheInv != nil {
@@ -189,7 +192,7 @@ func (s *commentService) postRepeatAskNotice(ctx context.Context, task *domain.T
 
 // isHoldMarkerComment reports whether body OPENS with the fleet's outcome marker
 // «⏳ WAIT …» / «↻ NEXT …». Such a line says "I keep the current state"; it is
-// never a retraction of a Pavel-ask, however many negators the prose below it
+// never a retraction of a human ask, however many negators the prose below it
 // holds ("не закрываю", "не создаётся"). Only the first non-empty line counts: a
 // marker buried in the tail of a longer comment does not make it a status line.
 func isHoldMarkerComment(body string) bool {

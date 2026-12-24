@@ -644,6 +644,7 @@
       "cancelled": "Cancelled"
     },
     "errors": {
+      "defaultReplacementRequired": "To change the default, open another status and select Default status there.",
       "nameRequired": "Name is required",
       "slugRequired": "Slug is required",
       "saveFailed": "Failed to save status"

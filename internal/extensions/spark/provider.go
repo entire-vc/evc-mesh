@@ -8,15 +8,15 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/entire-vc/evc-mesh/internal/extensions"
+	"github.com/entire-vc/evc-mesh/internal/netutil"
 )
 
 //go:embed mesh-extension.json
@@ -70,7 +70,7 @@ func New(d extensions.Deps) *Provider {
 	}
 	return &Provider{
 		BaseProvider: extensions.BaseProvider{Man: m, Conns: d.Conns, Inst: d.Inst, Allow: d.Allow},
-		HTTP:         &http.Client{Timeout: healthTimeout},
+		HTTP:         netutil.NewSafeHTTPClientFromEnv(healthTimeout),
 	}
 }
 
@@ -87,9 +87,8 @@ func (p *Provider) Validate(level extensions.Level, settings map[string]any) err
 	if raw == "" {
 		return errors.New("spark_url is required")
 	}
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("spark_url %q is not an http(s) URL", raw)
+	if _, err := netutil.ValidateHTTPURL(raw); err != nil {
+		return fmt.Errorf("spark_url %q is not an http(s) URL: %w", raw, err)
 	}
 	return nil
 }
@@ -114,11 +113,14 @@ func (p *Provider) Resolve(ctx context.Context, workspaceID uuid.UUID) (extensio
 }
 
 // Health is GET {spark_url}/health: OK on any 2xx. Spark serves no
-// /api/v1/health (404); /health is its liveness route.
+// /api/v1/health (404 on prod); /health is its liveness route.
 func (p *Provider) Health(ctx context.Context, r extensions.Resolved) extensions.HealthReport {
 	base := strings.TrimRight(URL(r), "/")
 	if base == "" {
 		return extensions.HealthReport{Message: "spark_url is not set"}
+	}
+	if _, err := netutil.ValidateHTTPURL(base); err != nil {
+		return extensions.HealthReport{Message: "bad spark_url"}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/health", http.NoBody)
 	if err != nil {
@@ -144,10 +146,10 @@ func (p *Provider) Health(ctx context.Context, r extensions.Resolved) extensions
 func (p *Provider) ResolveSparkURL(ctx context.Context, workspaceID uuid.UUID) (sparkURL, source string, ok bool) {
 	res, err := p.Resolve(ctx, workspaceID)
 	if err != nil {
-		log.Printf("[spark-integration] resolve failed for workspace %s: %v — trying instance level", workspaceID, err)
+		slog.Warn("spark resolve failed for workspace, trying instance level", "workspace_id", workspaceID, "error", err)
 		res, err = extensions.ResolveSettings(ctx, nil, p.Inst, p.Allow, workspaceID, p.Man.ID)
 		if err != nil {
-			log.Printf("[spark-integration] instance level failed: %v", err)
+			slog.Warn("spark instance level resolve failed", "error", err)
 			return "", "", false
 		}
 	}

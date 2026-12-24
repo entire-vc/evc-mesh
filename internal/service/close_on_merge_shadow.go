@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"net/url"
 
 	"github.com/google/uuid"
@@ -76,7 +76,7 @@ func (s *closeOnMergeShadowService) Sweep(ctx context.Context) (int, error) {
 				Changes: changes, CreatedAt: timeNow(),
 			}
 			if err := s.activity.Create(ctx, entry); err != nil {
-				log.Printf("[close-on-merge-shadow] task %s: %v", c.TaskID, err)
+				slog.Warn("close-on-merge shadow: create activity log failed", "task_id", c.TaskID, "error", err)
 				continue
 			}
 			pageWritten++

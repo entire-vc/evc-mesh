@@ -369,7 +369,7 @@ type TeamDirectoryAgent struct {
 	Status    AgentStatus `json:"status"`
 	AgentType AgentType   `json:"agent_type"`
 	Model     *string     `json:"model"`
-	// ShortTag is the agent's role label (Mesh an internal ticket) — see
+	// ShortTag is the agent's role label (Mesh aa1b4845) — see
 	// domain.Agent.ShortTag.
 	ShortTag           *string         `json:"short_tag"`
 	ParentAgentID      *uuid.UUID      `json:"parent_agent_id,omitempty"`
@@ -408,7 +408,7 @@ type TeamDirectoryHuman struct {
 	// Username is the @-handle, present for the same reason an agent carries
 	// Slug: the directory is what a renderer consults to decide whether an
 	// `@word` in a comment is a mention. Without it agents highlighted and
-	// people did not, so "@alex — @dana" rendered one as a mention and the
+	// people did not, so "@owner — @dana" rendered one as a mention and the
 	// other as prose even though both had been notified.
 	Username           string          `json:"username"`
 	Email              string          `json:"email"`

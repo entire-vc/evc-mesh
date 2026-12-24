@@ -18,7 +18,7 @@ import (
 // ---------------------------------------------------------------------------
 //
 // CLAUDE-communication.md §5a prescribes exactly one ask shape: the analysis, then
-// a "---" rule, then "❓ **Blocking @pavel**: …" at the tail. That shape did not arm
+// a "---" rule, then "❓ **Blocking @owner**: …" at the tail. That shape did not arm
 // human_gate when the author was the task's own assignee, because
 // isAssigneeCompletionReport scans the 500 bytes before the marker for a completion
 // keyword — and a work report reliably contains one. The card stayed feedable and the
@@ -45,7 +45,7 @@ func tailMarkerEnv(t *testing.T) (env triageTestEnv, taskID, assigneeID uuid.UUI
 	return env, taskID, assigneeID
 }
 
-const tailMarker = "❓ **Blocking @pavel**: нужно твоё решение — вариант A или вариант B?"
+const tailMarker = "❓ **Blocking @owner**: нужно твоё решение — вариант A или вариант B?"
 
 // TestEnforceBlockingTriage_TailMarkerAfterReport_ArmsGate is AC #1: bodies that all
 // carry the same live marker at the tail of an assignee-authored report, plus the
@@ -81,7 +81,7 @@ func TestEnforceBlockingTriage_TailMarkerAfterReport_ArmsGate(t *testing.T) {
 		},
 		{
 			name: "an internal ticket — tail marker after --- rule",
-			body: "## Проверил перед тем как нести Pavel'ю\n\n" +
+			body: "## Проверил перед тем как нести владельцу\n\n" +
 				"### Немедленное следствие\n\n" +
 				"`#5eed000e` (WW33 Reddit — 2 коммента в незакрытые треды) и цикл warmup-сессий " +
 				"сейчас пишут в невидимый канал. Написал туда отдельно с воспроизводимой пробой, " +
@@ -135,16 +135,16 @@ func TestEnforceBlockingTriage_TailMarkerNegativeControls(t *testing.T) {
 	}{
 		{
 			name: "marker inside a blockquote (documenting the mechanism)",
-			body: "Разбор формы маркера — вот как это пишется:\n\n> ❓ **Blocking @pavel**: пример\n\n" +
+			body: "Разбор формы маркера — вот как это пишется:\n\n> ❓ **Blocking @owner**: пример\n\n" +
 				"Это цитата шаблона, а не аск.",
 		},
 		{
 			name: "marker inside inline code",
-			body: "Пиши `❓ **Blocking @pavel**: вопрос` первой строкой — это шаблон, не аск.",
+			body: "Пиши `❓ **Blocking @owner**: вопрос` первой строкой — это шаблон, не аск.",
 		},
 		{
 			name: "marker inside a fenced block",
-			body: "Шаблон:\n\n```\n❓ **Blocking @pavel**: вопрос\n```\n\nКонец.",
+			body: "Шаблон:\n\n```\n❓ **Blocking @owner**: вопрос\n```\n\nКонец.",
 		},
 		{
 			name: "Blocking @<agent-slug> — resolves to no user",

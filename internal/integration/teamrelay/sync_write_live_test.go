@@ -16,7 +16,7 @@ import (
 // Build-tagged `live` so it never runs in CI: it needs a real agent key with
 // the write scope and it writes to a real share. Run it deliberately:
 //
-//	MESH_TR_LIVE_RELAY_URL=https://cp.tr.entire.vc \
+//	MESH_TR_LIVE_RELAY_URL=https://cp.tr.example.invalid \
 //	MESH_TR_LIVE_SHARE_ID=<share uuid> \
 //	MESH_TR_LIVE_PATH=_probe/ee1745ce-sync-write-probe.md \
 //	MESH_TR_LIVE_AGENT_KEY=<key> \

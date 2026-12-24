@@ -5,6 +5,7 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -240,4 +241,142 @@ func TestCommentRepo_ListByTask_AuthorNameJSONShape(t *testing.T) {
 		assert.True(t, ok, "author_name key must be present")
 		assert.Equal(t, displayName, val, "a valid author's real name must be untouched by the null-key fix")
 	})
+}
+
+// TestCommentRepo_EnrichedAuthorName_AllAuthorTypes verifies that the LEFT JOIN
+// implementation of commentEnrichedSelect preserves identical author_name
+// resolution across every actor_type (agent, soft-deleted agent, user with/without
+// display_name, extension with/without display_name, missing author, system)
+// across GetByID, ListByTask, and ListReplies with zero row duplication.
+func TestCommentRepo_EnrichedAuthorName_AllAuthorTypes(t *testing.T) {
+	db := testDB(t)
+	ws, proj, status := createTestProject(t, db)
+	taskRepo := NewTaskRepo(db)
+	agentRepo := NewAgentRepo(db)
+	commentRepo := NewCommentRepo(db)
+	ctx := context.Background()
+
+	taskID := createTestTaskForComments(t, taskRepo, proj.ID, status.ID)
+	base := time.Now().UTC().Truncate(time.Microsecond)
+
+	// 1. Live agent and soft-deleted agent.
+	liveAgent := &domain.Agent{
+		ID: uuid.New(), WorkspaceID: ws.ID, Name: "Live Comment Agent",
+		Slug: "live-ca-" + uuid.NewString()[:8], AgentType: domain.AgentTypeCustom,
+		Status: domain.AgentStatusOnline, APIKeyHash: "hash1", APIKeyPrefix: "pref1",
+	}
+	require.NoError(t, agentRepo.Create(ctx, liveAgent))
+
+	deletedAgent := &domain.Agent{
+		ID: uuid.New(), WorkspaceID: ws.ID, Name: "Deleted Comment Agent",
+		Slug: "del-ca-" + uuid.NewString()[:8], AgentType: domain.AgentTypeCustom,
+		Status: domain.AgentStatusOffline, APIKeyHash: "hash2", APIKeyPrefix: "pref2",
+	}
+	require.NoError(t, agentRepo.Create(ctx, deletedAgent))
+	require.NoError(t, agentRepo.Delete(ctx, deletedAgent.ID))
+
+	// 2. User with display_name, and user with empty display_name (falls back to email prefix).
+	namedUserID := createTestUser(t, db, "named-author")
+	var namedUserDisplay string
+	require.NoError(t, db.GetContext(ctx, &namedUserDisplay, "SELECT display_name FROM users WHERE id = $1", namedUserID))
+
+	blankUserID := createTestUser(t, db, "blank-author")
+	blankEmail := "localpart-" + uuid.NewString()[:8] + "@example.test"
+	_, err := db.ExecContext(ctx, "UPDATE users SET display_name = '', email = $1 WHERE id = $2", blankEmail, blankUserID)
+	require.NoError(t, err)
+	wantEmailPrefix := blankEmail[:len(blankEmail)-len("@example.test")]
+
+	// 3. Extension actors: one with display_name, one with empty display_name (falls back to extension_id).
+	extWithNameActor := uuid.New()
+	extNoNameActor := uuid.New()
+	var conn1, conn2 uuid.UUID
+	require.NoError(t, db.GetContext(ctx, &conn1, `
+		INSERT INTO integration_configs (workspace_id, provider, config, is_active)
+		VALUES ($1, $2, '{}', true) RETURNING id`, ws.ID, "ext-a-"+uuid.NewString()[:8]))
+	require.NoError(t, db.GetContext(ctx, &conn2, `
+		INSERT INTO integration_configs (workspace_id, provider, config, is_active)
+		VALUES ($1, $2, '{}', true) RETURNING id`, ws.ID, "ext-b-"+uuid.NewString()[:8]))
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO extension_actors (connection_id, workspace_id, actor_id, extension_id, display_name, token_hash, capabilities)
+		VALUES ($1, $2, $3, 'ext-named', 'Named Extension', $4, '{}'),
+		       ($5, $2, $6, 'ext-fallback-id', '', $7, '{}')`,
+		conn1, ws.ID, extWithNameActor, fmt.Sprintf("%064x", conn1[:8]),
+		conn2, extNoNameActor, fmt.Sprintf("%064x", conn2[:8]),
+	)
+	require.NoError(t, err)
+
+	strPtr := func(s string) *string { return &s }
+	cases := []struct {
+		name       string
+		authorID   uuid.UUID
+		authorType domain.ActorType
+		wantName   *string
+	}{
+		{"live agent", liveAgent.ID, domain.ActorTypeAgent, strPtr("Live Comment Agent")},
+		{"deleted agent -> nil", deletedAgent.ID, domain.ActorTypeAgent, nil},
+		{"user with display_name", namedUserID, domain.ActorTypeUser, strPtr(namedUserDisplay)},
+		{"user with blank display_name -> email prefix", blankUserID, domain.ActorTypeUser, strPtr(wantEmailPrefix)},
+		{"missing user -> nil", uuid.New(), domain.ActorTypeUser, nil},
+		{"extension with display_name", extWithNameActor, domain.ActorTypeExtension, strPtr("Named Extension")},
+		{"extension with blank display_name -> extension_id", extNoNameActor, domain.ActorTypeExtension, strPtr("ext-fallback-id")},
+		{"missing extension -> nil", uuid.New(), domain.ActorTypeExtension, nil},
+		{"system -> nil", uuid.Nil, domain.ActorTypeSystem, nil},
+	}
+
+	var rootID uuid.UUID
+	idsByCase := make(map[string]uuid.UUID, len(cases))
+	for i, tc := range cases {
+		var parentID *uuid.UUID
+		if i > 0 {
+			parentID = &rootID
+		}
+		c := &domain.Comment{
+			ID:              uuid.New(),
+			TaskID:          taskID,
+			ParentCommentID: parentID,
+			AuthorID:        tc.authorID,
+			AuthorType:      tc.authorType,
+			Body:            tc.name,
+			CreatedAt:       base.Add(time.Duration(i) * time.Second),
+			UpdatedAt:       base.Add(time.Duration(i) * time.Second),
+		}
+		require.NoError(t, commentRepo.Create(ctx, c))
+		if i == 0 {
+			rootID = c.ID
+		}
+		idsByCase[tc.name] = c.ID
+	}
+
+	// Verify GetByID for every case.
+	for _, tc := range cases {
+		got, gerr := commentRepo.GetByID(ctx, idsByCase[tc.name])
+		require.NoError(t, gerr, tc.name)
+		require.NotNil(t, got, tc.name)
+		assert.Equal(t, tc.wantName, got.AuthorName, "GetByID: %s", tc.name)
+	}
+
+	// Verify ListByTask returns exact count (no join duplication) and matching names.
+	page, err := commentRepo.ListByTask(ctx, taskID, repository.CommentFilter{}, pagination.Params{PageSize: 50})
+	require.NoError(t, err)
+	require.Equal(t, len(cases), page.TotalCount)
+	require.Len(t, page.Items, len(cases))
+	byID := make(map[uuid.UUID]domain.Comment, len(page.Items))
+	for _, item := range page.Items {
+		byID[item.ID] = item
+	}
+	for _, tc := range cases {
+		assert.Equal(t, tc.wantName, byID[idsByCase[tc.name]].AuthorName, "ListByTask: %s", tc.name)
+	}
+
+	// Verify ListReplies returns exact count and matching names.
+	replies, err := commentRepo.ListReplies(ctx, rootID)
+	require.NoError(t, err)
+	require.Len(t, replies, len(cases)-1)
+	replyByID := make(map[uuid.UUID]domain.Comment, len(replies))
+	for _, r := range replies {
+		replyByID[r.ID] = r
+	}
+	for _, tc := range cases[1:] {
+		assert.Equal(t, tc.wantName, replyByID[idsByCase[tc.name]].AuthorName, "ListReplies: %s", tc.name)
+	}
 }

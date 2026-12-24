@@ -103,13 +103,13 @@ describe("registry", () => {
   });
 
   it("core order, permission filter, picker skips unknown ids, clamp", () => {
-    // the legacy group first, then the other groups by folder name (widgets/agent-usage, agents, analytics, comms, events, initiatives, tasks)
+    // the legacy group first, then the other groups by folder name (widgets/agent-usage, agents, analytics, comms, events, initiatives, runner-quota, tasks)
     expect(CORE_WIDGETS.map((d) => d.id)).toEqual([
-      "mentions", "triage", "sessions", "agent-usage", "agents-active", "agents-status", "agents-summary", ...ANALYTICS, "my-comments", "recent-comments", "event-feed", "initiatives", "initiative", "my-tasks", "triage-queue", "task-list",
+      "mentions", "triage", "sessions", "agent-usage", "agents-active", "agents-status", "agents-summary", ...ANALYTICS, "my-comments", "recent-comments", "event-feed", "initiatives", "initiative", "runner-quota", "my-tasks", "triage-queue", "task-list",
     ]);
     const r = resolveWidgets({ settings: { widgets: ["sessions", "nope", "mentions", "sessions"] } });
     expect(r.shown.map((d) => d.id)).toEqual(["sessions", "mentions"]);
-    expect(r.available.map((d) => d.id)).toEqual(["triage", "agent-usage", "agents-active", "agents-status", "agents-summary", ...ANALYTICS, "my-comments", "recent-comments", "event-feed", "initiatives", "initiative", "my-tasks", "triage-queue", "task-list"]);
+    expect(r.available.map((d) => d.id)).toEqual(["triage", "agent-usage", "agents-active", "agents-status", "agents-summary", ...ANALYTICS, "my-comments", "recent-comments", "event-feed", "initiatives", "initiative", "runner-quota", "my-tasks", "triage-queue", "task-list"]);
     const gated = [{ ...base, requires: ["task.edit" as const] }, CORE_WIDGETS[1]!];
     expect(resolveWidgets({ registry: gated, can: () => false }).shown.map((d) => d.id)).toEqual(["triage"]);
     expect(clampSize({ w: 4, h: 3 }, { ...base, size: { ...base.size, max: { w: 2, h: 2 } } })).toEqual({ w: 2, h: 2 });

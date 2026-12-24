@@ -139,6 +139,7 @@ type recordingDocRepo struct {
 	deleted      []uuid.UUID
 	stale        []domain.Document
 	replaceErr   error
+	deleteErr    error
 	listErr      error
 	excluded     bool
 	indexableErr error
@@ -154,7 +155,7 @@ func (r *recordingDocRepo) DeleteByDocument(_ context.Context, id uuid.UUID) err
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.deleted = append(r.deleted, id)
-	return nil
+	return r.deleteErr
 }
 func (r *recordingDocRepo) ProjectIndexable(context.Context, uuid.UUID) (bool, error) {
 	return !r.excluded, r.indexableErr
@@ -307,4 +308,18 @@ func TestIndexer_ProjectLookupErrorFailsTheIndexRun(t *testing.T) {
 	err := x.Index(context.Background(), &domain.Document{ID: uuid.New()}, "x")
 	require.Error(t, err)
 	assert.Empty(t, repo.replaced)
+}
+
+func TestIndexer_IndexAsyncAndRemoveErrorLoggingPaths(t *testing.T) {
+	repo := &recordingDocRepo{replaceErr: errors.New("replace boom"), deleteErr: errors.New("delete boom")}
+	x := NewDocumentIndexer(repo, nil, nil, true)
+
+	x.IndexAsync(context.Background(), &domain.Document{ID: uuid.New(), Title: "Async"}, "body text")
+	require.Eventually(t, func() bool {
+		repo.mu.Lock()
+		defer repo.mu.Unlock()
+		return repo.replacedID != uuid.Nil
+	}, 2*time.Second, 10*time.Millisecond)
+
+	x.Remove(context.Background(), uuid.New())
 }

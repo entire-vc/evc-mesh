@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/entire-vc/evc-mesh/internal/repository"
+	"github.com/entire-vc/evc-mesh/pkg/pagination"
 )
 
 // The real-DB tests (comment_repo_test.go, build tag `integration`) cover
@@ -93,4 +94,82 @@ func TestListRecentByWorkspace_SQL(t *testing.T) {
 
 	assert.Contains(t, captured, "JOIN tasks t ON t.id = c.task_id AND t.deleted_at IS NULL")
 	assert.Contains(t, captured, "JOIN projects p ON p.id = t.project_id AND p.deleted_at IS NULL")
+}
+
+func assertCommentEnrichedJoinsSQL(t *testing.T, sqlText string) {
+	t.Helper()
+	assert.Contains(t, sqlText, "FROM comments c")
+	assert.Contains(t, sqlText, "LEFT JOIN agents a ON c.author_type = 'agent' AND a.id = c.author_id AND a.deleted_at IS NULL")
+	assert.Contains(t, sqlText, "LEFT JOIN users u ON c.author_type = 'user' AND u.id = c.author_id")
+	assert.Contains(t, sqlText, "LEFT JOIN extension_actors ea ON c.author_type = 'extension' AND ea.actor_id = c.author_id")
+	assert.NotContains(t, sqlText, "(SELECT name FROM agents")
+	assert.NotContains(t, sqlText, "(SELECT COALESCE(NULLIF(u.display_name")
+	assert.NotContains(t, sqlText, "(SELECT COALESCE(NULLIF(ea.display_name")
+}
+
+func enrichedCommentSQLMockRows() *sqlmock.Rows {
+	return sqlmock.NewRows([]string{
+		"id", "task_id", "parent_comment_id", "author_id", "author_type",
+		"body", "metadata", "system_code", "system_params", "is_internal",
+		"created_at", "updated_at", "author_name",
+	})
+}
+
+func TestCommentEnrichedQueries_UseAuthorLeftJoins(t *testing.T) {
+	runCapture := func(fn func(r *CommentRepo) error) string {
+		var captured string
+		rawDB, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(
+			sqlmock.QueryMatcherFunc(func(_, actualSQL string) error {
+				captured = actualSQL
+				return nil
+			})))
+		require.NoError(t, err)
+		defer func() { _ = rawDB.Close() }()
+
+		repo := NewCommentRepo(sqlx.NewDb(rawDB, "postgres"))
+		mock.ExpectQuery(".*").WillReturnRows(enrichedCommentSQLMockRows())
+		require.NoError(t, fn(repo))
+		require.NoError(t, mock.ExpectationsWereMet())
+		return captured
+	}
+
+	t.Run("GetByID", func(t *testing.T) {
+		sqlText := runCapture(func(r *CommentRepo) error {
+			_, err := r.GetByID(context.Background(), uuid.New())
+			return err
+		})
+		assertCommentEnrichedJoinsSQL(t, sqlText)
+		assert.Contains(t, sqlText, "WHERE c.id = $1")
+	})
+
+	t.Run("ListReplies", func(t *testing.T) {
+		sqlText := runCapture(func(r *CommentRepo) error {
+			_, err := r.ListReplies(context.Background(), uuid.New())
+			return err
+		})
+		assertCommentEnrichedJoinsSQL(t, sqlText)
+		assert.Contains(t, sqlText, "WHERE c.parent_comment_id = $1")
+	})
+
+	t.Run("ListByTask", func(t *testing.T) {
+		var queries []string
+		rawDB, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(
+			sqlmock.QueryMatcherFunc(func(_, actualSQL string) error {
+				queries = append(queries, actualSQL)
+				return nil
+			})))
+		require.NoError(t, err)
+		defer func() { _ = rawDB.Close() }()
+
+		repo := NewCommentRepo(sqlx.NewDb(rawDB, "postgres"))
+		mock.ExpectQuery(".*").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+		mock.ExpectQuery(".*").WillReturnRows(enrichedCommentSQLMockRows())
+
+		_, err = repo.ListByTask(context.Background(), uuid.New(), repository.CommentFilter{}, pagination.Params{})
+		require.NoError(t, err)
+		require.NoError(t, mock.ExpectationsWereMet())
+		require.Len(t, queries, 2)
+		assertCommentEnrichedJoinsSQL(t, queries[1])
+		assert.Contains(t, queries[1], "WHERE c.task_id = $1")
+	})
 }

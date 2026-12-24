@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"mime"
 	"net/http"
 	"regexp"
@@ -21,7 +21,6 @@ import (
 	"github.com/entire-vc/evc-mesh/internal/domain"
 	mw "github.com/entire-vc/evc-mesh/internal/middleware"
 	"github.com/entire-vc/evc-mesh/internal/repository"
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
 	"github.com/entire-vc/evc-mesh/internal/service"
 	"github.com/entire-vc/evc-mesh/internal/storage"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
@@ -69,19 +68,11 @@ type UploadStore interface {
 	Delete(ctx context.Context, key string) error
 }
 
-// uploadSessions is the session store (postgres.UploadSessionRepo).
-type uploadSessions interface {
-	Create(ctx context.Context, s *postgres.UploadSession) error
-	GetOwned(ctx context.Context, id, createdBy uuid.UUID, createdByType string) (*postgres.UploadSession, error)
-	Claim(ctx context.Context, id uuid.UUID, lease time.Duration, candidate uuid.UUID) (uuid.UUID, bool, error)
-	Release(ctx context.Context, id uuid.UUID) error
-	MarkConfirmed(ctx context.Context, id, resultID uuid.UUID) error
-}
+// uploadSessions is the session store (repository.UploadSessionRepository).
+type uploadSessions = repository.UploadSessionRepository
 
-// artifactTaskBytes reads what a task's artifacts hold (postgres.ArtifactRepo).
-type artifactTaskBytes interface {
-	TaskBytesUsed(ctx context.Context, taskID uuid.UUID) (int64, error)
-}
+// artifactTaskBytes reads what a task's artifacts hold (repository.ArtifactTaskBytesReader).
+type artifactTaskBytes = repository.ArtifactTaskBytesReader
 
 // UploadSessionHandler serves the two-step upload routes.
 type UploadSessionHandler struct {
@@ -100,13 +91,13 @@ type UploadSessionHandler struct {
 
 // UploadSessionDeps wires UploadSessionHandler.
 type UploadSessionDeps struct {
-	Sessions         *postgres.UploadSessionRepo
+	Sessions         repository.UploadSessionRepository
 	Store            UploadStore
 	Documents        repository.DocumentRepository
 	Attachments      repository.DocumentAttachmentRepository
 	AttachmentSvc    service.DocumentAttachmentService
 	ArtifactSvc      service.ArtifactService
-	TaskBytes        *postgres.ArtifactRepo
+	TaskBytes        repository.ArtifactTaskBytesReader
 	TaskSvc          taskIDResolver
 	Members          repository.WorkspaceMemberRepository
 	MaxArtifactBytes int64
@@ -204,7 +195,7 @@ func (h *UploadSessionHandler) CreateDocumentUpload(c echo.Context) error {
 	if doc == nil {
 		return handleError(c, apierror.NotFound("Document"))
 	}
-	return h.create(c, wsID, postgres.UploadKindDocumentAttachment, docID, req, limit)
+	return h.create(c, wsID, repository.UploadKindDocumentAttachment, docID, req, limit)
 }
 
 // CreateArtifactUpload is POST /tasks/:task_id/artifacts/uploads.
@@ -241,7 +232,7 @@ func (h *UploadSessionHandler) CreateArtifactUpload(c echo.Context) error {
 			used, req.SizeBytes, h.maxTask), h.maxTask))
 	}
 	req.ArtifactType = string(normalizeArtifactType(req.ArtifactType))
-	return h.create(c, wsID, postgres.UploadKindArtifact, taskID, req, h.maxArtifact)
+	return h.create(c, wsID, repository.UploadKindArtifact, taskID, req, h.maxArtifact)
 }
 
 func (h *UploadSessionHandler) create(c echo.Context, wsID uuid.UUID, kind string, target uuid.UUID,
@@ -254,13 +245,13 @@ func (h *UploadSessionHandler) create(c echo.Context, wsID uuid.UUID, kind strin
 	if callerID == uuid.Nil || (callerType != domain.ActorTypeAgent && callerType != domain.ActorTypeUser) {
 		return handleError(c, apierror.Forbidden("uploads need an agent or user credential"))
 	}
-	s := &postgres.UploadSession{
+	s := &repository.UploadSession{
 		ID: uuid.New(), WorkspaceID: wsID, Kind: kind, TargetID: target,
 		Name: req.Name, MimeType: req.MimeType, SizeBytes: req.SizeBytes, SHA256: req.SHA256,
 		CreatedBy: callerID, CreatedByType: string(callerType),
 		ExpiresAt: time.Now().Add(UploadSessionTTL).UTC(),
 	}
-	if kind == postgres.UploadKindArtifact {
+	if kind == repository.UploadKindArtifact {
 		s.ArtifactType = &req.ArtifactType
 	}
 	s.StagingKey = UploadStagingKey(wsID, s.ID)
@@ -376,7 +367,7 @@ func (h *UploadSessionHandler) Confirm(c echo.Context) error {
 
 	var body map[string]any
 	switch s.Kind {
-	case postgres.UploadKindDocumentAttachment:
+	case repository.UploadKindDocumentAttachment:
 		uploadedBy, uploadedByType := callerActor(c)
 		att, upErr := h.attachSvc.Upload(ctx, service.UploadDocumentAttachmentInput{
 			DocumentID: s.TargetID, WorkspaceID: s.WorkspaceID, Name: s.Name, MimeType: s.MimeType,
@@ -386,7 +377,7 @@ func (h *UploadSessionHandler) Confirm(c echo.Context) error {
 			return handleError(c, upErr)
 		}
 		body = documentUploadResult(s, att)
-	case postgres.UploadKindArtifact:
+	case repository.UploadKindArtifact:
 		fence, fErr := resultFenceFromRequest(c, s.TargetID)
 		if fErr != nil {
 			return handleError(c, fErr)
@@ -421,7 +412,7 @@ func (h *UploadSessionHandler) Confirm(c echo.Context) error {
 // recordWritten finishes a confirm whose result row an earlier attempt wrote
 // but did not record: it answers with the row and records it. done is false
 // when there is no such row, and the caller goes on to write it.
-func (h *UploadSessionHandler) recordWritten(c echo.Context, s *postgres.UploadSession) (done bool, err error) {
+func (h *UploadSessionHandler) recordWritten(c echo.Context, s *repository.UploadSession) (done bool, err error) {
 	if s.PendingResultID == nil {
 		return false, nil
 	}
@@ -442,20 +433,20 @@ func (h *UploadSessionHandler) recordWritten(c echo.Context, s *postgres.UploadS
 // the confirm: the row is written and pending_result_id, fixed when the lease
 // was taken, already links the session to it, so every later confirm answers
 // with that row (recordWritten) and tries the record again.
-func (h *UploadSessionHandler) markConfirmed(ctx context.Context, s *postgres.UploadSession, resultID uuid.UUID) {
+func (h *UploadSessionHandler) markConfirmed(ctx context.Context, s *repository.UploadSession, resultID uuid.UUID) {
 	cctx, cancel := detached(ctx)
 	defer cancel()
 	if err := h.sessions.MarkConfirmed(cctx, s.ID, resultID); err != nil {
-		log.Printf("upload %s: record confirmed result %s: %v", s.ID, resultID, err)
+		slog.Warn("upload record confirmed result failed", "upload_id", s.ID, "result_id", resultID, "error", err)
 	}
 }
 
 // release drops this confirm's lease unless the session was confirmed.
-func (h *UploadSessionHandler) release(ctx context.Context, s *postgres.UploadSession) {
+func (h *UploadSessionHandler) release(ctx context.Context, s *repository.UploadSession) {
 	cctx, cancel := detached(ctx)
 	defer cancel()
 	if err := h.sessions.Release(cctx, s.ID); err != nil {
-		log.Printf("upload %s: release confirm lease: %v", s.ID, err)
+		slog.Warn("upload release confirm lease failed", "upload_id", s.ID, "error", err)
 	}
 }
 
@@ -470,7 +461,7 @@ func detached(ctx context.Context) (context.Context, context.CancelFunc) {
 // actor may still write to the upload's target: an agent key bound to its
 // workspace or a user whose role there still grants uploads, and in both cases
 // access to the target's project now, not when the upload was declared.
-func (h *UploadSessionHandler) authorizeConfirm(c echo.Context, s *postgres.UploadSession) *apierror.Error {
+func (h *UploadSessionHandler) authorizeConfirm(c echo.Context, s *repository.UploadSession) *apierror.Error {
 	if mw.IsAgent(c) {
 		ws, err := mw.GetAgentAuthWorkspaceID(c)
 		if err != nil || ws != s.WorkspaceID {
@@ -494,11 +485,11 @@ func (h *UploadSessionHandler) authorizeConfirm(c echo.Context, s *postgres.Uplo
 	// and the session's is the one just checked.
 	c.Set(mw.ContextKeyWorkspaceID, s.WorkspaceID)
 	switch s.Kind {
-	case postgres.UploadKindArtifact:
+	case repository.UploadKindArtifact:
 		if !mw.MayAccessTask(c, s.TargetID) {
 			return apierror.Forbidden("not a member of this task's project")
 		}
-	case postgres.UploadKindDocumentAttachment:
+	case repository.UploadKindDocumentAttachment:
 		doc, err := h.documents.GetByIDInWorkspace(c.Request().Context(), s.TargetID, s.WorkspaceID)
 		if err != nil {
 			return apierror.InternalError("could not load the document")
@@ -519,7 +510,7 @@ func (h *UploadSessionHandler) authorizeConfirm(c echo.Context, s *postgres.Uplo
 // the ETag both reads are pinned to. A refusal for bytes that cannot become
 // the declared file removes the staged object; the session stays open until
 // it expires, so the caller may PUT again and confirm again.
-func (h *UploadSessionHandler) verifyStaged(ctx context.Context, s *postgres.UploadSession) (string, *apierror.Error) {
+func (h *UploadSessionHandler) verifyStaged(ctx context.Context, s *repository.UploadSession) (string, *apierror.Error) {
 	info, err := h.store.StatObjectInfo(ctx, s.StagingKey)
 	if errors.Is(err, storage.ErrNotFound) {
 		return "", uploadRefusal(http.StatusConflict, "upload_not_received",
@@ -571,28 +562,28 @@ func (h *UploadSessionHandler) verifyStaged(ctx context.Context, s *postgres.Upl
 }
 
 // dropStaged removes the staged object, on a context of its own.
-func (h *UploadSessionHandler) dropStaged(ctx context.Context, s *postgres.UploadSession) {
+func (h *UploadSessionHandler) dropStaged(ctx context.Context, s *repository.UploadSession) {
 	cctx, cancel := detached(ctx)
 	defer cancel()
 	if err := h.store.Delete(cctx, s.StagingKey); err != nil && !errors.Is(err, storage.ErrNotFound) {
-		log.Printf("upload %s: delete staged object: %v", s.ID, err)
+		slog.Warn("upload delete staged object failed", "upload_id", s.ID, "error", err)
 	}
 }
 
-func (h *UploadSessionHandler) expired(c echo.Context, s *postgres.UploadSession) error {
+func (h *UploadSessionHandler) expired(c echo.Context, s *repository.UploadSession) error {
 	h.dropStaged(c.Request().Context(), s)
 	return handleError(c, uploadRefusal(http.StatusGone, "upload_expired",
 		"the upload expired; declare it again", map[string]any{"expires_at": s.ExpiresAt}))
 }
 
 // replay answers a repeated confirm with the row the first one wrote.
-func (h *UploadSessionHandler) replay(c echo.Context, s *postgres.UploadSession) error {
+func (h *UploadSessionHandler) replay(c echo.Context, s *repository.UploadSession) error {
 	body, found, apiErr := h.resultBody(c.Request().Context(), s, *s.ResultID)
 	if apiErr != nil {
 		return handleError(c, apiErr)
 	}
 	if !found {
-		if s.Kind == postgres.UploadKindArtifact {
+		if s.Kind == repository.UploadKindArtifact {
 			return handleError(c, apierror.NotFound("Artifact"))
 		}
 		return handleError(c, apierror.NotFound("Attachment"))
@@ -602,9 +593,9 @@ func (h *UploadSessionHandler) replay(c echo.Context, s *postgres.UploadSession)
 
 // resultBody loads the row an upload became and renders the confirm answer;
 // found is false when there is no live row with that id.
-func (h *UploadSessionHandler) resultBody(ctx context.Context, s *postgres.UploadSession, resultID uuid.UUID) (body map[string]any, found bool, apiErr *apierror.Error) {
+func (h *UploadSessionHandler) resultBody(ctx context.Context, s *repository.UploadSession, resultID uuid.UUID) (body map[string]any, found bool, apiErr *apierror.Error) {
 	switch s.Kind {
-	case postgres.UploadKindDocumentAttachment:
+	case repository.UploadKindDocumentAttachment:
 		att, err := h.attachments.GetByIDInWorkspace(ctx, resultID, s.WorkspaceID)
 		if err != nil {
 			return nil, false, apierror.InternalError("could not load the attachment")
@@ -613,7 +604,7 @@ func (h *UploadSessionHandler) resultBody(ctx context.Context, s *postgres.Uploa
 			return nil, false, nil
 		}
 		return documentUploadResult(s, att), true, nil
-	case postgres.UploadKindArtifact:
+	case repository.UploadKindArtifact:
 		art, err := h.artifactSvc.GetByIDInWorkspace(ctx, resultID, s.WorkspaceID)
 		var ae *apierror.Error
 		if errors.As(err, &ae) && ae.Code == http.StatusNotFound {
@@ -627,10 +618,10 @@ func (h *UploadSessionHandler) resultBody(ctx context.Context, s *postgres.Uploa
 	return nil, false, apierror.InternalError("unknown upload kind")
 }
 
-func documentUploadResult(s *postgres.UploadSession, att *domain.DocumentAttachment) map[string]any {
+func documentUploadResult(s *repository.UploadSession, att *domain.DocumentAttachment) map[string]any {
 	path := "/api/v1/document-attachments/" + att.ID.String() + "/download?disposition=inline"
 	return map[string]any{
-		"kind":           postgres.UploadKindDocumentAttachment,
+		"kind":           repository.UploadKindDocumentAttachment,
 		"attachment_id":  att.ID,
 		"document_id":    att.DocumentID,
 		"name":           att.Name,
@@ -643,10 +634,10 @@ func documentUploadResult(s *postgres.UploadSession, att *domain.DocumentAttachm
 	}
 }
 
-func artifactUploadResult(s *postgres.UploadSession, art *domain.Artifact) map[string]any {
+func artifactUploadResult(s *repository.UploadSession, art *domain.Artifact) map[string]any {
 	path := "/api/v1/artifacts/" + art.ID.String() + "/download?disposition=inline"
 	return map[string]any{
-		"kind":           postgres.UploadKindArtifact,
+		"kind":           repository.UploadKindArtifact,
 		"artifact_id":    art.ID,
 		"task_id":        art.TaskID,
 		"name":           art.Name,

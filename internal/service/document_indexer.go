@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -117,7 +117,7 @@ func (x *DocumentIndexer) Index(ctx context.Context, doc *domain.Document, body 
 		}
 		vecs, err := embedWithRetry(ctx, x.embedder, texts)
 		if err != nil || len(vecs) != len(pieces) {
-			log.Printf("[doc-index] embed failed for document %s, indexing BM25-only: %v", doc.ID, err)
+			slog.Warn("doc index: embed failed, indexing BM25-only", "doc_id", doc.ID, "error", err)
 		} else {
 			model := x.embedder.Model()
 			for i, v := range vecs {
@@ -144,7 +144,7 @@ func (x *DocumentIndexer) IndexAsync(ctx context.Context, doc *domain.Document, 
 		ictx, cancel := context.WithTimeout(bg, 2*time.Minute)
 		defer cancel()
 		if err := x.Index(ictx, &d, body); err != nil {
-			log.Printf("[doc-index] index document %s failed: %v", d.ID, err)
+			slog.Warn("doc index: index document failed", "doc_id", d.ID, "error", err)
 		}
 	}()
 }
@@ -156,7 +156,7 @@ func (x *DocumentIndexer) Remove(ctx context.Context, documentID uuid.UUID) {
 		return
 	}
 	if err := x.repo.DeleteByDocument(ctx, documentID); err != nil {
-		log.Printf("[doc-index] remove chunks of %s failed: %v", documentID, err)
+		slog.Warn("doc index: remove chunks failed", "doc_id", documentID, "error", err)
 	}
 }
 
@@ -194,7 +194,7 @@ func (x *DocumentIndexer) Backfill(ctx context.Context, wsID uuid.UUID, projID *
 		d := &docs[i]
 		rc, dlErr := x.store.Download(ctx, d.StorageKey)
 		if dlErr != nil {
-			log.Printf("[doc-index] backfill: download %s: %v", d.ID, dlErr)
+			slog.Warn("doc index: backfill download failed", "doc_id", d.ID, "error", dlErr)
 			res.Failed++
 			continue
 		}
@@ -205,7 +205,7 @@ func (x *DocumentIndexer) Backfill(ctx context.Context, wsID uuid.UUID, projID *
 			continue
 		}
 		if idxErr := x.Index(ctx, d, string(b)); idxErr != nil {
-			log.Printf("[doc-index] backfill: index %s: %v", d.ID, idxErr)
+			slog.Warn("doc index: backfill index failed", "doc_id", d.ID, "error", idxErr)
 			res.Failed++
 			continue
 		}

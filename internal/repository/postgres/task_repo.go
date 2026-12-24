@@ -14,6 +14,7 @@ import (
 	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
 
+	"github.com/entire-vc/evc-mesh/internal/config"
 	"github.com/entire-vc/evc-mesh/internal/domain"
 	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/actorctx"
@@ -47,11 +48,11 @@ func searchMode(raw string) (mode, cleanInput string) {
 
 // ErrCheckoutConflict is returned when AtomicCheckout finds the task is already
 // checked out by a different agent and the lock has not yet expired.
-var ErrCheckoutConflict = errors.New("task is already checked out")
+var ErrCheckoutConflict = repository.ErrCheckoutConflict
 
 // ErrInvalidCheckoutToken is returned when ReleaseCheckout or ExtendCheckout
 // is called with a token that does not match the stored checkout_token.
-var ErrInvalidCheckoutToken = errors.New("invalid checkout token")
+var ErrInvalidCheckoutToken = repository.ErrInvalidCheckoutToken
 
 // FalseOpenStaleDays is how many days an umbrella's own content (its
 // updated_at, its newest comment) must have sat untouched before the
@@ -445,7 +446,9 @@ func taskRowsToSlice(rows []taskRow) []domain.Task {
 
 // TaskRepo implements repository.TaskRepository with PostgreSQL.
 type TaskRepo struct {
-	db *sqlx.DB
+	db               *sqlx.DB
+	tenantDB         *sqlx.DB
+	prechangeStorage prechangeArtifactStorage
 	// defaultGateTimeoutHours is ArmHumanGate's auto-deadline window.
 	// Zero (the zero value, and every one of NewTaskRepo's 60+
 	// existing call sites that never call SetDefaultGateTimeoutHours) means
@@ -455,7 +458,8 @@ type TaskRepo struct {
 	// existing wide-fanout constructor in this codebase (e.g.
 	// AgentServiceConfigurable): changing NewTaskRepo's signature would touch
 	// every call site instead of just cmd/api/main.go.
-	defaultGateTimeoutHours int
+	defaultGateTimeoutHours    int
+	backlogPromotionHoldLabels map[string]struct{}
 }
 
 // NewTaskRepo creates a new TaskRepo.
@@ -463,9 +467,19 @@ func NewTaskRepo(db *sqlx.DB) *TaskRepo {
 	return &TaskRepo{db: db}
 }
 
+// WithTenantDB configures the non-owner tenant database pool for workspace-scoped
+// queries. When nil or equal to the primary pool, queries execute on db.
+func (r *TaskRepo) WithTenantDB(tenantDB *sqlx.DB) *TaskRepo {
+	if r == nil {
+		return nil
+	}
+	r.tenantDB = tenantDB
+	return r
+}
+
 // DefaultGateTimeoutHours is the auto-deadline window used when nobody has
-// configured HUMAN_GATE_DEFAULT_TIMEOUT_H (Alex decision 2026-09-06, task
-// an internal ticket: 24h, not the original 72h spec).
+// configured HUMAN_GATE_DEFAULT_TIMEOUT_H (policy decision 2026-09-06, task
+// 24h, not the original 72h spec).
 const DefaultGateTimeoutHours = 24
 
 // SetDefaultGateTimeoutHours wires the configured default-on-timeout window
@@ -474,6 +488,13 @@ const DefaultGateTimeoutHours = 24
 // in cmd/api/main.go, and every test) leaves the built-in default in effect.
 func (r *TaskRepo) SetDefaultGateTimeoutHours(hours int) {
 	r.defaultGateTimeoutHours = hours
+}
+
+// SetBacklogPromotionConfig wires deployment-specific hold labels
+// (MESH_BACKLOG_PASSIVE_WAIT_LABELS, MESH_BACKLOG_HUMAN_GATE_LABELS,
+// MESH_BACKLOG_NO_PROMOTE_LABELS) into parked-wait snapshot validation.
+func (r *TaskRepo) SetBacklogPromotionConfig(cfg config.BacklogPromotionConfig) {
+	r.backlogPromotionHoldLabels = normalizeBacklogHoldLabels(cfg)
 }
 
 // defaultGateTimeoutHoursOrDefault is nil-safe in the sense that mirrors the
@@ -646,14 +667,24 @@ func (r *TaskRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Task, err
 	q := `SELECT ` + taskBaseColsNoAlias + `, ` + taskComputedCols + `
 		FROM tasks WHERE id = $1 AND deleted_at IS NULL`
 	var row taskRow
+	var notFound bool
 	dbStart := time.Now()
-	err := r.db.GetContext(ctx, &row, q, id)
+	err := runTenantQuery(ctx, r.db, r.tenantDB, func(qCtx context.Context, qRunner dbQueryer) error {
+		if getErr := qRunner.GetContext(qCtx, &row, q, id); getErr != nil {
+			if errors.Is(getErr, sql.ErrNoRows) {
+				notFound = true
+				return nil
+			}
+			return getErr
+		}
+		return nil
+	})
 	pkgmetrics.RecordDBQuery("task.get", time.Since(dbStart))
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
-		}
 		return nil, err
+	}
+	if notFound {
+		return nil, nil
 	}
 	t := row.toDomain()
 	return &t, nil
@@ -665,7 +696,9 @@ func (r *TaskRepo) GetByShortID(ctx context.Context, prefix string) (*domain.Tas
 	q := `SELECT ` + taskBaseColsNoAlias + `, ` + taskComputedCols + `
 		FROM tasks WHERE id::text LIKE $1 AND deleted_at IS NULL LIMIT 2`
 	var rows []taskRow
-	if err := r.db.SelectContext(ctx, &rows, q, prefix+"%"); err != nil {
+	if err := runTenantQuery(ctx, r.db, r.tenantDB, func(qCtx context.Context, qRunner dbQueryer) error {
+		return qRunner.SelectContext(qCtx, &rows, q, prefix+"%")
+	}); err != nil {
 		return nil, err
 	}
 	if len(rows) == 0 {
@@ -752,11 +785,6 @@ func (r *TaskRepo) Search(ctx context.Context, workspaceID uuid.UUID, filter rep
 	where := "WHERE " + joinAnd(conditions)
 
 	countQ := fmt.Sprintf(`SELECT COUNT(t.id) FROM tasks t INNER JOIN projects p ON p.id = t.project_id %s`, where)
-	var totalCount int
-	if err := r.db.GetContext(ctx, &totalCount, countQ, args...); err != nil {
-		return nil, err
-	}
-
 	dataQ := fmt.Sprintf(`SELECT t.id, t.version, t.input_revision, t.project_id, t.status_id, t.title, t.description,
 		t.assignee_id, t.assignee_type, t.priority, t.parent_task_id, t.position, t.human_gate,
 		t.due_date, t.start_after, t.start_after_origin, t.start_after_receipt_id, t.estimated_hours, t.custom_fields, t.labels,
@@ -767,8 +795,15 @@ func (r *TaskRepo) Search(ctx context.Context, workspaceID uuid.UUID, filter rep
 		FROM tasks t INNER JOIN projects p ON p.id = t.project_id
 		%s %s LIMIT $%d OFFSET $%d`, where, order, argIdx, argIdx+1)
 	args = append(args, pg.Limit(), pg.Offset())
+	countArgs := args[:len(args)-2]
+	var totalCount int
 	var rows []taskRow
-	if err := r.db.SelectContext(ctx, &rows, dataQ, args...); err != nil {
+	if err := runExplicitWorkspaceQuery(ctx, r.db, r.tenantDB, workspaceID, func(qCtx context.Context, qRunner dbQueryer) error {
+		if getErr := qRunner.GetContext(qCtx, &totalCount, countQ, countArgs...); getErr != nil {
+			return getErr
+		}
+		return qRunner.SelectContext(qCtx, &rows, dataQ, args...)
+	}); err != nil {
 		return nil, err
 	}
 
@@ -890,7 +925,7 @@ func (r *TaskRepo) Update(ctx context.Context, task *domain.Task) error {
 // a soft gate alive forever, the latch shape of an internal ticket.
 //
 // gate_deadline auto-defaults to armed_at + the configured default-on-timeout window
-// (an internal ticket; Alex decision 2026-09-06 set this to 24h — see
+// (policy decision 2026-09-06 set this to 24h — see
 // TaskRepo.defaultGateTimeoutHoursOrDefault, HUMAN_GATE_DEFAULT_TIMEOUT_H) when the
 // caller left it nil — but ONLY when there is a stated recommended_default to apply at
 // that deadline (an ask with no default cannot time out, matching
@@ -1301,6 +1336,12 @@ func (r *TaskRepo) Delete(ctx context.Context, id uuid.UUID) error {
 
 func (r *TaskRepo) List(ctx context.Context, projectID uuid.UUID, filter repository.TaskFilter, pg pagination.Params) (*pagination.Page[domain.Task], error) {
 	pg.NormalizeWithDefaultSort("updated_at", "desc")
+	if pg.Cursor != "" {
+		return r.readTaskSnapshot(ctx, projectID, filter, pg)
+	}
+	if pg.Snapshot && pg.Page != 1 {
+		return nil, apierror.BadRequest("start a task list snapshot on page 1; continue with cursor")
+	}
 
 	args := []interface{}{projectID} // $1
 	conditions := []string{"project_id = $1", "deleted_at IS NULL"}
@@ -1430,25 +1471,48 @@ func (r *TaskRepo) List(ctx context.Context, projectID uuid.UUID, filter reposit
 		"due_date":   "due_date",
 	}, "updated_at") + ", tasks.id ASC"
 
-	// Count
-	countQ := fmt.Sprintf(`SELECT COUNT(*) FROM tasks %s`, where)
-	var totalCount int
-	dbStart := time.Now()
-	if err := r.db.GetContext(ctx, &totalCount, countQ, args...); err != nil {
-		pkgmetrics.RecordDBQuery("task.list_count", time.Since(dbStart))
-		return nil, err
+	// Snapshot materialization is one SELECT, so membership, sort keys and
+	// computed fields all come from the same PostgreSQL statement snapshot.
+	if pg.Snapshot {
+		dataQ := fmt.Sprintf(`SELECT `+taskBaseColsNoAlias+`, `+taskComputedCols+` FROM tasks %s %s LIMIT %d`, where, order, maxTaskSnapshotItems+1)
+		var page *pagination.Page[domain.Task]
+		if err := runTenantQuery(ctx, r.db, r.tenantDB, func(qCtx context.Context, qRunner dbQueryer) error {
+			var rows []taskRow
+			if selErr := qRunner.SelectContext(qCtx, &rows, dataQ, args...); selErr != nil {
+				return selErr
+			}
+			var snapErr error
+			page, snapErr = r.saveTaskSnapshot(qCtx, qRunner, projectID, filter, pg, taskRowsToSlice(rows))
+			return snapErr
+		}); err != nil {
+			return nil, err
+		}
+		return page, nil
 	}
-	pkgmetrics.RecordDBQuery("task.list_count", time.Since(dbStart))
 
-	// Data — use enriched select to populate computed fields in a single query.
+	// Count and data queries share a single tenant-scoped transaction when active.
+	countQ := fmt.Sprintf(`SELECT COUNT(*) FROM tasks %s`, where)
 	dataQ := fmt.Sprintf(`SELECT `+taskBaseColsNoAlias+`, `+taskComputedCols+` FROM tasks %s %s %s`, where, order, paginationClause(pg))
+	var totalCount int
 	var rows []taskRow
-	dbStart = time.Now()
-	if err := r.db.SelectContext(ctx, &rows, dataQ, args...); err != nil {
+	if err := runTenantQuery(ctx, r.db, r.tenantDB, func(qCtx context.Context, qRunner dbQueryer) error {
+		dbStart := time.Now()
+		if getErr := qRunner.GetContext(qCtx, &totalCount, countQ, args...); getErr != nil {
+			pkgmetrics.RecordDBQuery("task.list_count", time.Since(dbStart))
+			return getErr
+		}
+		pkgmetrics.RecordDBQuery("task.list_count", time.Since(dbStart))
+
+		dbStart = time.Now()
+		if selErr := qRunner.SelectContext(qCtx, &rows, dataQ, args...); selErr != nil {
+			pkgmetrics.RecordDBQuery("task.list", time.Since(dbStart))
+			return selErr
+		}
 		pkgmetrics.RecordDBQuery("task.list", time.Since(dbStart))
+		return nil
+	}); err != nil {
 		return nil, err
 	}
-	pkgmetrics.RecordDBQuery("task.list", time.Since(dbStart))
 
 	return pagination.NewPage(taskRowsToSlice(rows), totalCount, pg), nil
 }
@@ -1506,32 +1570,37 @@ func (r *TaskRepo) ListByAssignee(
 
 	where := "WHERE " + joinAnd(conditions)
 
-	total := 0
-	if filter.Limit > 0 {
-		dbStart := time.Now()
-		if err := r.db.GetContext(ctx, &total,
-			`SELECT COUNT(*) FROM tasks `+where, args...); err != nil {
-			pkgmetrics.RecordDBQuery("task.list_by_assignee_count", time.Since(dbStart))
-			return nil, 0, err
-		}
-		pkgmetrics.RecordDBQuery("task.list_by_assignee_count", time.Since(dbStart))
-	}
-
 	q := `SELECT ` + taskBaseColsNoAlias + `, ` + taskComputedCols + `
 		FROM tasks ` + where + `
 		ORDER BY created_at ASC`
+	countArgs := args
+	dataArgs := args
 	if filter.Limit > 0 {
-		args = append(args, filter.Limit)
-		q += fmt.Sprintf(" LIMIT $%d", len(args))
+		dataArgs = append(append([]any{}, args...), filter.Limit)
+		q += fmt.Sprintf(" LIMIT $%d", len(dataArgs))
 	}
 
+	total := 0
 	var rows []taskRow
-	dbStart := time.Now()
-	if err := r.db.SelectContext(ctx, &rows, q, args...); err != nil {
+	if err := runExplicitWorkspaceQuery(ctx, r.db, r.tenantDB, workspaceID, func(qCtx context.Context, qRunner dbQueryer) error {
+		if filter.Limit > 0 {
+			dbStart := time.Now()
+			if getErr := qRunner.GetContext(qCtx, &total, `SELECT COUNT(*) FROM tasks `+where, countArgs...); getErr != nil {
+				pkgmetrics.RecordDBQuery("task.list_by_assignee_count", time.Since(dbStart))
+				return getErr
+			}
+			pkgmetrics.RecordDBQuery("task.list_by_assignee_count", time.Since(dbStart))
+		}
+		dbStart := time.Now()
+		if selErr := qRunner.SelectContext(qCtx, &rows, q, dataArgs...); selErr != nil {
+			pkgmetrics.RecordDBQuery("task.list_by_assignee", time.Since(dbStart))
+			return selErr
+		}
 		pkgmetrics.RecordDBQuery("task.list_by_assignee", time.Since(dbStart))
+		return nil
+	}); err != nil {
 		return nil, 0, err
 	}
-	pkgmetrics.RecordDBQuery("task.list_by_assignee", time.Since(dbStart))
 
 	tasks := taskRowsToSlice(rows)
 	if filter.Limit <= 0 {
@@ -1546,7 +1615,9 @@ func (r *TaskRepo) ListSubtasks(ctx context.Context, parentTaskID uuid.UUID) ([]
 		WHERE parent_task_id = $1 AND deleted_at IS NULL
 		ORDER BY position ASC, created_at ASC`
 	var rows []taskRow
-	if err := r.db.SelectContext(ctx, &rows, q, parentTaskID); err != nil {
+	if err := runTenantQuery(ctx, r.db, r.tenantDB, func(qCtx context.Context, qRunner dbQueryer) error {
+		return qRunner.SelectContext(qCtx, &rows, q, parentTaskID)
+	}); err != nil {
 		return nil, err
 	}
 	return taskRowsToSlice(rows), nil
@@ -1564,12 +1635,14 @@ func (r *TaskRepo) CountByStatus(ctx context.Context, projectID uuid.UUID) (map[
 		Cnt      int       `db:"cnt"`
 	}
 	var rows []row
-	if err := r.db.SelectContext(ctx, &rows, q, projectID); err != nil {
+	if err := runTenantQuery(ctx, r.db, r.tenantDB, func(qCtx context.Context, qRunner dbQueryer) error {
+		return qRunner.SelectContext(qCtx, &rows, q, projectID)
+	}); err != nil {
 		return nil, err
 	}
 	result := make(map[uuid.UUID]int, len(rows))
-	for _, r := range rows {
-		result[r.StatusID] = r.Cnt
+	for _, rw := range rows {
+		result[rw.StatusID] = rw.Cnt
 	}
 	return result, nil
 }
@@ -1588,12 +1661,14 @@ func (r *TaskRepo) CountByStatusCategory(ctx context.Context, projectID uuid.UUI
 		Cnt      int                   `db:"cnt"`
 	}
 	var rows []row
-	if err := r.db.SelectContext(ctx, &rows, q, projectID); err != nil {
+	if err := runTenantQuery(ctx, r.db, r.tenantDB, func(qCtx context.Context, qRunner dbQueryer) error {
+		return qRunner.SelectContext(qCtx, &rows, q, projectID)
+	}); err != nil {
 		return nil, err
 	}
 	result := make(map[domain.StatusCategory]int, len(rows))
-	for _, r := range rows {
-		result[r.Category] = r.Cnt
+	for _, rw := range rows {
+		result[rw.Category] = rw.Cnt
 	}
 	return result, nil
 }
@@ -1613,11 +1688,6 @@ func (r *TaskRepo) ListByStatusCategory(ctx context.Context, workspaceID uuid.UU
 		  AND t.deleted_at IS NULL
 		  AND p.deleted_at IS NULL
 	`
-	var totalCount int
-	if err := r.db.GetContext(ctx, &totalCount, countQ, workspaceID, category); err != nil {
-		return nil, err
-	}
-
 	dataQ := `SELECT t.id, t.version, t.input_revision, t.project_id, t.status_id, t.title, t.description,
 		t.assignee_id, t.assignee_type, t.priority, t.parent_task_id, t.position,
 		t.due_date, t.start_after, t.start_after_origin, t.start_after_receipt_id, t.estimated_hours, t.custom_fields, t.labels,
@@ -1633,8 +1703,14 @@ func (r *TaskRepo) ListByStatusCategory(ctx context.Context, workspaceID uuid.UU
 		  AND p.deleted_at IS NULL
 		ORDER BY t.created_at DESC
 		LIMIT $3 OFFSET $4`
+	var totalCount int
 	var rows []taskRow
-	if err := r.db.SelectContext(ctx, &rows, dataQ, workspaceID, category, pg.Limit(), pg.Offset()); err != nil {
+	if err := runExplicitWorkspaceQuery(ctx, r.db, r.tenantDB, workspaceID, func(qCtx context.Context, qRunner dbQueryer) error {
+		if getErr := qRunner.GetContext(qCtx, &totalCount, countQ, workspaceID, category); getErr != nil {
+			return getErr
+		}
+		return qRunner.SelectContext(qCtx, &rows, dataQ, workspaceID, category, pg.Limit(), pg.Offset())
+	}); err != nil {
 		return nil, err
 	}
 
@@ -2046,11 +2122,6 @@ func (r *TaskRepo) ListByUserActive(ctx context.Context, workspaceID, userID uui
 		  AND ts.category NOT IN ('done', 'cancelled')
 		  AND t.deleted_at IS NULL
 		  AND p.deleted_at IS NULL`
-	var totalCount int
-	if err := r.db.GetContext(ctx, &totalCount, countQ, workspaceID, userID); err != nil {
-		return nil, err
-	}
-
 	dataQ := `SELECT t.id, t.version, t.input_revision, t.project_id, t.status_id, t.title, t.description,
 		t.assignee_id, t.assignee_type, t.priority, t.parent_task_id, t.position,
 		t.due_date, t.start_after, t.start_after_origin, t.start_after_receipt_id, t.estimated_hours, t.custom_fields, t.labels,
@@ -2068,8 +2139,14 @@ func (r *TaskRepo) ListByUserActive(ctx context.Context, workspaceID, userID uui
 		  AND p.deleted_at IS NULL
 		ORDER BY t.updated_at DESC, t.id ASC
 		LIMIT $3 OFFSET $4`
+	var totalCount int
 	var rows []taskRow
-	if err := r.db.SelectContext(ctx, &rows, dataQ, workspaceID, userID, pg.Limit(), pg.Offset()); err != nil {
+	if err := runExplicitWorkspaceQuery(ctx, r.db, r.tenantDB, workspaceID, func(qCtx context.Context, qRunner dbQueryer) error {
+		if getErr := qRunner.GetContext(qCtx, &totalCount, countQ, workspaceID, userID); getErr != nil {
+			return getErr
+		}
+		return qRunner.SelectContext(qCtx, &rows, dataQ, workspaceID, userID, pg.Limit(), pg.Offset())
+	}); err != nil {
 		return nil, err
 	}
 	return pagination.NewPage(taskRowsToSlice(rows), totalCount, pg), nil
@@ -2094,7 +2171,9 @@ func (r *TaskRepo) ListOpenByRecurringScheduleID(ctx context.Context, scheduleID
 		  AND ts.category NOT IN ('done', 'cancelled')
 		ORDER BY t.created_at ASC`
 	var rows []taskRow
-	if err := r.db.SelectContext(ctx, &rows, q, scheduleID, exceptTaskID); err != nil {
+	if err := runTenantQuery(ctx, r.db, r.tenantDB, func(qCtx context.Context, qRunner dbQueryer) error {
+		return qRunner.SelectContext(qCtx, &rows, q, scheduleID, exceptTaskID)
+	}); err != nil {
 		return nil, err
 	}
 	return taskRowsToSlice(rows), nil

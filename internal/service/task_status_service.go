@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"net/http"
 	"strings"
 
 	"github.com/google/uuid"
@@ -64,8 +65,9 @@ func (s *taskStatusService) Create(ctx context.Context, status *domain.TaskStatu
 }
 
 // Update validates that the status exists and persists changes.
-// It merges only the non-zero fields from the incoming status onto the existing record.
-func (s *taskStatusService) Update(ctx context.Context, status *domain.TaskStatus) error {
+// It merges non-zero fields. defaultChange, when supplied, explicitly sets the
+// default; omission preserves the persisted value, including concurrent transfers.
+func (s *taskStatusService) Update(ctx context.Context, status *domain.TaskStatus, defaultChange ...bool) error {
 	existing, err := s.statusRepo.GetByID(ctx, status.ID)
 	if err != nil {
 		return err
@@ -95,7 +97,7 @@ func (s *taskStatusService) Update(ctx context.Context, status *domain.TaskStatu
 		existing.AutoTransition = status.AutoTransition
 	}
 
-	if err := s.statusRepo.Update(ctx, existing); err != nil {
+	if err := s.statusRepo.Update(ctx, existing, defaultChange...); err != nil {
 		return err
 	}
 
@@ -104,7 +106,7 @@ func (s *taskStatusService) Update(ctx context.Context, status *domain.TaskStatu
 	return nil
 }
 
-// Delete removes a task status after verifying it exists and no tasks reference it.
+// Delete removes a non-default task status after checking task usage.
 func (s *taskStatusService) Delete(ctx context.Context, id uuid.UUID) error {
 	existing, err := s.statusRepo.GetByID(ctx, id)
 	if err != nil {
@@ -113,6 +115,9 @@ func (s *taskStatusService) Delete(ctx context.Context, id uuid.UUID) error {
 	if existing == nil {
 		return apierror.NotFound("TaskStatus")
 	}
+	if existing.IsDefault {
+		return &apierror.Error{Code: http.StatusBadRequest, ErrorCode: apierror.CodeTaskStatusDefault, Message: "cannot delete the default status; choose another default first"}
+	}
 
 	// Check that no tasks use this status.
 	counts, err := s.taskRepo.CountByStatus(ctx, existing.ProjectID)
@@ -120,7 +125,7 @@ func (s *taskStatusService) Delete(ctx context.Context, id uuid.UUID) error {
 		return err
 	}
 	if counts[id] > 0 {
-		return apierror.BadRequest("cannot delete status that is still used by tasks")
+		return &apierror.Error{Code: http.StatusBadRequest, ErrorCode: apierror.CodeTaskStatusInUse, Message: "cannot delete status that is still used by tasks"}
 	}
 
 	return s.statusRepo.Delete(ctx, id)

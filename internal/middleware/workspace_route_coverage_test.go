@@ -248,6 +248,9 @@ var declaredBodyTenantFields = map[string]string{
 	"rule_handler.go:evaluateRuleRequest.project_id":                   "guarded: bodyWS resolves it and requires it to agree with workspace_id",
 	"rule_handler.go:evaluateRuleRequest.task_id":                      "benign: only narrows an evaluation already scoped to the guarded workspace",
 
+	// The benchmark route authenticates a session JWT before applying bodyWS.
+	"tokenledger_benchmark_context_handler.go:benchmarkContextRequest.workspace_id": "guarded: bodyWS on POST /ext/tokenledger/benchmark-context",
+
 	// Checked in the handler, or in the service it calls.
 	"chat_session_handler.go:chatSessionIssueRequest.workspace_id":     "checked: ChatSessionService.checkLive requires the user to be a member and the agent connected in this workspace; the route is runner-only (ChatControllerAuth)",
 	"chat_session_handler.go:chatSessionIssueRequest.project_id":       "checked: ChatSessionService.checkLive requires the project to belong to workspace_id and both user and agent to be members of it",
@@ -262,6 +265,10 @@ var declaredBodyTenantFields = map[string]string{
 	"project_member_handler.go:addAgentMemberRequest.agent_id":         "checked: projectMemberService.AddAgentMember requires the project's own workspace",
 	"workspace_secrets.go:createSecretRequest.project_id":              "checked: secretService.Create -> repo.AssertScopeRefInWorkspace, the FK does not carry a workspace predicate",
 	"workspace_secrets.go:createSecretRequest.agent_id":                "checked: same call — an agent id from another tenant is refused with the same message as a nonexistent one",
+	"user_api_token_handler.go:issueUserAPITokenRequest.workspace_id":  "checked: UserAPITokenService.Issue refuses (403) a workspace the signed-in user is not a member/owner of, and every later use re-checks that membership; the route has no :ws_id because the user picks which workspace to pin the token to",
+	"user_api_token_handler.go:userAPITokenResponse.workspace_id":      "response: the caller's own token metadata",
+	"user_api_token_handler.go:selfUserAPITokenResponse.workspace_id":  "response: the authenticating token's own workspace",
+	"device_auth_handler.go:approveDeviceAuthRequest.workspace_id":     "checked: DeviceAuthService.Approve verifies live membership and role in workspace_id before minting a scoped PAT; route is mw.RequireUserAuth() because the user picks which workspace to authorize on /connect",
 	"oauth_handler.go:consentDecisionBody.workspace_id":                "checked: oauthService.Decide -> isWorkspaceMember (owner OR workspace_members row) before any write; the route has no :ws_id because the caller is choosing which workspace to consent into, not acting inside one it already proved membership of",
 
 	// Scoped by something other than the id in the body: the row these end up on is
@@ -511,10 +518,10 @@ func TestHandlerCheckedRoutesDoNotUseResolverParams(t *testing.T) {
 	require.NotEmpty(t, workspaceScopeHandlerCheckedRoutes)
 	for path := range workspaceScopeHandlerCheckedRoutes {
 		for _, p := range pathParams(strings.TrimPrefix(path, "/api/v1")) {
-			// :ws_id and :proj_id are the tenant parent of the route: a real
-			// workspace / project id the guard resolves and the handler relies on.
-			// The rule is about the OTHER id, the one no table can resolve.
-			if p == "ws_id" || p == "proj_id" {
+			// A workspace, project, or task can be the real parent the guard
+			// resolves. The handler is responsible for the other identifier.
+			taskParent := p == "task_id" && strings.HasPrefix(path, "/api/v1/tasks/:task_id/")
+			if p == "ws_id" || p == "proj_id" || taskParent {
 				continue
 			}
 			assert.False(t, scoped[p], "%s: :%s is a resolver param, rename it", path, p)

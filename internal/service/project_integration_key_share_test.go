@@ -15,6 +15,7 @@ import (
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
 	"github.com/entire-vc/evc-mesh/internal/extensions"
+	"github.com/entire-vc/evc-mesh/internal/netutil"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
@@ -32,6 +33,7 @@ var testAgentKey = "tr_agent_" + strings.Repeat("b", 48)
 // keyRelay is a relay that knows testAgentKey; status overrides the answer.
 func keyRelay(t *testing.T, status int, calls *atomic.Int32) *httptest.Server {
 	t.Helper()
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if r.URL.Path != "/v1/web/agent-key" {
@@ -139,6 +141,7 @@ func TestUpsertTeamRelay_RelayWithoutRouteFallsBackToSentShare(t *testing.T) {
 }
 
 func TestUpsertTeamRelay_KeyExpiredInRelayIsRefused(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"error":{"code":403,"message":"Agent key has expired"}}`))
@@ -200,6 +203,7 @@ func TestUpsertTeamRelay_OtherShareWithoutItsKeyIsRefused(t *testing.T) {
 // A key of an unpublished share has no web slug: a slug the caller sent names
 // another share and is not stored next to this one.
 func TestUpsertTeamRelay_UnpublishedShareDropsSentSlug(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"share_id":"` + keyShareID + `","share":{"id":"` + keyShareID + `","path":"Vault/Drafts","web_slug":"","web_published":false}}`))
 	}))

@@ -2,7 +2,6 @@ package middleware
 
 import (
 	"context"
-	"log"
 	"net/http"
 	"regexp"
 	"strings"
@@ -213,6 +212,8 @@ var workspaceParamResolvers = []workspaceParamResolver{
 	                                JOIN tasks t ON dr.task_id = t.id AND t.deleted_at IS NULL
 	                                JOIN projects p ON t.project_id = p.id
 	                               WHERE dr.id = $1`)},
+	// Observer receipts retain their original workspace even after task movement.
+	{param: "observer_grant_id", resolve: uuidResolver(`SELECT workspace_id FROM result_observer_grants WHERE id=$1`)},
 	// A task wait (typed outcomes) names its tenant through its card.
 	// POST /tasks/:task_id/waits/:wait_id/resolve is the route; the handler
 	// also refuses a wait of another card. No notFoundResource, for the
@@ -532,82 +533,114 @@ func resolveProjectWorkspace(ctx context.Context, _ *sqlx.DB, projectRepo reposi
 // ExtensionInstanceAdminHandler answers 403 unless the caller is an instance
 // admin before it writes anything.
 var workspaceScopeHandlerCheckedRoutes = map[string]bool{
-	"/api/v1/uploads/:upload_id/confirm":                          true, // UploadSessionRepo.GetOwned matches the upload id, the declaring actor id and its type in one SELECT, then the handler requires the agent key's workspace (or the user's current role) in the upload's workspace; anyone else gets the same 404 upload_not_found
-	"/api/v1/native-review/receipts/:receipt_id":                  true, // NativeReviewRepo.ReadReceipt answers only the issuer, publisher, consumer, authority issuer or enrolling operator named by the enrollment, and anyone else gets the same receipt_not_found; an enrollment belongs to one workspace
-	"/api/v1/native-review/authorities/:authority_id/revoke":      true, // NativeReviewRepo.RevokeAuthority requires the caller to be the enrollment's authority issuer after taking the enrollment and guard locks; an enrollment belongs to one workspace
-	"/api/v1/native-review/authorities/:authority_id/reservation": true, // NativeReviewRepo.GetReservation answers only the enrolled consumer; an enrollment belongs to one workspace
-	"/api/v1/ext/me/events/:delivery_id/redeliver":                true, // extension-actor only: RedeliverExtensionEvent loads the delivery's subscription and answers 404 unless it belongs to the calling actor's own connection, and a connection belongs to one workspace
+	// These immutable exports and disclosure grants use dedicated storage, not
+	// ordinary artifacts. SharedResultRepo checks the native key's workspace,
+	// exact receiver or provisioned disclosure authority and every binding under
+	// transaction locks. Source project membership is intentionally not granted.
+	"/api/v1/result-exports/:export_id/preview":                             true,
+	"/api/v1/result-exports/:export_id/preview-content/:export_artifact_id": true,
+	"/api/v1/result-exports/:export_id/disclosures":                         true,
+	"/api/v1/result-disclosures/:disclosure_id/activate":                    true,
+	"/api/v1/result-disclosures/:disclosure_id/revoke":                      true,
+	"/api/v1/result-disclosures/:disclosure_id":                             true,
+	"/api/v1/result-disclosures/:disclosure_id/content/:export_artifact_id": true,
+	"/api/v1/uploads/:upload_id/confirm":                                    true, // UploadSessionRepo.GetOwned matches the upload id, the declaring actor id and its type in one SELECT, then the handler requires the agent key's workspace (or the user's current role) in the upload's workspace; anyone else gets the same 404 upload_not_found
+	"/api/v1/native-review/receipts/:receipt_id":                            true, // NativeReviewRepo.ReadReceipt answers only the issuer, publisher, consumer, authority issuer or enrolling operator named by the enrollment, and anyone else gets the same receipt_not_found; an enrollment belongs to one workspace
+	"/api/v1/native-review/authorities/:authority_id/revoke":                true, // NativeReviewRepo.RevokeAuthority requires the caller to be the enrollment's authority issuer after taking the enrollment and guard locks; an enrollment belongs to one workspace
+	"/api/v1/native-review/authorities/:authority_id/reservation":           true, // NativeReviewRepo.GetReservation answers only the enrolled consumer; an enrollment belongs to one workspace
+	"/api/v1/ext/me/events/:delivery_id/redeliver":                          true, // extension-actor only: RedeliverExtensionEvent loads the delivery's subscription and answers 404 unless it belongs to the calling actor's own connection, and a connection belongs to one workspace
+	// ACP's chat gate derives scope from the project and checks its agent allowlist.
+	// Looking up the agent's home workspace would reject a configured guest agent.
+	"/api/v1/projects/:proj_id/chat/acp/:acp_agent_id": true,
 	// :thread_id belongs to one user, not to a workspace: every AgentChatRepo query carries workspace_id, project_id and user_id = caller, so another user's, a deleted and a missing thread are the same 404 thread_not_found
-	"/api/v1/projects/:proj_id/chat/threads/:thread_id/messages":                                  true,
-	"/api/v1/projects/:proj_id/chat/threads/:thread_id/stop":                                      true,
-	"/api/v1/projects/:proj_id/chat/threads/:thread_id/runtime":                                   true,
-	"/api/v1/projects/:proj_id/chat/runners/:runner_id/sessions":                                  true, // :runner_id is a runner's self-chosen id, not a row: AgentControllerRepo.RunnerChatSnapshots joins agents with workspace_id = the project's workspace, and entries list only the caller's own threads of :proj_id
-	"/api/v1/runner/chat/runners/:runner_id":                                                      true, // ChatRunnerRepo.RevokeRunner matches the runner id and the calling agent in one UPDATE (404 otherwise), and an agent belongs to one workspace
-	"/api/v1/host-local-qa/v1/deliveries/:delivery_id":                                            true, // HostLocalQARepo.Get matches the delivery id, the key's workspace and the sending agent in one SELECT, and answers anyone else with 404
-	"/api/v1/runner/host-local-qa/v1/deliveries/:delivery_id/ack":                                 true, // HostLocalQARepo.Ack matches the delivery to the key's workspace, agent and verified runner bearer in SQL, then every binding field of the body; every mismatch is the same 403
-	"/api/v1/runner/host-local-qa/v1/deliveries/:delivery_id/check":                               true, // HostLocalQARepo.Check matches the delivery to the key's workspace, agent and verified runner bearer in SQL, then every binding field of the body; every mismatch is the same 403
-	"/api/v1/runner/host-local-qa/v1/receivers/:receiver_id":                                      true, // HostLocalQARepo.Revoke matches the receiver id, workspace, agent and verified runner in one UPDATE (404 otherwise)
-	"/api/v1/existing-session/deliveries/:delivery_id":                                            true, // ExistingSessionRepo.Get matches the delivery id, the key's workspace and the sending agent in one SELECT, and answers anyone else with 404
-	"/api/v1/runner/existing-session/deliveries/:delivery_id/ack":                                 true, // ExistingSessionRepo.Ack matches the delivery to the key's workspace, agent and verified runner bearer in SQL, then host, session and revision; every mismatch is the same 403
-	"/api/v1/runner/existing-session/receivers/:receiver_id":                                      true, // ExistingSessionRepo.Revoke matches the receiver id, workspace, agent and verified runner in one UPDATE (404 otherwise)
-	"/api/v1/runner/chat/commands/:command_id/ack":                                                true, // ChatRunnerRepo.AckCommand compares the command's agent_id with the calling agent (403 otherwise), and an agent belongs to one workspace
-	"/api/v1/runner/chat/threads/:thread_id/history":                                              true, // ChatRunnerRepo.History only answers the runner of the thread's own agent that holds an active turn of it
-	"/api/v1/runner/chat/turns/:id/start":                                                         true, // runner-only: ChatRunnerRepo.StartTurn pins the turn to the key's workspace and agent in SQL, and answers an unknown or foreign turn with the same 404
-	"/api/v1/runner/chat/turns/:id/session-token":                                                 true, // runner-only: ChatRunnerRepo.SessionContext pins the turn to the key's workspace and agent in SQL, and answers an unknown or foreign turn with the same 404
-	"/api/v1/runner/chat/turns/:id/lease":                                                         true, // runner-only: ChatRunnerRepo.RenewLease pins the turn to the key's workspace and agent in SQL, and answers an unknown or foreign turn with the same 404
-	"/api/v1/runner/chat/turns/:id/attachments/:attachment_id/download-url":                       true, // runner-only: ChatRunnerRepo.HeldTurnAttachment pins the turn to the key's workspace and agent and the holding runner id in SQL (an unknown or foreign turn is the same 404), and the attachment to that turn's own message
-	"/api/v1/runner/chat/turns/:id/events":                                                        true, // runner-only: ChatTurnEventsRepo.ApplyEvents serves only a turn of the key's own agent (ServesAgent), held by the calling runner id with the current claim_token, and answers an unknown or foreign turn with the same 404
-	"/api/v1/workspaces/:ws_id/chat/audit/threads/:thread_id":                                     true, // ChatAuditRepo.ThreadAudit keys the thread by workspace_id = :ws_id in SQL after the owner/admin check on that same workspace, and answers a thread of another workspace with 404
-	"/api/v1/workspaces/:ws_id/chat/audit/threads/:thread_id/events":                              true, // ChatAuditRepo.ThreadEvents keys the thread by workspace_id = :ws_id in SQL after the owner/admin check on that same workspace, and answers a thread of another workspace with 404
-	"/api/v1/ext/:ext_id/ui-context":                                                              true, // :ext_id is a registry id, not tenant data; the workspace is in the body (bodyWS) and the handler checks membership, task and project against it
-	"/api/v1/extensions/:ext_id/instance-settings":                                                true,
-	"/api/v1/extensions/:ext_id/catalog-card":                                                     true,
-	"/api/v1/extensions/:ext_id/allowed":                                                          true,
-	"/api/v1/extensions/:ext_id":                                                                  true, // DELETE uninstalls: :ext_id is a manifest id in the instance-level installed_extensions, which no workspace owns; ExtensionInstanceAdminHandler.Uninstall answers 403 unless the caller is an instance admin before anything is read or written
-	"/api/v1/extensions/:ext_id/update":                                                           true,
-	"/api/v1/extensions/:ext_id/rollback":                                                         true,
-	"/api/v1/extensions/:ext_id/move-to-catalog":                                                  true, // :ext_id is a manifest id in the instance-level installed_extensions, which no workspace owns; ExtensionRepoInstallHandler answers 403 unless the caller is an instance admin before anything is read or written
-	"/api/v1/extensions/:ext_id/move-to-catalog/plan":                                             true, // same instance-level shape and instance-admin check as move-to-catalog
-	"/api/v1/extensions/:ext_id/repin":                                                            true, // same instance-level shape and instance-admin check as move-to-catalog
-	"/api/v1/extensions/:ext_id/repin/plan":                                                       true, // same instance-level shape and instance-admin check as move-to-catalog
-	"/api/v1/instance/themes/:id":                                                                 true, // :id is an installed theme's manifest id in the instance-level catalog (installed_extensions), which no workspace owns; ThemeHandler.Delete answers 403 unless the caller is an instance admin before anything is touched
-	"/api/v1/memories/:id":                                                                        true,
-	"/api/v1/projects/:proj_id/chat/threads/:thread_id":                                           true, // ChatThreadDeleteRepo selects the thread by id AND project_id AND the caller's user_id; anything else is a 404 thread_not_found
-	"/api/v1/me/ui-state/:scope":                                                                  true,
-	"/api/v1/projects/:proj_id/extensions/:ext_id":                                                true,
-	"/api/v1/projects/:proj_id/extensions/:ext_id/actions":                                        true,
-	"/api/v1/projects/:proj_id/extensions/:ext_id/repos":                                          true,
-	"/api/v1/projects/:proj_id/extensions/:ext_id/actions/:action":                                true,
-	"/api/v1/projects/:proj_id/chat/attachments/:attachment_id/download":                          true, // the repo resolves the attachment through its thread with project_id = :proj_id and user_id = caller; anyone else gets 404
-	"/api/v1/memories/:id/related":                                                                true,
-	"/api/v1/memories/:id/revisions":                                                              true,
-	"/api/v1/memories/:id/archive":                                                                true, // MemoryHandler.setArchived resolves the memory and answers 404 unless the caller belongs to its workspace, before anything is written
-	"/api/v1/memories/:id/unarchive":                                                              true, // same handler and check as /archive
-	"/api/v1/notifications/preferences/:pref_id":                                                  true,
-	"/api/v1/oauth/grants/:oauth_grant_id":                                                        true,
-	"/api/v1/workspaces/:ws_id/extensions/:ext_id":                                                true,
-	"/api/v1/workspaces/:ws_id/extensions/:ext_id/connect":                                        true,
-	"/api/v1/workspaces/:ws_id/extensions/:ext_id/consent":                                        true,
-	"/api/v1/workspaces/:ws_id/extensions/:ext_id/settings":                                       true,
-	"/api/v1/workspaces/:ws_id/extensions/:ext_id/enable":                                         true,
-	"/api/v1/workspaces/:ws_id/extensions/:ext_id/disable":                                        true,
-	"/api/v1/workspaces/:ws_id/extensions/:ext_id/test":                                           true,
-	"/api/v1/workspaces/:ws_id/extensions/:ext_id/project-scope":                                  true,
-	"/api/v1/workspaces/:ws_id/runtime/bindings/:binding_id":                                      true,
-	"/api/v1/workspaces/:ws_id/runtime/bindings/:binding_id/admission":                            true,
-	"/api/v1/workspaces/:ws_id/runtime/bindings/:binding_id/policy":                               true,
-	"/api/v1/workspaces/:ws_id/runtime/bindings/:binding_id/preview":                              true,
-	"/api/v1/workspaces/:ws_id/runtime/bindings/:binding_id/reservations":                         true,
-	"/api/v1/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id":         true,
-	"/api/v1/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id/consume": true,
-	"/api/v1/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id/renew":   true,
-	"/api/v1/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id/release": true,
-	"/api/v1/workspaces/:ws_id/runtime/artifacts/:provenance_artifact_id/provenance":              true,
-	"/api/v1/workspaces/:ws_id/runtime/controllers/:controller_ref/report":                        true,
-	"/api/v1/workspaces/:ws_id/runtime/controllers/:controller_ref/desired":                       true,
-	"/api/v1/workspaces/:ws_id/runtime/controllers/:controller_ref/quota-observations":            true,
-	"/api/v1/workspaces/:ws_id/runtime/controllers/:controller_ref/execution-instances":           true,
-	"/api/v1/workspaces/:ws_id/runtime/controllers/:controller_ref/execution-reports":             true,
+	"/api/v1/projects/:proj_id/chat/threads/:thread_id/messages":                                           true,
+	"/api/v1/projects/:proj_id/chat/threads/:thread_id/stop":                                               true,
+	"/api/v1/projects/:proj_id/chat/threads/:thread_id/runtime":                                            true,
+	"/api/v1/projects/:proj_id/chat/runners/:runner_id/sessions":                                           true, // :runner_id is a runner's self-chosen id, not a row: AgentControllerRepo.RunnerChatSnapshots joins agents with workspace_id = the project's workspace, and entries list only the caller's own threads of :proj_id
+	"/api/v1/runner/chat/runners/:runner_id":                                                               true, // ChatRunnerRepo.RevokeRunner matches the runner id and the calling agent in one UPDATE (404 otherwise), and an agent belongs to one workspace
+	"/api/v1/host-local-qa/v1/deliveries/:delivery_id":                                                     true, // HostLocalQARepo.Get matches the delivery id, the key's workspace and the sending agent in one SELECT, and answers anyone else with 404
+	"/api/v1/runner/host-local-qa/v1/deliveries/:delivery_id/ack":                                          true, // HostLocalQARepo.Ack matches the delivery to the key's workspace, agent and verified runner bearer in SQL, then every binding field of the body; every mismatch is the same 403
+	"/api/v1/runner/host-local-qa/v1/deliveries/:delivery_id/check":                                        true, // HostLocalQARepo.Check matches the delivery to the key's workspace, agent and verified runner bearer in SQL, then every binding field of the body; every mismatch is the same 403
+	"/api/v1/runner/host-local-qa/v1/receivers/:receiver_id":                                               true, // HostLocalQARepo.Revoke matches the receiver id, workspace, agent and verified runner in one UPDATE (404 otherwise)
+	"/api/v1/existing-session/deliveries/:delivery_id":                                                     true, // ExistingSessionRepo.Get matches the delivery id, the key's workspace and the sending agent in one SELECT, and answers anyone else with 404
+	"/api/v1/runner/existing-session/deliveries/:delivery_id/ack":                                          true, // ExistingSessionRepo.Ack matches the delivery to the key's workspace, agent and verified runner bearer in SQL, then host, session and revision; every mismatch is the same 403
+	"/api/v1/runner/existing-session/receivers/:receiver_id":                                               true, // ExistingSessionRepo.Revoke matches the receiver id, workspace, agent and verified runner in one UPDATE (404 otherwise)
+	"/api/v1/runner/chat/commands/:command_id/ack":                                                         true, // ChatRunnerRepo.AckCommand compares the command's agent_id with the calling agent (403 otherwise), and an agent belongs to one workspace
+	"/api/v1/runner/chat/threads/:thread_id/history":                                                       true, // ChatRunnerRepo.History only answers the runner of the thread's own agent that holds an active turn of it
+	"/api/v1/runner/chat/turns/:id/start":                                                                  true, // runner-only: ChatRunnerRepo.StartTurn pins the turn to the key's workspace and agent in SQL, and answers an unknown or foreign turn with the same 404
+	"/api/v1/runner/chat/turns/:id/session-token":                                                          true, // runner-only: ChatRunnerRepo.SessionContext pins the turn to the key's workspace and agent in SQL, and answers an unknown or foreign turn with the same 404
+	"/api/v1/runner/chat/turns/:id/lease":                                                                  true, // runner-only: ChatRunnerRepo.RenewLease pins the turn to the key's workspace and agent in SQL, and answers an unknown or foreign turn with the same 404
+	"/api/v1/runner/chat/turns/:id/attachments/:attachment_id/download-url":                                true, // runner-only: ChatRunnerRepo.HeldTurnAttachment pins the turn to the key's workspace and agent and the holding runner id in SQL (an unknown or foreign turn is the same 404), and the attachment to that turn's own message
+	"/api/v1/runner/chat/turns/:id/events":                                                                 true, // runner-only: ChatTurnEventsRepo.ApplyEvents serves only a turn of the key's own agent (ServesAgent), held by the calling runner id with the current claim_token, and answers an unknown or foreign turn with the same 404
+	"/api/v1/workspaces/:ws_id/runner-private-admissions/:admission_id":                                    true, // :ws_id is checked by WorkspaceRLS/RequireWorkspaceMemberScoped; RunnerPrivateAdmissionRepo enforces policy workspace_id and exact agent role UUID, and queries WHERE id = :admission_id AND workspace_id = :ws_id
+	"/api/v1/workspaces/:ws_id/runner-private-admissions/:admission_id/revoke":                             true, // same workspace-bound policy and SQL workspace_id check
+	"/api/v1/workspaces/:ws_id/runner-private-admissions/:admission_id/preflight":                          true, // same workspace-bound policy and SQL workspace_id check
+	"/api/v1/workspaces/:ws_id/runner-private-admissions/:admission_id/operations":                         true, // same workspace-bound policy and SQL workspace_id check
+	"/api/v1/workspaces/:ws_id/runner-private-admissions/:admission_id/operations/:operation_id":           true, // same workspace-bound policy and SQL workspace_id + admission_id check
+	"/api/v1/workspaces/:ws_id/runner-private-admissions/:admission_id/operations/:operation_id/reconcile": true, // same workspace-bound policy and SQL workspace_id + admission_id check
+	"/api/v1/workspaces/:ws_id/runner-private-admissions/:admission_id/operations/:operation_id/rollback":  true, // same workspace-bound policy and SQL workspace_id + admission_id check
+	"/api/v1/workspaces/:ws_id/runner-private-admissions/:admission_id/receipts/:receipt_id":               true, // same workspace-bound policy and SQL workspace_id + admission_id check
+	"/api/v1/workspaces/:ws_id/chat/audit/threads/:thread_id":                                              true, // ChatAuditRepo.ThreadAudit keys the thread by workspace_id = :ws_id in SQL after the owner/admin check on that same workspace, and answers a thread of another workspace with 404
+	"/api/v1/workspaces/:ws_id/chat/audit/threads/:thread_id/events":                                       true, // ChatAuditRepo.ThreadEvents keys the thread by workspace_id = :ws_id in SQL after the owner/admin check on that same workspace, and answers a thread of another workspace with 404
+	"/api/v1/ext/:ext_id/ui-context":                                                                       true, // :ext_id is a registry id, not tenant data; the workspace is in the body (bodyWS) and the handler checks membership, task and project against it
+	"/api/v1/extensions/:ext_id/instance-settings":                                                         true,
+	"/api/v1/extensions/:ext_id/catalog-card":                                                              true,
+	"/api/v1/extensions/:ext_id/allowed":                                                                   true,
+	"/api/v1/extensions/:ext_id":                                                                           true, // DELETE uninstalls: :ext_id is a manifest id in the instance-level installed_extensions, which no workspace owns; ExtensionInstanceAdminHandler.Uninstall answers 403 unless the caller is an instance admin before anything is read or written
+	"/api/v1/extensions/:ext_id/update":                                                                    true,
+	"/api/v1/extensions/:ext_id/rollback":                                                                  true,
+	"/api/v1/extensions/:ext_id/move-to-catalog":                                                           true, // :ext_id is a manifest id in the instance-level installed_extensions, which no workspace owns; ExtensionRepoInstallHandler answers 403 unless the caller is an instance admin before anything is read or written
+	"/api/v1/extensions/:ext_id/move-to-catalog/plan":                                                      true, // same instance-level shape and instance-admin check as move-to-catalog
+	"/api/v1/extensions/:ext_id/repin":                                                                     true, // same instance-level shape and instance-admin check as move-to-catalog
+	"/api/v1/extensions/:ext_id/repin/plan":                                                                true, // same instance-level shape and instance-admin check as move-to-catalog
+	"/api/v1/instance/themes/:id":                                                                          true, // :id is an installed theme's manifest id in the instance-level catalog (installed_extensions), which no workspace owns; ThemeHandler.Delete answers 403 unless the caller is an instance admin before anything is touched
+	"/api/v1/memories/:id":                                                                                 true,
+	"/api/v1/projects/:proj_id/chat/threads/:thread_id":                                                    true, // ChatThreadDeleteRepo selects the thread by id AND project_id AND the caller's user_id; anything else is a 404 thread_not_found
+	"/api/v1/me/ui-state/:scope":                                                                           true,
+	"/api/v1/projects/:proj_id/extensions/:ext_id":                                                         true,
+	"/api/v1/projects/:proj_id/extensions/:ext_id/actions":                                                 true,
+	"/api/v1/projects/:proj_id/extensions/:ext_id/repos":                                                   true,
+	"/api/v1/projects/:proj_id/extensions/:ext_id/actions/:action":                                         true,
+	"/api/v1/projects/:proj_id/chat/attachments/:attachment_id/download":                                   true, // the repo resolves the attachment through its thread with project_id = :proj_id and user_id = caller; anyone else gets 404
+	"/api/v1/memories/:id/related":                                                                         true,
+	"/api/v1/memories/:id/revisions":                                                                       true,
+	"/api/v1/memories/:id/archive":                                                                         true, // MemoryHandler.setArchived resolves the memory and answers 404 unless the caller belongs to its workspace, before anything is written
+	"/api/v1/memories/:id/unarchive":                                                                       true, // same handler and check as /archive
+	"/api/v1/notifications/preferences/:pref_id":                                                           true,
+	"/api/v1/oauth/grants/:oauth_grant_id":                                                                 true,
+	"/api/v1/me/tokens/:token_id":                                                                          true, // a personal API token belongs to a USER: UserAPITokenRepo.Revoke matches the token id AND user_id = caller in one UPDATE (404 otherwise), and the route is RequireUserAuth (interactive only)
+	"/api/v1/workspaces/:ws_id/extensions/:ext_id":                                                         true,
+	"/api/v1/workspaces/:ws_id/extensions/:ext_id/connect":                                                 true,
+	"/api/v1/workspaces/:ws_id/extensions/:ext_id/consent":                                                 true,
+	"/api/v1/workspaces/:ws_id/extensions/:ext_id/settings":                                                true,
+	"/api/v1/workspaces/:ws_id/extensions/:ext_id/enable":                                                  true,
+	"/api/v1/workspaces/:ws_id/extensions/:ext_id/disable":                                                 true,
+	"/api/v1/workspaces/:ws_id/extensions/:ext_id/test":                                                    true,
+	"/api/v1/workspaces/:ws_id/extensions/:ext_id/project-scope":                                           true,
+	"/api/v1/workspaces/:ws_id/runtime/bindings/:binding_id":                                               true,
+	"/api/v1/workspaces/:ws_id/runtime/bindings/:binding_id/admission":                                     true,
+	"/api/v1/workspaces/:ws_id/runtime/bindings/:binding_id/task-admission":                                true, // runtimeTargetFromConnection checks the binding's receiving workspace and runtimeBoundCaller checks the caller and active grant
+	"/api/v1/workspaces/:ws_id/runtime/bindings/:binding_id/policy":                                        true,
+	"/api/v1/workspaces/:ws_id/runtime/bindings/:binding_id/reservation-limit":                             true,
+	"/api/v1/workspaces/:ws_id/runtime/bindings/:binding_id/preview":                                       true,
+	"/api/v1/workspaces/:ws_id/runtime/bindings/:binding_id/google-stage-receipt":                          true, // googleStageTarget resolves the binding in the owner catalog for the receiving workspace and checks the caller's exact grant
+	"/api/v1/workspaces/:ws_id/runtime/bindings/:binding_id/ops-prechange-assignments":                     true, // AssignOpsPrechange checks the source owner and resolves the reviewer binding in :ws_id via runtimeTargetFromConnection.
+	"/api/v1/workspaces/:ws_id/runtime/bindings/:binding_id/reservations":                                  true,
+	"/api/v1/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/check-capacity":                   true,
+	"/api/v1/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id":                  true,
+	"/api/v1/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id/consume":          true,
+	"/api/v1/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id/renew":            true,
+	"/api/v1/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id/release":          true,
+	"/api/v1/workspaces/:ws_id/runtime/artifacts/:provenance_artifact_id/provenance":                       true,
+	"/api/v1/workspaces/:ws_id/runtime/controllers/:controller_ref/report":                                 true,
+	"/api/v1/workspaces/:ws_id/runtime/controllers/:controller_ref/desired":                                true,
+	"/api/v1/workspaces/:ws_id/runtime/controllers/:controller_ref/quota-observations":                     true,
+	"/api/v1/workspaces/:ws_id/runtime/controllers/:controller_ref/execution-instances":                    true,
+	"/api/v1/workspaces/:ws_id/runtime/controllers/:controller_ref/execution-reports":                      true,
+
+	"/api/v1/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id/ops-prechange-ship":              true, // Exact native reviewer grant in the receiving workspace.
+	"/api/v1/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id/ops-prechange-completion":        true, // Exact protected writer grant in the receiving workspace.
+	"/api/v1/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id/ops-prechange-completion/verify": true, // Exact source owner or reviewer with project access.
 }
 
 // workspaceScopeExemptRoutes lists routes that carry one of WorkspaceScopedParams
@@ -627,21 +660,18 @@ var workspaceScopeExemptRoutes = map[string]bool{
 	"/api/v1/spark/agents/:agent_id/install": true,
 }
 
-// WorkspaceRLS returns middleware that sets the PostgreSQL session variable
-// app.current_workspace_id based on the request context. This enables
-// Row-Level Security (RLS) policies at the database level.
+// WorkspaceRLS resolves the active workspace ID and role into Echo context
+// for downstream application-level workspace isolation and RBAC checks.
 //
 // Resolution order:
 //  1. every route parameter in workspaceParamResolvers that the path carries —
 //     all of them, and they must agree (see that table for why "all")
 //  2. workspace_id from auth context (agent key auth sets this)
 //
-// NOTE: set_config('app.current_workspace_id', $1, true) is used with the
-// is_local flag set to true, which makes the value transaction-scoped (equivalent
-// to SET LOCAL). Echo handlers do not run inside an explicit transaction, so the
-// value effectively lasts until the end of the connection's implicit transaction.
-// We set it on every request so connections reused from the pool always have a
-// fresh value before handler execution.
+// In Wave 0, tenant isolation is enforced at the application layer via Echo
+// context and RBAC middleware; no autocommit set_config query is issued here
+// because pooled queries outside explicit transactions immediately discard
+// transaction-local GUCs.
 func WorkspaceRLS(db *sqlx.DB, projectRepo repository.ProjectRepository) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
@@ -717,22 +747,13 @@ func WorkspaceRLS(db *sqlx.DB, projectRepo repository.ProjectRepository) echo.Mi
 				}
 			}
 
-			// Set the session variable if we resolved a workspace ID.
-			// Use set_config with the transaction-local flag (third arg = true) so the
-			// value is scoped to the current transaction. The parameterized form prevents
-			// any SQL injection through the workspace ID value.
+			// Store the resolved workspace in Echo context so RBAC middleware and
+			// handlers enforce application-level workspace isolation, and propagate
+			// it into the request Go context for downstream WithWorkspaceTx calls.
 			if resolved {
-				var setCfgResult string
-				if err := db.QueryRowContext(c.Request().Context(),
-					"SELECT set_config('app.current_workspace_id', $1, true)",
-					wsID.String(),
-				).Scan(&setCfgResult); err != nil {
-					log.Printf("ERROR: failed to set app.current_workspace_id for workspace %s: %v", wsID, err)
-					return c.JSON(http.StatusInternalServerError, apierror.InternalError("workspace context unavailable"))
-				}
-				// Also store in Echo context so RBAC middleware (and handlers) can read it.
 				c.Set(ContextKeyWorkspaceID, wsID)
 				c.Set(ContextKeyWorkspaceSource, source)
+				c.SetRequest(c.Request().WithContext(repository.WithWorkspaceID(c.Request().Context(), wsID)))
 
 				// Resolve workspace role for the current actor so downstream middleware
 				// (e.g., RequireProjectMember) can check it without a second DB query.

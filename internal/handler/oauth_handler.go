@@ -35,7 +35,7 @@ type OAuthHandler struct {
 }
 
 // NewOAuthHandler creates a new OAuthHandler. issuer should be the server's
-// own public base URL (e.g. "https://mesh.entire.host"), with or without a
+// own public base URL (e.g. "https://mesh.example.invalid"), with or without a
 // trailing slash.
 func NewOAuthHandler(oauthService service.OAuthService, issuer string) *OAuthHandler {
 	return &OAuthHandler{oauthService: oauthService, issuer: strings.TrimRight(issuer, "/")}

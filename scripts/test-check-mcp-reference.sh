@@ -56,7 +56,7 @@ write_server "$tmp/good" "${names[@]}"
 write_doc "$tmp/good.md" 12 "${names[@]}"
 run "$tmp/good" "$tmp/good.md"; expect "matching catalogue passes" 0
 
-# A tool the server registers but the page does not list (the case that went red in a review).
+# A tool the server registers but the page does not list (the case that went red in !1486).
 write_server "$tmp/extra" "${names[@]}" tool_m
 run "$tmp/extra" "$tmp/good.md"; expect "undocumented tool fails" 1 "tool_m"
 
@@ -121,6 +121,20 @@ for want in '### Main (11 tools)' '| Main | 11 | most |' '### Tail (0 tools)' 'K
     grep -qF -- "$want" "$tmp/solo.md" || { echo "FAIL: '$want' lost"; cat "$tmp/solo.md"; exit 1; }
 done
 echo "ok: an emptied category goes, everything after it stays"
+
+# Constant tool name + optional runtime legacyDecisionAlias(): passes while excluding runtime alias.
+write_server "$tmp/runtime_alias" "${names[@]:0:11}"
+printf '    s.AddTool(mcp.NewTool(toolRecordOwnerDecision, x), h)\n' >> "$tmp/runtime_alias/server.go"
+printf '    if alias := legacyDecisionAlias(); alias != "" { s.AddTool(mcp.NewTool(alias, x), h) }\n' >> "$tmp/runtime_alias/server.go"
+printf 'package mcp\nconst toolRecordOwnerDecision = "%s"\n' "${names[11]}" > "$tmp/runtime_alias/decision_tool_names.go"
+run "$tmp/runtime_alias" "$tmp/good.md"; expect "const tool plus runtime legacy alias passes" 0
+
+# Unresolved NewTool(<ident>, ...) not bound to a legacy alias function: must refuse (exit 2).
+write_server "$tmp/unresolved" "${names[@]}"
+printf '    s.AddTool(mcp.NewTool(unknownVar, x), h)\n' >> "$tmp/unresolved/server.go"
+run "$tmp/unresolved" "$tmp/good.md"; expect "unresolved NewTool ident refuses" 1 "no 'unknownVar = \"...\"'"
+[[ $rc -eq 2 ]] || { echo "FAIL: unresolved NewTool ident must exit 2, not $rc"; exit 1; }
+echo "ok: unresolved NewTool ident exits 2"
 
 if grep -n 'raw.githubusercontent' "$gate" > /dev/null; then
     echo "FAIL: the gate still names the GitHub showcase as a source"; exit 1

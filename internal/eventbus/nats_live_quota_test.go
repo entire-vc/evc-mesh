@@ -3,7 +3,7 @@ package eventbus
 import (
 	"bytes"
 	"context"
-	"log"
+	"log/slog"
 	"os"
 	"testing"
 	"time"
@@ -58,9 +58,9 @@ func TestEnsureStream_LiveInsufficientStorage(t *testing.T) {
 
 	t.Run("positive: bus comes up on a host with far less storage than requested", func(t *testing.T) {
 		var buf bytes.Buffer
-		prev := log.Writer()
-		log.SetOutput(&buf)
-		t.Cleanup(func() { log.SetOutput(prev) })
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+		t.Cleanup(func() { slog.SetDefault(prev) })
 
 		cfg := testCfg(monitorURL, 10*1024*1024*1024) // ask for 10 GB on a 1MB host
 		cfg.NATSReplicas = 1
@@ -72,7 +72,8 @@ func TestEnsureStream_LiveInsufficientStorage(t *testing.T) {
 
 		logs := buf.String()
 		t.Logf("captured log output:\n%s", logs)
-		require.Contains(t, logs, "[eventbus] Stream MESH_EVENTS ensured", "AC1: required log line")
+		require.Contains(t, logs, "eventbus stream ensured", "AC1: required log line")
+		require.Contains(t, logs, "stream=MESH_EVENTS", "AC1: required stream attribute")
 	})
 
 	t.Run("negative: a genuinely unreachable size produces a clear error, not the raw NATS error", func(t *testing.T) {
@@ -91,9 +92,9 @@ func TestEnsureStream_LiveInsufficientStorage(t *testing.T) {
 		t.Cleanup(func() { _ = js.DeleteStream(ctx, "QUOTA_FILLER") })
 
 		var buf bytes.Buffer
-		prev := log.Writer()
-		log.SetOutput(&buf)
-		t.Cleanup(func() { log.SetOutput(prev) })
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+		t.Cleanup(func() { slog.SetDefault(prev) })
 
 		cfg := testCfg(monitorURL, 10*1024*1024*1024)
 		cfg.NATSReplicas = 1

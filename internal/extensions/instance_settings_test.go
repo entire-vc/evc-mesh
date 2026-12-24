@@ -5,8 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
-	"os"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -62,8 +61,9 @@ func envConfig() *config.Config {
 func captureLog(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	var buf bytes.Buffer
-	log.SetOutput(&buf)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
 	return &buf
 }
 
@@ -100,7 +100,8 @@ func TestBootstrap_NoEnvNoRow_LogsDisabled(t *testing.T) {
 	require.NoError(t, BootstrapInstanceSettings(context.Background(), repo, &config.Config{}, BuiltinEnvSources()))
 	require.Empty(t, repo.rows)
 	for _, id := range []string{"gitlab", "github", "spark", "team_relay"} {
-		require.Contains(t, buf.String(), id+": no instance setting and no MESH_* env — disabled")
+		require.Contains(t, buf.String(), "extension_id="+id)
+		require.Contains(t, buf.String(), "extension disabled at instance level (no instance setting and no MESH_* env)")
 	}
 }
 
@@ -114,7 +115,7 @@ func TestBootstrap_NoEnvNoRow_TelegramLogsEnabledByDefault(t *testing.T) {
 
 	var line string
 	for _, l := range strings.Split(buf.String(), "\n") {
-		if strings.Contains(l, "[extensions] telegram:") {
+		if strings.Contains(l, "extension_id=telegram") {
 			line = l
 		}
 	}
@@ -158,7 +159,8 @@ func TestDBInstanceStore_RowWinsOverEnv_EnvFallbackWarnsOnce(t *testing.T) {
 		require.True(t, got.Enabled)
 		require.Equal(t, "https://relay.example.com", got.Settings["relay_url"])
 	}
-	require.Equal(t, 1, strings.Count(buf.String(), "настройка team_relay взята из env, перенесите в настройки инстанса"))
+	require.Equal(t, 1, strings.Count(buf.String(), "настройка взята из env, перенесите в настройки инстанса"))
+	require.Contains(t, buf.String(), "extension_id=team_relay")
 
 	// row present (even disabled) → the row governs, env is ignored
 	repo.rows["team_relay"] = &domain.InstanceExtensionSetting{ExtensionID: "team_relay", Settings: json.RawMessage(`{"relay_url":"https://admin"}`), Enabled: false}

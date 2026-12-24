@@ -1,7 +1,7 @@
 package middleware
 
 import (
-	"log"
+	"log/slog"
 	"net/http"
 
 	"github.com/jmoiron/sqlx"
@@ -108,7 +108,7 @@ func ExtensionProjectScopeGuard(db *sqlx.DB, scope repository.ExtensionProjectSc
 				if isNoProject(err) {
 					return deny(key + " addresses no project bound to the extension")
 				}
-				log.Printf("[ext-scope] resolve project for %s: %v", key, err)
+				slog.Error("extension project scope resolution failed", "route", key, "error", err)
 				return c.JSON(http.StatusInternalServerError, apierror.InternalError("failed to check the extension project scope"))
 			}
 			if !found {
@@ -120,7 +120,7 @@ func ExtensionProjectScopeGuard(db *sqlx.DB, scope repository.ExtensionProjectSc
 			for _, pid := range projects {
 				ok, aerr := scope.AllowsProject(ctx, p.ConnectionID, pid)
 				if aerr != nil {
-					log.Printf("[ext-scope] check project %s for connection %s: %v", pid, p.ConnectionID, aerr)
+					slog.Error("extension project scope check failed", "project_id", pid, "connection_id", p.ConnectionID, "error", aerr)
 					return c.JSON(http.StatusInternalServerError, apierror.InternalError("failed to check the extension project scope"))
 				}
 				if !ok {

@@ -183,12 +183,12 @@ func TestOIDC_LoadKeySet(t *testing.T) {
 }
 
 func TestOIDC_ParseClients(t *testing.T) {
-	keep := `[{"client_id":"keep-console","client_name":"Keep","redirect_uris":["https://keep.example.com/console/login/oidc/callback"]}]`
+	keep := `[{"client_id":"keep-console","client_name":"Keep","redirect_uris":["https://keep.example.invalid/console/login/oidc/callback"]}]`
 	clients, err := ParseOIDCClients(keep)
 	require.NoError(t, err)
 	require.Len(t, clients, 1)
 	assert.Equal(t, "keep-console", clients[0].ClientID)
-	assert.Equal(t, []string{"https://keep.example.com/console/login/oidc/callback"}, clients[0].RedirectURIs)
+	assert.Equal(t, []string{"https://keep.example.invalid/console/login/oidc/callback"}, clients[0].RedirectURIs)
 
 	none, err := ParseOIDCClients("  ")
 	require.NoError(t, err)

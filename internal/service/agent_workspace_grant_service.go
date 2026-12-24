@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -229,6 +229,6 @@ func (s *agentWorkspaceGrantService) logGrantActivity(ctx context.Context, works
 		CreatedAt:   time.Now(),
 	}
 	if err := s.activityRepo.Create(ctx, entry); err != nil {
-		log.Printf("[activity] WARNING: failed to log %s: %v", action, err)
+		slog.Warn("activity log failed", "action", action, "error", err)
 	}
 }

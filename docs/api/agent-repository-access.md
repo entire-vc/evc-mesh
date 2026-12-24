@@ -11,7 +11,7 @@ it on every pass and compares the normalized triples.
 |---|---|
 | field absent | not configured: the runner keeps its legacy list |
 | `{"revision": 2, "repositories": []}` | configured, no repository allowed |
-| `{"revision": 1, "repositories": [{"provider": "gitlab", "host": "git.example.org", "project_path": "entire-vc/evc-mesh"}]}` | configured list |
+| `{"revision": 1, "repositories": [{"provider": "gitlab", "host": "git.example.invalid", "project_path": "entire-vc/evc-mesh"}]}` | configured list |
 
 Only these two responses load it. On list endpoints the field is always absent
 and says nothing. A failed read fails the request (500), never returns the
@@ -22,7 +22,7 @@ and says nothing. A failed read fails the request (500), never returns the
 `PUT /agents/{id}/repository-access` is the only writer.
 
 ```json
-{"expected_revision": 1, "repositories": [{"provider": "gitlab", "host": "git.example.org", "project_path": "entire-vc/evc-mesh"}]}
+{"expected_revision": 1, "repositories": [{"provider": "gitlab", "host": "git.example.invalid", "project_path": "entire-vc/evc-mesh"}]}
 ```
 
 - `expected_revision` is the revision you read; `0` when the field was absent.
@@ -76,7 +76,7 @@ Every successful write adds one agent activity event
       "id": "<event uuid>",
       "created_at": "2026-11-11T18:02:11.123456Z",
       "actor": {"type": "user", "id": "<user or agent uuid>", "name": "Display Name"},
-      "old": {"revision": 1, "repositories": [{"provider": "gitlab", "host": "git.example.org", "project_path": "entire-vc/evc-mesh"}]},
+      "old": {"revision": 1, "repositories": [{"provider": "gitlab", "host": "git.example.invalid", "project_path": "entire-vc/evc-mesh"}]},
       "new": {"revision": 2, "repositories": []}
     }
   ],

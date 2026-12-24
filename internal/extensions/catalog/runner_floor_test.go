@@ -203,6 +203,28 @@ func pinnedLive(f *installFixture, consent string) (*repoinstall.UpdateResult, e
 	return f.inst.UpdateTarget(context.Background(), nil, domain.RunnerExtensionID, consent, adoptLive, adoptCommit)
 }
 
+func TestRunnerFloor_PreviewPinnedUpdate(t *testing.T) {
+	f := adoptFixture(t, adoptLive, adoptLive)
+	preview := func() (*SelectedTarget, error) {
+		return f.inst.PreviewUpdateTarget(context.Background(), domain.RunnerExtensionID, adoptLive, adoptCommit)
+	}
+	target, err := preview()
+	require.NoError(t, err)
+	require.Equal(t, "post", target.MetadataStep)
+	require.Equal(t, adoptRow, target.CurrentVersion)
+	require.Equal(t, adoptLive, target.Version)
+	require.Equal(t, adoptCommit, target.CommitSHA)
+	require.False(t, target.NeedsConsent)
+	assertRowUntouched(t, f)
+
+	for _, reports := range [][]string{{"0.2.118"}, {adoptLive, adoptRow}} {
+		f.inst.RunnerVersions = &fakeRunnerVersions{versions: reports}
+		_, err = preview()
+		require.Equal(t, CodeRunnerAhead, rollbackCode(t, err))
+		assertRowUntouched(t, f)
+	}
+}
+
 // assertRowUntouched: a refusal writes nothing, journals nothing, syncs nothing.
 func assertRowUntouched(t *testing.T, f *installFixture) {
 	t.Helper()

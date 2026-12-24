@@ -15,6 +15,7 @@ import (
 
 	"github.com/entire-vc/evc-mesh/internal/extensions"
 	"github.com/entire-vc/evc-mesh/internal/extensions/spark"
+	"github.com/entire-vc/evc-mesh/internal/netutil"
 )
 
 type conns struct {
@@ -138,6 +139,7 @@ func TestInstanceAvailable(t *testing.T) {
 }
 
 func TestHealth(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	var gotPath string
 	status := http.StatusOK
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -167,7 +169,7 @@ func TestHealth(t *testing.T) {
 
 func TestValidate(t *testing.T) {
 	p := newProvider(nil, nil)
-	require.NoError(t, p.Validate(extensions.LevelInstance, map[string]any{"spark_url": "https://spark.entire.vc"}))
+	require.NoError(t, p.Validate(extensions.LevelInstance, map[string]any{"spark_url": "https://spark.example.invalid"}))
 	require.NoError(t, p.Validate(extensions.LevelWorkspace, map[string]any{"spark_url": "http://localhost:8080"}))
 	require.Error(t, p.Validate(extensions.LevelInstance, map[string]any{}))
 	require.Error(t, p.Validate(extensions.LevelInstance, map[string]any{"spark_url": "ftp://x"}))
@@ -197,4 +199,16 @@ func TestManifest_ValidAgainstSchemaV1(t *testing.T) {
 	require.Equal(t, "builtin", m.Runtime)
 	require.True(t, m.Levels.Instance)
 	require.True(t, m.Levels.Workspace)
+}
+
+type failingInst struct{}
+
+func (failingInst) InstanceSetting(context.Context, string) (*extensions.InstanceSetting, error) {
+	return nil, errors.New("instance store down")
+}
+
+func TestResolveSparkURL_WorkspaceAndInstanceErrors(t *testing.T) {
+	p := newProvider(conns{err: errors.New("db down")}, failingInst{})
+	_, _, ok := p.ResolveSparkURL(context.Background(), uuid.New())
+	require.False(t, ok)
 }

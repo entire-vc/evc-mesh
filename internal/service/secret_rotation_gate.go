@@ -1,6 +1,7 @@
 package service
 
 import (
+	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -8,20 +9,15 @@ import (
 	"github.com/entire-vc/evc-mesh/internal/domain"
 )
 
-// secretRotationClassify ports <ops-repo>/scripts/fleet_secret_rotation.py's classify() to Go
-// tier-for-tier (tail). Pavel's 2026-09-07 decision — "все
-// таски про ротацию ключей надо отменять... иначе это ветряная мельница" — is enforced
-// on the AGENT lanes by a PreToolUse hook (secret-rotation-gate-guard.py), which cannot
-// see a "❓ Blocking @pavel" marker posted through the Mesh WEB UI: there is no
-// PreToolUse there. This is the server-side half that closes that gap, in
-// enforceBlockingTriage — the ONE place a marker turns into an armed human_gate.
+// secretRotationClassify classifies tasks that ask about credential rotation or
+// secret leaks. When MESH_SUPPRESS_SECRET_ROTATION_HUMAN_GATE is enabled, this
+// serves as the server-side gate in enforceBlockingTriage — the ONE place a
+// "❓ Blocking @user" marker turns into an armed human_gate — covering web UI
+// comments that bypass client-side tooling.
 //
-// KEEP IN LOCKSTEP WITH fleet_secret_rotation.py's classify(). Order is load-bearing,
-// not cosmetic: opt-out beats everything, exclusions are checked BEFORE any positive
-// signal (so the alert announcing the leak-COUNTER itself stopped running can never
-// suppress itself — see fleet_secret_rotation.py's module doc for the two measured
-// traps: a "[ALERT] ...logrotate" card and a "[ALERT] ...secret-leak-watch" card, both
-// covered in secret_rotation_gate_test.go).
+// Order is load-bearing, not cosmetic: opt-out beats everything, exclusions are
+// checked BEFORE any positive signal (so alerts about logrotate or secret-leak
+// monitors never suppress themselves, both covered in secret_rotation_gate_test.go).
 var (
 	// secretRotationLabels: an explicit "this is a secret-leak/rotation card". Any one
 	// label is enough — authoritative, no title inspection needed.
@@ -30,8 +26,8 @@ var (
 	}
 
 	// secretRotationExcludeLabels: never suppress on these, whatever the title says.
-	// severity:critical is the ACTIVE-EXPLOITATION escape hatch — Pavel's decision
-	// defers rotation of a credential that merely leaked, not one someone is USING.
+	// severity:critical is the ACTIVE-EXPLOITATION escape hatch — policy
+	// defers rotation of a credential that merely leaked, not one actively exploited.
 	// Deliberately NOT the bare "incident" label: most cards of this class already
 	// carry it as a description of how the leak happened, not as an exploitation
 	// claim — excluding on it would void the whole mechanism.
@@ -52,16 +48,15 @@ var (
 		"log rotation", "ротация логов", "secret-rotation-parker",
 	}
 
-	// secretRotationVerbRe / secretRotationNounRe mirror fleet_secret_rotation.py's
-	// _VERB_RE / _NOUN_RE. The Cyrillic terms are deliberately bare substrings (no \b):
-	// Go's regexp \b anchor is ASCII-only (unlike Python's re, which is Unicode-aware
-	// by default for str patterns) — a literal port of the ONE Cyrillic term that DID
-	// carry \b in Python ("\bотозв") would silently never match in Go, because Go's \b
-	// treats every Cyrillic letter as a non-word character, so the boundary condition
+	// secretRotationVerbRe / secretRotationNounRe match Russian and English
+	// rotation/leak verbs and credential nouns. The Cyrillic terms are deliberately
+	// bare substrings (no \b): Go's regexp \b anchor is ASCII-only (unlike Unicode-aware
+	// word boundaries), so "\bотозв" would silently never match in Go because Go's \b
+	// treats every Cyrillic letter as a non-word character, meaning the boundary
 	// between a space and a Cyrillic letter is never satisfied. Dropping that boundary
-	// trades a little precision for recall, which is the same direction the module's
-	// own design already prefers (a false PARK is visible and reversible via one
-	// label; a missed one is silent and keeps pushing Pavel).
+	// trades a little precision for recall, which matches the policy's preference
+	// (false positives are visible and reversible via one label; missed matches silently
+	// bypass suppression).
 	//
 	// [\p{L}\p{N}_]* stands in for Python's Unicode-aware \w* (Go's \w shorthand is
 	// ASCII-only): needed so e.g. "учётных" continues past "учётн" to "данных".
@@ -81,8 +76,7 @@ var (
 // reading any code.
 const secretRotationNotSecretRotationLabel = "not-secret-rotation"
 
-// secretRotationStripNoise removes job/file names before title matching — mirrors
-// fleet_secret_rotation.py's _strip_noise.
+// secretRotationStripNoise removes job/file names before title matching.
 func secretRotationStripNoise(title string) string {
 	out := title
 	for _, tok := range secretRotationNoiseTokens {
@@ -155,13 +149,28 @@ func secretRotationClassify(task *domain.Task) (tier, reason string) {
 	return "", "no rotation label, no verb+noun title"
 }
 
-// secretRotationSuppressionReason is non-empty iff a "❓ Blocking @user" marker on this
-// task must NOT arm human_gate — Pavel's 2026-09-07 decision covers it, and re-asking
-// is a repeat of an already-answered question, not a new one.
+// secretRotationSuppressionEnabled reports whether instance policy enables
+// suppressing human_gate arming on credential-rotation / secret-leak tasks.
+// Opt-in via MESH_SUPPRESS_SECRET_ROTATION_HUMAN_GATE ("1", "true", "yes"); default false.
+func secretRotationSuppressionEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("MESH_SUPPRESS_SECRET_ROTATION_HUMAN_GATE"))) {
+	case "1", "true", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
+// secretRotationSuppressionReason is non-empty when instance policy
+// (MESH_SUPPRESS_SECRET_ROTATION_HUMAN_GATE) suppresses arming human_gate for
+// a "❓ Blocking @user" marker on this task.
 func secretRotationSuppressionReason(task *domain.Task) string {
+	if !secretRotationSuppressionEnabled() {
+		return ""
+	}
 	tier, reason := secretRotationClassify(task)
 	if tier == "" {
 		return ""
 	}
-	return "secret-leak/rotation (" + tier + ": " + reason + ") — Pavel decided 2026-09-07, see task #e8388213"
+	return "secret-leak/rotation (" + tier + ": " + reason + ")"
 }

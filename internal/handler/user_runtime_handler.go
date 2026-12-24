@@ -8,23 +8,25 @@ import (
 	"github.com/labstack/echo/v4"
 
 	mw "github.com/entire-vc/evc-mesh/internal/middleware"
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
 // UserRuntimeHandler serves operator-level runtime ("My Runner"): the user's own
 // document, the agents' read of it by key, and the runtime_manager assignment.
-type UserRuntimeHandler struct{ repo *postgres.UserRuntimeRepo }
+type UserRuntimeHandler struct {
+	repo repository.UserRuntimeRepository
+}
 
-func NewUserRuntimeHandler(repo *postgres.UserRuntimeRepo) *UserRuntimeHandler {
+func NewUserRuntimeHandler(repo repository.UserRuntimeRepository) *UserRuntimeHandler {
 	return &UserRuntimeHandler{repo: repo}
 }
 
-func userRuntimeActor(c echo.Context) postgres.UserRuntimeActor {
+func userRuntimeActor(c echo.Context) repository.UserRuntimeActor {
 	user, _ := mw.GetUserID(c)
 	agent, _ := mw.GetAgentID(c)
 	_, connector := mw.GetOAuthConnectorUserID(c)
-	return postgres.UserRuntimeActor{UserID: user, AgentID: agent, Connector: connector}
+	return repository.UserRuntimeActor{UserID: user, AgentID: agent, Connector: connector}
 }
 
 func userRuntimeAgentParam(c echo.Context) (uuid.UUID, error) {
@@ -66,7 +68,7 @@ func (h *UserRuntimeHandler) GetAsManager(c echo.Context) error {
 }
 
 func (h *UserRuntimeHandler) Save(c echo.Context) error {
-	var in postgres.UserRuntimeSave
+	var in repository.UserRuntimeSave
 	if err := runtimeBody(c, &in, "if_revision", "config"); err != nil {
 		return handleError(c, err)
 	}
@@ -79,7 +81,7 @@ func (h *UserRuntimeHandler) Save(c echo.Context) error {
 
 // SaveAsManager is PUT /agents/me/operator-runtime.
 func (h *UserRuntimeHandler) SaveAsManager(c echo.Context) error {
-	var in postgres.UserRuntimeSave
+	var in repository.UserRuntimeSave
 	if err := runtimeBody(c, &in, "if_revision", "config"); err != nil {
 		return handleError(c, err)
 	}

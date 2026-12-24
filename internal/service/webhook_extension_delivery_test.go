@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -393,4 +394,124 @@ func TestEventProjectID(t *testing.T) {
 		_, ok := eventProjectID([]byte(body))
 		assert.False(t, ok, body)
 	}
+}
+
+type errWebhookRepo struct {
+	*recordingWebhookRepo
+	listActiveErr     error
+	getByIDErr        error
+	getByIDResult     *domain.WebhookConfig
+	createDeliveryErr error
+	resetErr          error
+	incrErr           error
+	deactivateErr     error
+}
+
+func (r *errWebhookRepo) ListActiveByEvent(context.Context, uuid.UUID, string) ([]domain.WebhookConfig, error) {
+	return nil, r.listActiveErr
+}
+
+func (r *errWebhookRepo) GetByID(context.Context, uuid.UUID) (*domain.WebhookConfig, error) {
+	if r.getByIDErr != nil {
+		return nil, r.getByIDErr
+	}
+	return r.getByIDResult, nil
+}
+
+func (r *errWebhookRepo) CreateDelivery(ctx context.Context, d *domain.WebhookDelivery) error {
+	if r.createDeliveryErr != nil {
+		return r.createDeliveryErr
+	}
+	return r.recordingWebhookRepo.CreateDelivery(ctx, d)
+}
+
+func (r *errWebhookRepo) ResetFailure(context.Context, uuid.UUID) error {
+	return r.resetErr
+}
+
+func (r *errWebhookRepo) IncrementFailure(context.Context, uuid.UUID) error {
+	return r.incrErr
+}
+
+func (r *errWebhookRepo) Deactivate(context.Context, uuid.UUID) error {
+	return r.deactivateErr
+}
+
+type errExtConsentRepo struct {
+	repository.ExtensionConsentRepository
+	err error
+}
+
+func (e *errExtConsentRepo) GetConsent(context.Context, uuid.UUID, string) (*domain.ExtensionConsent, error) {
+	return nil, e.err
+}
+
+type errExtScopeRepo struct {
+	repository.ExtensionProjectScopeRepository
+	err error
+}
+
+func (e *errExtScopeRepo) AllowsProject(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
+	return false, e.err
+}
+
+func TestWebhookService_AndExtension_ErrorLoggingPaths(t *testing.T) {
+	ctx := context.Background()
+	wsID, whID := uuid.New(), uuid.New()
+
+	// 1. Dispatch list error + marshal error; TestDelivery not found.
+	repo := &errWebhookRepo{
+		recordingWebhookRepo: &recordingWebhookRepo{},
+		listActiveErr:        errors.New("list active boom"),
+		getByIDErr:           errors.New("get webhook boom"),
+	}
+	svc := &webhookService{
+		repo:     repo,
+		client:   newWebhookHTTPClient(func(net.IP) bool { return true }),
+		backoffs: []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond, time.Millisecond},
+	}
+	svc.Dispatch(ctx, wsID, "task.created", map[string]any{"ok": true})
+	svc.Dispatch(ctx, wsID, "task.created", map[string]any{"bad": func() {}})
+	svc.TestDelivery(ctx, whID)
+
+	// 2. dispatchOne success with CreateDelivery + ResetFailure errors.
+	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(okSrv.Close)
+	repo.createDeliveryErr = errors.New("create delivery boom")
+	repo.resetErr = errors.New("reset boom")
+	svc.dispatchOne(newTestWebhook(okSrv.URL), "task.created", uuid.New(), []byte(`{}`))
+
+	// 3. dispatchOne failure with IncrementFailure error + Deactivate error, then Deactivate success.
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(failSrv.Close)
+	wh := newTestWebhook(failSrv.URL)
+	repo.incrErr = errors.New("incr boom")
+	repo.getByIDErr = nil
+	repo.getByIDResult = &domain.WebhookConfig{ID: wh.ID, FailureCount: webhookMaxFailures}
+	repo.deactivateErr = errors.New("deactivate boom")
+	svc.dispatchOne(wh, "task.created", uuid.New(), []byte(`{}`))
+
+	repo.deactivateErr = nil
+	svc.dispatchOne(wh, "task.created", uuid.New(), []byte(`{}`))
+
+	// 4. Extension delivery consentAllows error, connectionReceives project scope error, and CreateDelivery errors.
+	f := newExtFixture(t, okSrv.URL, []domain.MaterializedSecret{{Name: "ext-hook-secret", Value: "sec"}})
+	sub := f.subsRepo.subs[0]
+	conn := f.svc.ext.integrations.(*fakeExtIntegrations).conns[sub.ConnectionID]
+	conn.ProjectScope = domain.ExtensionProjectScopeBound
+	f.svc.ext.consents = &errExtConsentRepo{err: errors.New("consent boom")}
+	f.svc.extScope = &errExtScopeRepo{err: errors.New("scope boom")}
+	_ = f.svc.ext.consentAllows(ctx, conn, "task.updated")
+	_ = f.svc.connectionReceives(ctx, conn, f.ws, []byte(`{"project_id":"`+uuid.New().String()+`"}`))
+
+	f.svc.repo = &errWebhookRepo{recordingWebhookRepo: &recordingWebhookRepo{}, createDeliveryErr: errors.New("ext delivery save boom")}
+	f.svc.backoffs = []time.Duration{time.Millisecond}
+	f.svc.deliverToSubscription(f.ws, sub, "task.updated", uuid.New(), []byte(`{}`), sigExtensionV1)
+	subMissingSecret := sub
+	subMissingSecret.SecretRef = "missing-secret"
+	f.svc.deliverToSubscription(f.ws, subMissingSecret, "task.updated", uuid.New(), []byte(`{}`), sigExtensionV1)
 }

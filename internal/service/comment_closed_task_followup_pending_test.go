@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/metrics"
 )
 
@@ -1274,4 +1276,135 @@ func TestClosedFollowUp_LeaseClaimErrorSkipsRowWithSignal(t *testing.T) {
 	row := env.parkedRow(t, c.ID)
 	require.NotNil(t, row)
 	assert.Zero(t, row.Attempts, "the row waits for the next pass exactly as it was found")
+}
+
+type errFollowUpPendingRepo struct {
+	*MockClosedFollowUpPendingRepository
+	listErr          error
+	releaseClaimErr  error
+	markNoticedErr   error
+	markEscalatedErr error
+}
+
+func (r *errFollowUpPendingRepo) ListDue(ctx context.Context, maxAttempts, limit int) ([]domain.ClosedFollowUpPending, error) {
+	if r.listErr != nil {
+		return nil, r.listErr
+	}
+	return r.MockClosedFollowUpPendingRepository.ListDue(ctx, maxAttempts, limit)
+}
+
+func (r *errFollowUpPendingRepo) ReleaseClaim(ctx context.Context, commentID uuid.UUID) error {
+	if r.releaseClaimErr != nil {
+		return r.releaseClaimErr
+	}
+	return r.MockClosedFollowUpPendingRepository.ReleaseClaim(ctx, commentID)
+}
+
+func (r *errFollowUpPendingRepo) MarkNoticed(ctx context.Context, commentID uuid.UUID, at time.Time) error {
+	if r.markNoticedErr != nil {
+		return r.markNoticedErr
+	}
+	return r.MockClosedFollowUpPendingRepository.MarkNoticed(ctx, commentID, at)
+}
+
+func (r *errFollowUpPendingRepo) MarkEscalated(ctx context.Context, commentID uuid.UUID, at time.Time) error {
+	if r.markEscalatedErr != nil {
+		return r.markEscalatedErr
+	}
+	return r.MockClosedFollowUpPendingRepository.MarkEscalated(ctx, commentID, at)
+}
+
+type errFollowUpRootsRepo struct {
+	*MockClosedFollowUpRootRepository
+	compensateErr error
+	deleteErr     error
+}
+
+func (r *errFollowUpRootsRepo) CompensateReopen(ctx context.Context, srcID uuid.UUID, key string, claim repository.ReopenClaim) error {
+	if r.compensateErr != nil {
+		return r.compensateErr
+	}
+	return r.MockClosedFollowUpRootRepository.CompensateReopen(ctx, srcID, key, claim)
+}
+
+func (r *errFollowUpRootsRepo) Delete(ctx context.Context, srcID uuid.UUID, key string) error {
+	if r.deleteErr != nil {
+		return r.deleteErr
+	}
+	return r.MockClosedFollowUpRootRepository.Delete(ctx, srcID, key)
+}
+
+type shipRestoreErrTaskSvc struct {
+	*followUpTaskCreator
+	restoreShipErr error
+}
+
+func (s *shipRestoreErrTaskSvc) ShipTask(ctx context.Context, taskID uuid.UUID, shipped bool) error {
+	if shipped && s.restoreShipErr != nil {
+		return s.restoreShipErr
+	}
+	return s.followUpTaskCreator.ShipTask(ctx, taskID, shipped)
+}
+
+func TestClosedFollowUp_ErrorLoggingPaths(t *testing.T) {
+	collapseFollowUpRetrySleeps(t)
+	ctx := context.Background()
+	env := setupFollowUpEnv(t)
+	sourceTask := env.taskRepo.items[env.sourceID]
+
+	pendWrap := &errFollowUpPendingRepo{
+		MockClosedFollowUpPendingRepository: env.pendingRepo,
+		listErr:                             errors.New("list pending boom"),
+		releaseClaimErr:                     errors.New("release claim boom"),
+		markNoticedErr:                      errors.New("mark noticed boom"),
+		markEscalatedErr:                    errors.New("mark escalated boom"),
+	}
+	rootsWrap := &errFollowUpRootsRepo{
+		MockClosedFollowUpRootRepository: env.rootsRepo,
+		compensateErr:                    errors.New("compensate boom"),
+		deleteErr:                        errors.New("delete claim boom"),
+	}
+	env.svc.followUpPending = pendWrap
+	env.svc.followUpRoots = rootsWrap
+
+	// 1. ReconcileClosedFollowUpPending ListDue error.
+	_, _, _, err := env.svc.ReconcileClosedFollowUpPending(ctx)
+	require.Error(t, err)
+
+	// 2. ensurePendingNotice MarkNoticed error, releaseReconcileClaim ReleaseClaim error, deliverEscalationNotice MarkEscalated error.
+	cid := uuid.New()
+	env.svc.ensurePendingNotice(ctx, "enqueue", env.sourceID, cid)
+	env.svc.releaseReconcileClaim(ctx, cid)
+	env.svc.deliverEscalationNotice(ctx, &domain.ClosedFollowUpPending{CommentID: cid, SourceTaskID: env.sourceID, Attempts: 3}, errors.New("boom"))
+
+	// 3. claimAndCreateRoot depRepo.Create error + commentRepo.Create error (postFollowUpNotice).
+	env.depRepo.errToReturn = errors.New("dep create boom")
+	c1 := &domain.Comment{ID: uuid.New(), TaskID: env.sourceID, AuthorID: uuid.New(), AuthorType: domain.ActorTypeUser, Body: "finding: dep and notice fail"}
+	env.commentRepo.errToReturn = errors.New("notice comment boom")
+	require.NoError(t, env.svc.claimAndCreateRoot(ctx, sourceTask, c1, false))
+
+	// 4. postDeferredRepeatNotice + postRepeatOnRoot + releaseClaim + compensateFailedReopen errors.
+	root := &domain.Task{ID: uuid.New(), ProjectID: uuid.New(), StatusID: env.doneID, IsShipped: true, Title: "root"}
+	env.taskRepo.items[root.ID] = root
+	env.svc.postDeferredRepeatNotice(ctx, sourceTask, c1)
+	env.svc.postRepeatOnRoot(ctx, sourceTask, root, c1, false)
+	env.svc.releaseClaim(ctx, env.sourceID, "k1")
+	env.svc.compensateFailedReopen(ctx, sourceTask, "k1", root.ID, repository.ReopenClaim{})
+
+	// 5. deliverRepeatFinding: no todo column (todoID == uuid.Nil), and ShipTask(true) error after MoveTask error.
+	noTodoProj := uuid.New()
+	noTodoDone := uuid.New()
+	env.statusRepo.items[noTodoDone] = &domain.TaskStatus{ID: noTodoDone, ProjectID: noTodoProj, Category: domain.StatusCategoryDone}
+	noTodoRoot := &domain.Task{ID: uuid.New(), ProjectID: noTodoProj, StatusID: noTodoDone, Title: "no-todo root"}
+	env.taskRepo.items[noTodoRoot.ID] = noTodoRoot
+	_, err = env.svc.followUpRoots.Claim(ctx, env.sourceID, "k-no-todo", noTodoRoot.ID, timeNow())
+	require.NoError(t, err)
+	require.NoError(t, env.svc.deliverRepeatFinding(ctx, sourceTask, c1, "k-no-todo", false))
+
+	shipErrSvc := &shipRestoreErrTaskSvc{followUpTaskCreator: env.taskSvc, restoreShipErr: errors.New("restore ship boom")}
+	env.svc.taskSvc = shipErrSvc
+	env.taskSvc.moveErr = errors.New("move back to todo failed")
+	_, err = env.svc.followUpRoots.Claim(ctx, env.sourceID, "k-ship-restore", root.ID, timeNow())
+	require.NoError(t, err)
+	_ = env.svc.deliverRepeatFinding(ctx, sourceTask, c1, "k-ship-restore", false)
 }

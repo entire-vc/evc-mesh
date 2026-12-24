@@ -28,10 +28,10 @@ func postWaitDecision(t *testing.T, body string) triageTestEnv {
 
 func TestWaitDecision_HumanHandle_ArmsGate(t *testing.T) {
 	for name, body := range map[string]string{
-		"plain":           "Готово, жду выбора.\n\n⏳ WAIT decision:@pavel: вариант A или B?",
-		"no question":     "Итог.\n⏳ WAIT decision:@pavel",
-		"trailing blanks": "Итог.\n⏳ WAIT decision:@pavel: GO?\n\n",
-		"upper-case slug": "Итог.\n⏳ WAIT decision:@Pavel: GO?",
+		"plain":           "Готово, жду выбора.\n\n⏳ WAIT decision:@owner: вариант A или B?",
+		"no question":     "Итог.\n⏳ WAIT decision:@owner",
+		"trailing blanks": "Итог.\n⏳ WAIT decision:@owner: GO?\n\n",
+		"upper-case slug": "Итог.\n⏳ WAIT decision:@Owner: GO?",
 	} {
 		t.Run(name, func(t *testing.T) {
 			env := postWaitDecision(t, body)
@@ -46,10 +46,10 @@ func TestWaitDecision_NegativeControls(t *testing.T) {
 	for name, body := range map[string]string{
 		"agent handle":    "Итог.\n⏳ WAIT decision:@liam: нужен вердикт",
 		"unknown handle":  "Итог.\n⏳ WAIT decision:@nobody-here: ?",
-		"backticks":       "Маркер пишется `⏳ WAIT decision:@pavel: вопрос` — это шаблон.",
-		"blockquote":      "Шаблон:\n\n> ⏳ WAIT decision:@pavel: вопрос\n\nКонец.",
-		"fenced":          "Шаблон:\n\n```\n⏳ WAIT decision:@pavel: вопрос\n```\n\nКонец.",
-		"not the tail":    "⏳ WAIT decision:@pavel: вопрос\n\nА дальше обычный текст.",
+		"backticks":       "Маркер пишется `⏳ WAIT decision:@owner: вопрос` — это шаблон.",
+		"blockquote":      "Шаблон:\n\n> ⏳ WAIT decision:@owner: вопрос\n\nКонец.",
+		"fenced":          "Шаблон:\n\n```\n⏳ WAIT decision:@owner: вопрос\n```\n\nКонец.",
+		"not the tail":    "⏳ WAIT decision:@owner: вопрос\n\nА дальше обычный текст.",
 		"other wait kind": "Итог.\n⏳ WAIT card:#5eed0011",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -65,7 +65,7 @@ func TestWaitDecision_HumanReplyReleasesGate(t *testing.T) {
 	cid := uuid.New()
 	env.commentRepo.items[cid] = &domain.Comment{
 		ID: cid, TaskID: taskID, AuthorID: uuid.New(), AuthorType: domain.ActorTypeAgent,
-		Body:      "Итог.\n⏳ WAIT decision:@pavel: GO?",
+		Body:      "Итог.\n⏳ WAIT decision:@owner: GO?",
 		CreatedAt: frozenTime.Add(-2 * time.Hour),
 	}
 

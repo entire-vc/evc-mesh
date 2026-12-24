@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 
 interface TeamRelayIntegration {
+  type: string;
   enabled: boolean;
 }
 
@@ -23,9 +24,13 @@ export function useProjectTrIntegration(projId: string | undefined) {
       return;
     }
     setIsLoading(true);
-    api<TeamRelayIntegration>(`/api/v1/projects/${projId}/integrations/team-relay`)
+    // The collection represents an unconfigured integration with an empty
+    // list. Probing the optional singleton produces a browser console 404.
+    api<{ integrations: TeamRelayIntegration[] }>(`/api/v1/projects/${projId}/integrations`)
       .then((data) => {
-        if (mountedRef.current) setEnabled(data.enabled);
+        if (mountedRef.current) {
+          setEnabled(data.integrations.some((integration) => integration.type === "team_relay" && integration.enabled));
+        }
       })
       .catch(() => {
         if (mountedRef.current) setEnabled(false);

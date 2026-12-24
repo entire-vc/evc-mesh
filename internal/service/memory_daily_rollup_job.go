@@ -2,11 +2,11 @@ package service
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 )
 
 // Timing of MemoryDailyRollupJob.
@@ -27,14 +27,8 @@ const (
 	MemoryRollupMissSettle = domain.MemoryMissWindow + 5*time.Minute
 )
 
-// memoryDailyRollupStore is what the job needs from postgres.MemoryDailyRollupRepo.
-type memoryDailyRollupStore interface {
-	JournalSince(ctx context.Context) (*time.Time, error)
-	StatsWrittenDays(ctx context.Context, from, to time.Time) (map[time.Time]bool, error)
-	PendingUsageReads(ctx context.Context, day time.Time) (int64, error)
-	WriteStatsDay(ctx context.Context, day time.Time) (int64, error)
-	WriteBaseDay(ctx context.Context, day time.Time, journalSince *time.Time) (int64, bool, error)
-}
+// memoryDailyRollupStore is what the job needs from repository.MemoryDailyRollupRepository.
+type memoryDailyRollupStore = repository.MemoryDailyRollupRepository
 
 // MemoryDailyRollupJob is the nightly writer of the memory aggregates (U4) run
 // inside mesh-api, like the recall usage job:
@@ -56,7 +50,7 @@ type MemoryDailyRollupJob struct {
 }
 
 // NewMemoryDailyRollupJob creates the job; interval <= 0 means MemoryRollupInterval.
-func NewMemoryDailyRollupJob(repo *postgres.MemoryDailyRollupRepo, interval time.Duration) *MemoryDailyRollupJob {
+func NewMemoryDailyRollupJob(repo repository.MemoryDailyRollupRepository, interval time.Duration) *MemoryDailyRollupJob {
 	return newMemoryDailyRollupJob(repo, interval, time.Now)
 }
 
@@ -70,31 +64,31 @@ func newMemoryDailyRollupJob(store memoryDailyRollupStore, interval time.Duratio
 // RunOnce makes one pass. Errors are logged; the next pass retries.
 func (j *MemoryDailyRollupJob) RunOnce(ctx context.Context) {
 	now := j.now().UTC()
-	today := postgres.UTCDay(now)
+	today := repository.UTCDay(now)
 	yesterday := today.AddDate(0, 0, -1)
 
 	since, err := j.store.JournalSince(ctx)
 	if err != nil {
-		log.Printf("[memory-rollup] %v", err)
+		slog.Warn("memory rollup: journal since failed", "error", err)
 		return
 	}
 
 	if n, wrote, berr := j.store.WriteBaseDay(ctx, yesterday, since); berr != nil {
-		log.Printf("[memory-rollup] base %s: %v", yesterday.Format(time.DateOnly), berr)
+		slog.Warn("memory rollup: write base day failed", "day", yesterday.Format(time.DateOnly), "error", berr)
 	} else if wrote {
-		log.Printf("[memory-rollup] base %s: %d row(s)", yesterday.Format(time.DateOnly), n)
+		slog.Info("memory rollup: wrote base day", "day", yesterday.Format(time.DateOnly), "rows", n)
 	}
 
 	if since == nil {
 		return
 	}
-	first := postgres.UTCDay(*since)
-	if floor := postgres.UTCDay(now.Add(-MemoryRollupLookback)); first.Before(floor) {
+	first := repository.UTCDay(*since)
+	if floor := repository.UTCDay(now.Add(-MemoryRollupLookback)); first.Before(floor) {
 		first = floor
 	}
 	written, err := j.store.StatsWrittenDays(ctx, first, today)
 	if err != nil {
-		log.Printf("[memory-rollup] %v", err)
+		slog.Warn("memory rollup: list written stats days failed", "error", err)
 		return
 	}
 	for day := first; day.Before(today); day = day.AddDate(0, 0, 1) {
@@ -106,22 +100,25 @@ func (j *MemoryDailyRollupJob) RunOnce(ctx context.Context) {
 		}
 		pending, err := j.store.PendingUsageReads(ctx, day)
 		if err != nil {
-			log.Printf("[memory-rollup] stats %s: %v", day.Format(time.DateOnly), err)
+			slog.Warn("memory rollup: pending usage reads lookup failed", "day", day.Format(time.DateOnly), "error", err)
 			return
 		}
 		if pending > 0 {
 			if now.Before(day.AddDate(0, 0, 1).Add(MemoryRollupForceAfter)) {
 				continue
 			}
-			log.Printf("[memory-rollup] stats %s: %d recall read(s) still without final usage after %s, writing anyway",
-				day.Format(time.DateOnly), pending, MemoryRollupForceAfter)
+			slog.Warn("memory rollup: forcing stats day with pending usage reads",
+				"day", day.Format(time.DateOnly),
+				"pending_reads", pending,
+				"force_after", MemoryRollupForceAfter,
+			)
 		}
 		n, err := j.store.WriteStatsDay(ctx, day)
 		if err != nil {
-			log.Printf("[memory-rollup] stats %s: %v", day.Format(time.DateOnly), err)
+			slog.Warn("memory rollup: write stats day failed", "day", day.Format(time.DateOnly), "error", err)
 			return
 		}
-		log.Printf("[memory-rollup] stats %s: %d row(s)", day.Format(time.DateOnly), n)
+		slog.Info("memory rollup: wrote stats day", "day", day.Format(time.DateOnly), "rows", n)
 	}
 }
 

@@ -13,7 +13,7 @@ import (
 	"github.com/entire-vc/evc-mesh/internal/domain"
 )
 
-// These tests are the acceptance criteria of an internal ticket: the webhook was
+// These tests are the acceptance criteria of task 695d7ddf: the webhook was
 // live and answering 200 to 444 deliveries a week while creating nothing,
 // because it recognised only MESH-<uuid> — a spelling no agent writes. Each
 // case here is a form that appears in real pull requests.
@@ -100,12 +100,12 @@ func TestHandlePR_RecognisesFormsAgentsActuallyWrite(t *testing.T) {
 		{
 			name:  "full task URL in the body",
 			title: func(*domain.Task) string { return "chore: bump deps" },
-			body:  func(tk *domain.Task) string { return "See https://mesh.entire.host/t/" + tk.ID.String() },
+			body:  func(tk *domain.Task) string { return "See https://mesh.example.invalid/t/" + tk.ID.String() },
 		},
 		{
 			name:  "short task URL in the body",
 			title: func(*domain.Task) string { return "chore: bump deps" },
-			body:  func(tk *domain.Task) string { return "context: https://mesh.entire.host/t/" + tk.ID.String()[:8] },
+			body:  func(tk *domain.Task) string { return "context: https://mesh.example.invalid/t/" + tk.ID.String()[:8] },
 		},
 		{
 			name:  "keyword + bare uuid",
@@ -247,7 +247,7 @@ func TestHandlePR_TitleReferenceOutranksBody(t *testing.T) {
 
 	ev := openEvent(606,
 		"MESH-"+wanted.ID.String()+" the real one",
-		"Follow-up to https://mesh.entire.host/t/"+other.ID.String(),
+		"Follow-up to https://mesh.example.invalid/t/"+other.ID.String(),
 		"")
 
 	res, err := h.svc.HandleGitHubPullRequestEvent(context.Background(), ev)
@@ -282,7 +282,7 @@ func TestResolveTaskRef_UsedByPushPath(t *testing.T) {
 func TestExtractTaskRefs_RejectsPrefixShorterThanSix(t *testing.T) {
 	assert.Empty(t, ExtractTaskRefs(TaskRefSource{Name: "body", Text: "Refs #abc1"}))
 	assert.Empty(t, ExtractTaskRefs(TaskRefSource{Name: "body",
-		Text: "https://mesh.entire.host/t/" + strings.Repeat("a", 5)}))
+		Text: "https://mesh.example.invalid/t/" + strings.Repeat("a", 5)}))
 }
 
 // ---------------------------------------------------------------------------
@@ -349,7 +349,7 @@ func TestHandlePR_SameTaskNamedTwice_IsNotAmbiguous(t *testing.T) {
 
 	ev := openEvent(703,
 		"MESH-"+task.ID.String(),
-		"See https://mesh.entire.host/t/"+task.ID.String()+" and #"+task.ID.String()[:8],
+		"See https://mesh.example.invalid/t/"+task.ID.String()+" and #"+task.ID.String()[:8],
 		"liam/"+task.ID.String()[:8]+"-slug")
 
 	res, err := h.svc.HandleGitHubPullRequestEvent(context.Background(), ev)
@@ -370,7 +370,7 @@ func TestHandlePR_SameTaskViaTwoSpellings_NoTitleRef_StillResolves(t *testing.T)
 
 	ev := openEvent(705,
 		"feat: cost tracking dashboard",
-		"Context: https://mesh.entire.host/t/"+task.ID.String()+"\n\nRefs #"+task.ID.String()[:8],
+		"Context: https://mesh.example.invalid/t/"+task.ID.String()+"\n\nRefs #"+task.ID.String()[:8],
 		"")
 
 	res, err := h.svc.HandleGitHubPullRequestEvent(context.Background(), ev)

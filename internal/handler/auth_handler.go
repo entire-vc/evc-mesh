@@ -3,7 +3,7 @@ package handler
 import (
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -103,7 +103,7 @@ var cookieInsecureOptOut = os.Getenv("MESH_COOKIE_INSECURE") == "true"
 //	direct, client sends https  -> X-Forwarded-Proto='https'
 //	through Caddy, same request -> X-Forwarded-Proto='http'
 //
-// So a header-trusting check returns false on https://mesh.entire.host and
+// So a header-trusting check returns false on https://mesh.example.invalid and
 // drops Secure from the cookie — on a host that has no HSTS and answers on
 // port 80, which is exactly the setup where a cleartext request carries the
 // cookie out before the 308 redirect can upgrade it.
@@ -314,7 +314,7 @@ func (h *AuthHandler) Refresh(c echo.Context) error {
 		// write past its deadline) was nowhere in the log.
 		var apiErr *apierror.Error
 		if errors.As(err, &apiErr) && apiErr.StatusCode() >= http.StatusInternalServerError {
-			log.Printf("ERROR %s %s: %s", c.Request().Method, c.Request().URL.Path, apiErr.Details)
+			slog.Error("auth refresh failed", "method", c.Request().Method, "path", c.Request().URL.Path, "error", apiErr.Details)
 		}
 		return handleError(c, err)
 	}

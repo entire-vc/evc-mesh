@@ -12,7 +12,7 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/entire-vc/evc-mesh/pkg/sdk"
@@ -88,7 +88,7 @@ func Orchestrate(ctx context.Context, client *sdk.Client) error {
 			Capabilities: cfg.Capabilities,
 		})
 		if regErr != nil {
-			log.Printf("register sub-agent %q: %v — skipping", cfg.Name, regErr)
+			slog.Warn("register sub-agent failed, skipping", "agent", cfg.Name, "error", regErr)
 			continue
 		}
 		fmt.Printf("  Spawned sub-agent: %s (id=%s)\n", subAgent.Name, subAgent.ID)
@@ -99,14 +99,14 @@ func Orchestrate(ctx context.Context, client *sdk.Client) error {
 			Priority: parentTask.Priority,
 		})
 		if subErr != nil {
-			log.Printf("create subtask for %q: %v — skipping", cfg.Name, subErr)
+			slog.Warn("create subtask failed, skipping", "agent", cfg.Name, "error", subErr)
 			continue
 		}
 
 		// Assign subtask to the new sub-agent.
 		_, assignErr := client.AssignTask(ctx, subtask.ID, subAgent.ID, "agent")
 		if assignErr != nil {
-			log.Printf("assign subtask %s to %s: %v", subtask.ID, subAgent.ID, assignErr)
+			slog.Warn("assign subtask failed", "subtask_id", subtask.ID, "agent_id", subAgent.ID, "error", assignErr)
 		}
 
 		results = append(results, SubtaskResult{
@@ -153,7 +153,7 @@ func Orchestrate(ctx context.Context, client *sdk.Client) error {
 		Tags:   []string{"orchestration", "summary"},
 	})
 	if err != nil {
-		log.Printf("publish summary event: %v", err)
+		slog.Warn("publish summary event failed", "error", err)
 	}
 
 	fmt.Printf("Orchestration complete: %d/%d subtasks done\n", doneCount, len(results))
@@ -179,7 +179,7 @@ func pollSubtasks(ctx context.Context, client *sdk.Client, projectID string, res
 			// Fetch current statuses for the project.
 			statuses, err := client.ListStatuses(ctx, projectID)
 			if err != nil {
-				log.Printf("list statuses: %v", err)
+				slog.Warn("list statuses failed", "error", err)
 				continue
 			}
 
@@ -196,7 +196,7 @@ func pollSubtasks(ctx context.Context, client *sdk.Client, projectID string, res
 				}
 				subtask, err := client.GetTask(ctx, r.SubtaskID)
 				if err != nil {
-					log.Printf("get subtask %s: %v", r.SubtaskID, err)
+					slog.Warn("get subtask failed", "subtask_id", r.SubtaskID, "error", err)
 					allDone = false
 					continue
 				}

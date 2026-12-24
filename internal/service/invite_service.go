@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -75,7 +75,7 @@ func (s *inviteService) deliver(ctx context.Context, wsID uuid.UUID, toEmail, wo
 		// Configured-but-broken mail is the case that used to vanish entirely:
 		// the error was assigned to _ and the API still answered 201. Record it
 		// where an operator can find it, without the token.
-		log.Printf("invite_service: sending invitation email to %s failed: %v", toEmail, err)
+		slog.Warn("invite: sending invitation email failed", "to", toEmail, "error", err)
 	}
 	return d
 }
@@ -244,7 +244,7 @@ func (s *inviteService) AcceptInvite(ctx context.Context, input AcceptInviteInpu
 		// implementation of that rule.
 		username, unameErr := s.authSvc.DeriveUsername(ctx, email)
 		if unameErr != nil {
-			log.Printf("invite_service.AcceptInvite: derive username for %s: %v", email, unameErr)
+			slog.Error("invite: derive username failed", "email", email, "error", unameErr)
 			return "", "", apierror.InternalError("could not allocate a username for this account")
 		}
 		now := time.Now()
@@ -265,7 +265,7 @@ func (s *inviteService) AcceptInvite(ctx context.Context, input AcceptInviteInpu
 			if errors.As(createErr, &pqErr) && pqErr.Code == "23505" {
 				return "", "", apierror.Conflict("an account with this email or username already exists")
 			}
-			log.Printf("invite_service.AcceptInvite: create user %s: %v", email, createErr)
+			slog.Error("invite: create user failed", "email", email, "error", createErr)
 			return "", "", apierror.InternalError("could not create an account for this invite")
 		}
 	}

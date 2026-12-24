@@ -172,14 +172,14 @@ func TestNotifyMentions_NonCollidingAgentSlugUnaffected(t *testing.T) {
 func TestNotifyMentions_PureUserSlugRecordsAUserRow(t *testing.T) {
 	env := setupCollisionTestEnv()
 
-	user := &domain.User{ID: uuid.New(), Username: "pavel", Name: "Pavel"}
+	user := &domain.User{ID: uuid.New(), Username: "owner", Name: "Owner"}
 	env.userRepo.AddUser(env.wsID, user)
 
 	taskID := uuid.New()
 	env.taskRepo.items[taskID] = &domain.Task{ID: taskID, ProjectID: env.projID, Title: "T"}
 	task := env.taskRepo.items[taskID]
 
-	comment := &domain.Comment{ID: uuid.New(), TaskID: taskID, Body: "@pavel a question"}
+	comment := &domain.Comment{ID: uuid.New(), TaskID: taskID, Body: "@owner a question"}
 	env.svc.notifyMentions(context.Background(), comment, task, "", env.wsID)
 
 	rows := env.deliveryRepo.snapshot()

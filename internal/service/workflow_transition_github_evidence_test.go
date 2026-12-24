@@ -165,7 +165,7 @@ func TestSyncGitHubEvidenceForGate_NoCheckerKeepsGitLabEvidence(t *testing.T) {
 	gh := cachedGreenGitHubLink(task.ID, 81, head)
 	gl := cachedGreenGitHubLink(task.ID, 7, head)
 	gl.Provider = domain.VCSProviderGitLab
-	gl.URL = "https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/7"
+	gl.URL = "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/7"
 	require.True(t, gl.IsMergedShippedGreen(), "red first: the GitLab link proves delivery as stored")
 	require.NoError(t, repo.Create(context.Background(), &gh))
 	require.NoError(t, repo.Create(context.Background(), &gl))

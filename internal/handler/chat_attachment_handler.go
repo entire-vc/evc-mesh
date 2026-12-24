@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/internal/storage"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
@@ -29,11 +29,11 @@ type ChatAttachmentStore interface {
 }
 
 type ChatAttachmentHandler struct {
-	repo  *postgres.ChatAttachmentRepo
+	repo  repository.ChatAttachmentRepository
 	store ChatAttachmentStore
 }
 
-func NewChatAttachmentHandler(repo *postgres.ChatAttachmentRepo, store ChatAttachmentStore) *ChatAttachmentHandler {
+func NewChatAttachmentHandler(repo repository.ChatAttachmentRepository, store ChatAttachmentStore) *ChatAttachmentHandler {
 	return &ChatAttachmentHandler{repo: repo, store: store}
 }
 

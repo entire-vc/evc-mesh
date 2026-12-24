@@ -37,7 +37,8 @@ func TestAgentCallback_Log_PositiveControl(t *testing.T) {
 
 	s.deliverWithRetry(srv.URL, agentID, "task.assigned", "d1", []byte(`{}`))
 
-	assert.Contains(t, logged(), "callback delivered for agent "+agentID.String())
+	assert.Contains(t, logged(), "agent notify: callback delivered")
+	assert.Contains(t, logged(), "agent_id="+agentID.String())
 }
 
 // Success path.

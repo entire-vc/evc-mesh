@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { LoginPage } from "@/pages/login";
 import { useAuthStore } from "@/stores/auth";
 import { api } from "@/lib/api";
@@ -12,10 +12,18 @@ vi.mock("@/lib/api", async () => {
 
 const mockApi = vi.mocked(api);
 
-function renderLogin() {
+function LocationProbe() {
+  const loc = useLocation();
+  return <div data-testid="loc">{loc.pathname + loc.search + loc.hash}</div>;
+}
+
+function renderLogin(initialEntry = "/login") {
   return render(
-    <MemoryRouter>
-      <LoginPage />
+    <MemoryRouter initialEntries={[initialEntry]}>
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="*" element={<LocationProbe />} />
+      </Routes>
     </MemoryRouter>,
   );
 }
@@ -52,5 +60,47 @@ describe("LoginPage — registration link visibility", () => {
     await waitFor(() =>
       expect(screen.getByRole("link", { name: "Register" })).toBeInTheDocument(),
     );
+  });
+});
+
+describe("LoginPage — redirect after sign-in", () => {
+  it("returns to /connect?code=... after sign-in when redirect query param is set", async () => {
+    mockApi.mockResolvedValueOnce({ registration_enabled: false });
+    const login = vi.fn().mockImplementation(async () => {
+      useAuthStore.setState({ isAuthenticated: true });
+    });
+    useAuthStore.setState({ login });
+
+    renderLogin("/login?redirect=%2Fconnect%3Fcode%3DABCD-EFGH");
+
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "ada@example.com" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(await screen.findByTestId("loc")).toHaveTextContent("/connect?code=ABCD-EFGH");
+  });
+
+  it("returns to /me#api-tokens preserving the hash after sign-in", async () => {
+    mockApi.mockResolvedValueOnce({ registration_enabled: false });
+    const login = vi.fn().mockImplementation(async () => {
+      useAuthStore.setState({ isAuthenticated: true });
+    });
+    useAuthStore.setState({ login });
+
+    renderLogin("/login?redirect=%2Fme%23api-tokens");
+
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "ada@example.com" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(await screen.findByTestId("loc")).toHaveTextContent("/me#api-tokens");
+  });
+
+  it("ignores protocol-relative redirects like //evil.example", async () => {
+    mockApi.mockResolvedValueOnce({ registration_enabled: false });
+    useAuthStore.setState({ isAuthenticated: true });
+    renderLogin("/login?redirect=%2F%2Fevil.example%2Fphish");
+
+    expect(await screen.findByTestId("loc")).toHaveTextContent("/");
   });
 });

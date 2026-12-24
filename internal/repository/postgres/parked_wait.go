@@ -16,6 +16,7 @@ import (
 	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
 
+	"github.com/entire-vc/evc-mesh/internal/config"
 	"github.com/entire-vc/evc-mesh/internal/domain"
 	"github.com/entire-vc/evc-mesh/pkg/actorctx"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
@@ -43,9 +44,28 @@ func lockParkedTask(ctx context.Context, tx *sqlx.Tx, id uuid.UUID) (*domain.Tas
 	return &task, err
 }
 
+func normalizeBacklogHoldLabels(cfg config.BacklogPromotionConfig) map[string]struct{} {
+	out := map[string]struct{}{}
+	for _, group := range [][]string{cfg.PassiveWaitLabels, cfg.HumanGateLabels, cfg.NoPromoteLabels} {
+		for _, raw := range group {
+			if label := strings.ToLower(strings.TrimSpace(raw)); label != "" {
+				out[label] = struct{}{}
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // Check while holding the task row lock. All task/lease/gate/comment/edge writers
 // serialize here and advance task.version; no stale labels are copied back.
 func parkedSnapshot(task *domain.Task, p domain.ParkedWaitPlan, actor uuid.UUID, now time.Time) error {
+	return parkedSnapshotWithHoldLabels(task, p, actor, now, nil)
+}
+
+func parkedSnapshotWithHoldLabels(task *domain.Task, p domain.ParkedWaitPlan, actor uuid.UUID, now time.Time, extraHoldLabels map[string]struct{}) error {
 	if p.ExpectedVersion != task.Version || p.ProjectID != task.ProjectID || task.AssigneeID == nil ||
 		p.OwnerID != *task.AssigneeID || p.OwnerType != task.AssigneeType || task.HumanGate || task.IsShipped || task.AssigneeType == domain.AssigneeTypeUser || task.DelegationLevel == domain.DelegationLevelSupervised {
 		return parkedConflict()
@@ -99,7 +119,10 @@ func parkedSnapshot(task *domain.Task, p domain.ParkedWaitPlan, actor uuid.UUID,
 		}
 		switch label {
 		case "freeze", "no-promote", "no-intake-promote", "hold", "manual-park", "wait-external",
-			"awaiting-window", "no-alex-triage", "backlog-candidate", "golden", "eval-harness", "kind:monitor", "kind:verify":
+			"awaiting-window", "no-owner-triage", "backlog-candidate", "golden", "eval-harness", "kind:monitor", "kind:verify":
+			return parkedConflict()
+		}
+		if _, ok := extraHoldLabels[label]; ok {
 			return parkedConflict()
 		}
 		if strings.HasPrefix(label, "park:") || strings.HasPrefix(label, "wake:") ||
@@ -169,7 +192,7 @@ func (r *TaskRepo) RegisterParkedWait(ctx context.Context, taskID uuid.UUID, p d
 	// A future unrelated start_after prevents release, not discovery/registration.
 	check := p
 	check.ClearStartAfter = true
-	if checkErr := parkedSnapshot(task, check, actor, time.Now()); checkErr != nil {
+	if checkErr := parkedSnapshotWithHoldLabels(task, check, actor, time.Now(), r.backlogPromotionHoldLabels); checkErr != nil {
 		return nil, checkErr
 	}
 	var category string
@@ -189,8 +212,8 @@ func (r *TaskRepo) RegisterParkedWait(ctx context.Context, taskID uuid.UUID, p d
 	if checkErr := validateParkedComment(comment, p); checkErr != nil {
 		return nil, checkErr
 	}
-	// The `⏳ WAIT` text match below registers the legacy parked-wait protocol.
-	// Its only caller was retired on 2026-10-16.
+	// The `⏳ WAIT` text match below is the parked-wait protocol of bob
+	// scripts/fleet_wait.py, whose only caller is fiddler (retired 2026-10-16).
 	// It identifies the WAIT comment being registered; it does not decide on its own
 	// whether a card lives. Kept for that driver only, until the parked-waits
 	// endpoint is removed (deadline 2026-12-15). Runner lanes use typed
@@ -323,7 +346,7 @@ func (r *TaskRepo) ReleaseParkedWaitVerified(ctx context.Context, taskID uuid.UU
 	if checkErr := tx.GetContext(ctx, &now, `SELECT clock_timestamp()`); checkErr != nil {
 		return nil, checkErr
 	}
-	if checkErr := parkedSnapshot(task, p, actor, now); checkErr != nil {
+	if checkErr := parkedSnapshotWithHoldLabels(task, p, actor, now, r.backlogPromotionHoldLabels); checkErr != nil {
 		return nil, checkErr
 	}
 	var old, target struct {
@@ -409,7 +432,7 @@ func (r *TaskRepo) ReleaseParkedWaitVerified(ctx context.Context, taskID uuid.UU
 	if checkErr := tx.GetContext(ctx, &now, `SELECT clock_timestamp()`); checkErr != nil {
 		return nil, checkErr
 	}
-	if checkErr := parkedSnapshot(task, p, actor, now); checkErr != nil {
+	if checkErr := parkedSnapshotWithHoldLabels(task, p, actor, now, r.backlogPromotionHoldLabels); checkErr != nil {
 		return nil, checkErr
 	}
 	switch p.Reason {

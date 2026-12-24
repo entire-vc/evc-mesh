@@ -325,7 +325,7 @@ type TaskServiceAutoTransitionConfigurable interface {
 // TaskStatusService provides business logic for task status management.
 type TaskStatusService interface {
 	Create(ctx context.Context, status *domain.TaskStatus) error
-	Update(ctx context.Context, status *domain.TaskStatus) error
+	Update(ctx context.Context, status *domain.TaskStatus, defaultChange ...bool) error
 	Delete(ctx context.Context, id uuid.UUID) error
 	ListByProject(ctx context.Context, projectID uuid.UUID) ([]domain.TaskStatus, error)
 	// ListByTask returns the statuses of the project owning the given task, so a
@@ -423,6 +423,7 @@ type UploadArtifactInput struct {
 	Name           string              `json:"name"`
 	ArtifactType   domain.ArtifactType `json:"artifact_type"`
 	MimeType       string              `json:"mime_type"`
+	Metadata       json.RawMessage     `json:"metadata"`
 	UploadedBy     uuid.UUID           `json:"uploaded_by"`
 	UploadedByType domain.UploaderType `json:"uploaded_by_type"`
 	Reader         io.Reader           `json:"-"`
@@ -2198,7 +2199,7 @@ type OAuthService interface {
 	PurgeExpired(ctx context.Context) (codes, tokens int64, err error)
 	// ResyncConnectorMemberships re-mirrors every active connector agent's
 	// project memberships onto its supervisor's CURRENT ones, correcting both
-	// added-after and removed-after drift (an internal ticket: the one-shot mirror
+	// added-after and removed-after drift (task cf226500: the one-shot mirror
 	// at registration time never re-syncs on its own). Periodic housekeeping,
 	// like PurgeExpired — not on the request or grant-reuse path.
 	ResyncConnectorMemberships(ctx context.Context) (ResyncConnectorMembershipsResult, error)

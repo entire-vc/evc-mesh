@@ -39,6 +39,9 @@ const (
 	IdemRouteCommentCreate  = "comment.create"
 	IdemRouteArtifactCreate = "artifact.create"
 	IdemRouteTaskFinish     = "task.finish"
+	IdemRouteTaskWait       = "task.wait"
+	IdemRouteTaskNext       = "task.next"
+	IdemRouteVCSLinkCreate  = "vcs_link.create"
 	IdemRouteSessionReport  = "session.report"
 )
 

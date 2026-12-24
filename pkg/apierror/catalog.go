@@ -5,15 +5,18 @@ package apierror
 // English message; clients translate by code and fall back to the message for
 // a code they do not know.
 const (
-	CodeBadRequest         = "bad_request"
-	CodeValidationFailed   = "validation_failed"
-	CodeUnauthorized       = "unauthorized"
-	CodeForbidden          = "forbidden"
-	CodeNotFound           = "not_found"
-	CodeConflict           = "conflict"
-	CodeRateLimited        = "rate_limited"
-	CodeServiceUnavailable = "service_unavailable"
-	CodeInternalError      = "internal_error"
+	CodeBadRequest           = "bad_request"
+	CodeValidationFailed     = "validation_failed"
+	CodeUnauthorized         = "unauthorized"
+	CodeForbidden            = "forbidden"
+	CodeNotFound             = "not_found"
+	CodeConflict             = "conflict"
+	CodeRateLimited          = "rate_limited"
+	CodeServiceUnavailable   = "service_unavailable"
+	CodeInternalError        = "internal_error"
+	CodeTaskStatusDefault    = "task_status_default"
+	CodeTaskStatusInUse      = "task_status_in_use"
+	CodeTaskStatusReferenced = "task_status_referenced"
 )
 
 // Entry is one catalog row: the code and its text in every supported language.
@@ -36,6 +39,9 @@ var Catalog = []Entry{
 	{CodeRateLimited, "Too many requests. Try again later.", "Слишком много запросов. Повторите позже."},
 	{CodeServiceUnavailable, "The service is temporarily unavailable.", "Сервис временно недоступен."},
 	{CodeInternalError, "Internal server error.", "Внутренняя ошибка сервера."},
+	{CodeTaskStatusDefault, "Choose another default status before deleting this one.", "Выберите другой статус по умолчанию перед удалением этого."},
+	{CodeTaskStatusInUse, "Move the tasks out of this status before deleting it.", "Переместите карточки из этого статуса перед его удалением."},
+	{CodeTaskStatusReferenced, "This status is still referenced by tasks or workflow rules.", "На этот статус ещё ссылаются карточки или правила процесса."},
 
 	{"cas_conflict", "The task was changed by someone else. Reload it and try again.", "Задачу уже изменил кто-то другой. Обновите её и повторите."},
 	{"document_version_conflict", "The document was changed since you opened it. Reload it and re-apply your edit.", "Документ изменился с момента открытия. Обновите его и повторите правку."},

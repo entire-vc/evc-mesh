@@ -8,6 +8,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const testGateIntakeArticlePrefix = "https://blog.example.com/blog/"
+
+func setTestGateIntakeEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("MESH_GATE_INTAKE_PROJECT_ID", "12")
+	t.Setenv("MESH_GATE_INTAKE_ARTICLE_PREFIX", testGateIntakeArticlePrefix)
+}
+
 const gateIntakeValidBody = `{
   "schema": "contenthub-spark-gate-wake/v1",
   "approval_id": "3f0c2a5e-8b1d-4c7a-9e2f-1a2b3c4d5e6f",
@@ -18,8 +26,8 @@ const gateIntakeValidBody = `{
   "spark_project_id": 12,
   "mr_iid": 128,
   "head_sha": "0123456789abcdef0123456789abcdef01234567",
-  "mr_url": "https://gitlab.example.com/entire-vc/spark/-/merge_requests/128",
-  "article_url": "https://spark.entire.vc/blog/some-article"
+  "mr_url": "https://git.example.com/acme/app/-/merge_requests/128",
+  "article_url": "https://blog.example.com/blog/some-article"
 }`
 
 // The canonical form is frozen: receipts never expire, so a change in it turns
@@ -27,16 +35,51 @@ const gateIntakeValidBody = `{
 // written by hand from the contract (sorted keys, no whitespace, decimal
 // integers, no HTML escaping); the hash pins it.
 const (
-	gateIntakeGoldenCanonical = `{"approval_id":"3f0c2a5e-8b1d-4c7a-9e2f-1a2b3c4d5e6f","article_url":"https://spark.entire.vc/blog/some-article",` +
+	gateIntakeGoldenCanonical = `{"approval_id":"3f0c2a5e-8b1d-4c7a-9e2f-1a2b3c4d5e6f","article_url":"https://blog.example.com/blog/some-article",` +
 		`"draft_version":3,"head_sha":"0123456789abcdef0123456789abcdef01234567",` +
 		`"manifest_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","mr_iid":128,` +
-		`"mr_url":"https://gitlab.example.com/entire-vc/spark/-/merge_requests/128",` +
+		`"mr_url":"https://git.example.com/acme/app/-/merge_requests/128",` +
 		`"payload_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",` +
 		`"schema":"contenthub-spark-gate-wake/v1","spark_project_id":12,"task_id":4711}`
-	gateIntakeGoldenSHA = "043e8421b83f948b53f68be198dd3e7f5e2faaa5cbf3cb3933c4981e65128d90"
+	gateIntakeGoldenSHA = "17d77cfcea35a3bef37bd281a041228e2971c5b452da2683496c719f5525294a"
 )
 
+func TestGateIntake_FailClosedWhenUnconfigured(t *testing.T) {
+	t.Setenv("MESH_GATE_INTAKE_PROJECT_ID", "")
+	t.Setenv("MESH_GATE_INTAKE_ARTICLE_PREFIX", "")
+	r, perr := ParseGateIntakeRequest([]byte(gateIntakeValidBody))
+	require.Nil(t, r)
+	require.NotNil(t, perr)
+	assert.Equal(t, 400, perr.Status)
+	assert.Contains(t, perr.Fields, "spark_project_id")
+	assert.Contains(t, perr.Fields, "article_url")
+}
+
+func TestGateIntakeProjectIDFromEnv(t *testing.T) {
+	cases := []struct {
+		name   string
+		val    string
+		wantID int64
+		wantOK bool
+	}{
+		{name: "valid positive int", val: " 12 ", wantID: 12, wantOK: true},
+		{name: "empty", val: "", wantID: 0, wantOK: false},
+		{name: "non-int", val: "abc", wantID: 0, wantOK: false},
+		{name: "zero", val: "0", wantID: 0, wantOK: false},
+		{name: "negative", val: "-5", wantID: 0, wantOK: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MESH_GATE_INTAKE_PROJECT_ID", tc.val)
+			id, ok := GateIntakeProjectIDFromEnv()
+			assert.Equal(t, tc.wantOK, ok)
+			assert.Equal(t, tc.wantID, id)
+		})
+	}
+}
+
 func TestGateIntake_CanonicalJSON_GoldenVector(t *testing.T) {
+	setTestGateIntakeEnv(t)
 	r, perr := ParseGateIntakeRequest([]byte(gateIntakeValidBody))
 	require.Nil(t, perr)
 	assert.Equal(t, gateIntakeGoldenCanonical, string(r.CanonicalJSON()))
@@ -44,13 +87,14 @@ func TestGateIntake_CanonicalJSON_GoldenVector(t *testing.T) {
 }
 
 func TestGateIntake_Fingerprint_IgnoresKeyOrderAndWhitespace(t *testing.T) {
+	setTestGateIntakeEnv(t)
 	a, perr := ParseGateIntakeRequest([]byte(gateIntakeValidBody))
 	require.Nil(t, perr)
 	compact := `{"task_id":4711,"mr_iid":128,"approval_id":"3f0c2a5e-8b1d-4c7a-9e2f-1a2b3c4d5e6f","draft_version":3,` +
 		`"payload_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",` +
 		`"manifest_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","spark_project_id":12,` +
 		`"head_sha":"0123456789abcdef0123456789abcdef01234567","schema":"contenthub-spark-gate-wake/v1",` +
-		`"mr_url":"https:\/\/gitlab.example.com\/entire-vc\/spark\/-\/merge_requests\/128","article_url":"https://spark.entire.vc/blog/some-article"}`
+		`"mr_url":"https:\/\/git.example.com\/acme\/app\/-\/merge_requests\/128","article_url":"https://blog.example.com/blog/some-article"}`
 	b, perr := ParseGateIntakeRequest([]byte(compact))
 	require.Nil(t, perr)
 	assert.Equal(t, a.RequestSHA256(), b.RequestSHA256())
@@ -60,6 +104,7 @@ func TestGateIntake_Fingerprint_IgnoresKeyOrderAndWhitespace(t *testing.T) {
 }
 
 func TestGateIntake_ParseRefusals(t *testing.T) {
+	setTestGateIntakeEnv(t)
 	sub := func(old, new string) string { return strings.Replace(gateIntakeValidBody, old, new, 1) }
 	cases := []struct {
 		name   string
@@ -90,9 +135,9 @@ func TestGateIntake_ParseRefusals(t *testing.T) {
 		{"same hashes", sub(`bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`, `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`), 400, "validation_failed", "manifest_sha256"},
 		{"short head", sub(`01234567"`, `0123456"`), 400, "validation_failed", "head_sha"},
 		{"upper head", sub(`0123456789abcdef0123`, `0123456789ABCDEF0123`), 400, "validation_failed", "head_sha"},
-		{"http mr url", sub(`"https://gitlab.example.com`, `"http://gitlab.example.com`), 400, "validation_failed", "mr_url"},
+		{"http mr url", sub(`"https://git.example.com`, `"http://git.example.com`), 400, "validation_failed", "mr_url"},
 		{"mr url iid", sub(`merge_requests/128"`, `merge_requests/129"`), 400, "validation_failed", "mr_url"},
-		{"article host", sub(`https://spark.entire.vc/blog/`, `https://evil.example/blog/`), 400, "validation_failed", "article_url"},
+		{"article host", sub(testGateIntakeArticlePrefix, `https://evil.example/blog/`), 400, "validation_failed", "article_url"},
 		{"empty slug", sub(`blog/some-article`, `blog/`), 400, "validation_failed", "article_url"},
 		{"empty slug before query", sub(`blog/some-article`, `blog/?x=1`), 400, "validation_failed", "article_url"},
 		{"empty slug before fragment", sub(`blog/some-article`, `blog/#section`), 400, "validation_failed", "article_url"},
@@ -129,6 +174,7 @@ func TestGateIntake_Token(t *testing.T) {
 }
 
 func TestGateIntake_TitleAndDescription(t *testing.T) {
+	setTestGateIntakeEnv(t)
 	r, perr := ParseGateIntakeRequest([]byte(gateIntakeValidBody))
 	require.Nil(t, perr)
 	assert.Equal(t, "Spark gate: MR !128 · approval 3f0c2a5e · v3", r.Title())
@@ -139,6 +185,7 @@ func TestGateIntake_TitleAndDescription(t *testing.T) {
 }
 
 func TestGateIntake_ParseRefusals_FieldShapes(t *testing.T) {
+	setTestGateIntakeEnv(t)
 	sub := func(old, new string) string {
 		require.Contains(t, gateIntakeValidBody, old)
 		return strings.Replace(gateIntakeValidBody, old, new, 1)
@@ -150,8 +197,8 @@ func TestGateIntake_ParseRefusals_FieldShapes(t *testing.T) {
 		{"integer beyond int64", sub(`"task_id": 4711`, `"task_id": 99999999999999999999`), "task_id"},
 		{"manifest hash not hex", sub(`"manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"`, `"manifest_sha256": "BB"`), "manifest_sha256"},
 		{"mr_url with bad mr_iid still checked as URL", sub(`"mr_iid": 128`, `"mr_iid": 0`), "mr_iid"},
-		{"article_url that does not parse", sub(`"article_url": "https://spark.entire.vc/blog/some-article"`, `"article_url": "https://spark.entire.vc/blog/%zz"`), "article_url"},
-		{"article_url on another host", sub(`"article_url": "https://spark.entire.vc/blog/some-article"`, `"article_url": "https://example.com/blog/x"`), "article_url"},
+		{"article_url that does not parse", sub(`"article_url": "https://blog.example.com/blog/some-article"`, `"article_url": "https://blog.example.com/blog/%zz"`), "article_url"},
+		{"article_url on another host", sub(`"article_url": "https://blog.example.com/blog/some-article"`, `"article_url": "https://example.com/blog/x"`), "article_url"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

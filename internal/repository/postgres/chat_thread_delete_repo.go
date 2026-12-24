@@ -10,13 +10,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/internal/storage"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
 // ChatPurgeAfter is how long a soft-deleted thread stays in the database before
 // its rows and S3 objects are removed for good (agent-chat-openapi §2 rule 6).
-const ChatPurgeAfter = 30 * 24 * time.Hour
+const ChatPurgeAfter = repository.ChatPurgeAfter
 
 // Stable reasons written to turns.stop_reason / commands.detail.
 const (
@@ -38,6 +39,8 @@ type ChatThreadDeleteRepo struct {
 	store ChatObjectStore
 	now   func() time.Time
 }
+
+var _ repository.ChatThreadDeleteRepository = (*ChatThreadDeleteRepo)(nil)
 
 func NewChatThreadDeleteRepo(db *sqlx.DB, store ChatObjectStore) *ChatThreadDeleteRepo {
 	return &ChatThreadDeleteRepo{db: db, store: store, now: time.Now}
@@ -176,10 +179,7 @@ func (r *ChatThreadDeleteRepo) expireOne(ctx context.Context, id uuid.UUID) (boo
 }
 
 // PurgeResult counts what one purge pass removed.
-type PurgeResult struct {
-	Threads int
-	Objects int
-}
+type PurgeResult = repository.PurgeResult
 
 // PurgeDeleted physically removes threads soft-deleted more than ChatPurgeAfter
 // ago: first their S3 objects, then the rows (messages, turns, attachments and

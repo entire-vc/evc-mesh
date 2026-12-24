@@ -236,7 +236,7 @@ func TestCommentHandler_List_WithIncludeInternal(t *testing.T) {
 
 // TestCommentHandler_List_SortDirBinding pins that the handler binds and
 // normalizes sort_dir/order and passes the result through to the service
-// unchanged — the original defect (D3) was one layer down, in
+// unchanged — the original defect (task 4222c17d, D3) was one layer down, in
 // the repository hardcoding ASC regardless of what the handler bound, so this
 // test alone would NOT have caught that regression. It documents that this
 // layer is correct, so a future change here doesn't quietly break it while
@@ -721,7 +721,7 @@ func TestCommentHandler_GetRecentByWorkspace_URLRespectsForwardedHeaders(t *test
 
 	req := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
 	req.Header.Set("X-Forwarded-Proto", "https")
-	req.Header.Set("X-Forwarded-Host", "mesh.entire.host")
+	req.Header.Set("X-Forwarded-Host", "mesh.example.invalid")
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	c.SetParamNames("ws_id")
@@ -733,7 +733,7 @@ func TestCommentHandler_GetRecentByWorkspace_URLRespectsForwardedHeaders(t *test
 
 	var got domain.CommentViewPage
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
-	assert.Equal(t, "https://mesh.entire.host/t/"+taskID.String()+"?comment="+commentID.String(), got.Items[0].URL)
+	assert.Equal(t, "https://mesh.example.invalid/t/"+taskID.String()+"?comment="+commentID.String(), got.Items[0].URL)
 }
 
 func TestCommentHandler_GetRecentByWorkspace_BadWorkspaceID(t *testing.T) {

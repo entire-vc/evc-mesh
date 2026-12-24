@@ -91,7 +91,12 @@ func mergedAtForStatus(link *domain.VCSLink) *time.Time {
 // see agentSelectCols in agent_repo.go for why `SELECT *` is unsafe: sqlx
 // refuses to scan a column with no matching struct field, so an additive
 // migration to this table breaks every read until redeployed.
-const vcsLinkSelectCols = `id, task_id, provider, link_type, external_id, url, title, status, metadata, created_at, status_synced_at, merged_at, pipeline_id, pipeline_status, pipeline_updated_at`
+//
+// title is nullable (20260226021_create_vcs_links.sql) and domain.VCSLink.Title
+// is a string, so a NULL title reads as the empty string: ListByExternalID is not
+// scoped to a workspace, and one title NULL row anywhere would otherwise fail
+// the webhook secondary sync for every tenant sharing that external_id.
+const vcsLinkSelectCols = `id, task_id, provider, link_type, external_id, url, COALESCE(title, '') AS title, status, metadata, created_at, status_synced_at, merged_at, pipeline_id, pipeline_status, pipeline_updated_at`
 
 // VCSLinkRepo implements repository.VCSLinkRepository with PostgreSQL.
 type VCSLinkRepo struct {
@@ -142,17 +147,23 @@ func isVCSLinkUniqueViolation(err error) bool {
 // without changing what an EXACT repeat (same provider too) does: that case
 // still also hits the unique index below as a backstop.
 func (r *VCSLinkRepo) Create(ctx context.Context, link *domain.VCSLink) error {
-	metadata := link.Metadata
-	if metadata == nil {
-		metadata = []byte("{}")
-	}
-	targetURL := domain.NormalizeVCSURL(link.URL)
-
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // best-effort rollback on error or panic
+	if err := createVCSLinkTx(ctx, tx, link); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func createVCSLinkTx(ctx context.Context, tx *sqlx.Tx, link *domain.VCSLink) error {
+	metadata := link.Metadata
+	if metadata == nil {
+		metadata = []byte("{}")
+	}
+	targetURL := domain.NormalizeVCSURL(link.URL)
 
 	// Every link of the task is locked and compared by url: external_id is
 	// only the number, unique per project, so it cannot decide identity (and
@@ -200,7 +211,7 @@ func (r *VCSLinkRepo) Create(ctx context.Context, link *domain.VCSLink) error {
 		}
 		return execErr
 	}
-	return tx.Commit()
+	return nil
 }
 
 // GetByID retrieves a VCS link by its ID.
@@ -288,17 +299,27 @@ func (r *VCSLinkRepo) ListByTask(ctx context.Context, taskID uuid.UUID) ([]domai
 // (a webhook delivery, or a manual re-link with an explicit status), so the
 // write IS a confirmation of that status at that moment.
 func (r *VCSLinkRepo) Upsert(ctx context.Context, link *domain.VCSLink) (bool, error) {
-	metadata := link.Metadata
-	if metadata == nil {
-		metadata = []byte("{}")
-	}
-	targetURL := domain.NormalizeVCSURL(link.URL)
-
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback() //nolint:errcheck // best-effort rollback on error or panic
+	created, err := upsertVCSLinkTx(ctx, tx, link)
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return created, nil
+}
+
+func upsertVCSLinkTx(ctx context.Context, tx *sqlx.Tx, link *domain.VCSLink) (bool, error) {
+	metadata := link.Metadata
+	if metadata == nil {
+		metadata = []byte("{}")
+	}
+	targetURL := domain.NormalizeVCSURL(link.URL)
 
 	const lockQ = `
 		SELECT id, created_at, url FROM vcs_links
@@ -343,9 +364,6 @@ func (r *VCSLinkRepo) Upsert(ctx context.Context, link *domain.VCSLink) (bool, e
 				))
 			}
 			return false, execErr
-		}
-		if commitErr := tx.Commit(); commitErr != nil {
-			return false, commitErr
 		}
 		link.StatusSyncedAt = &syncedAt
 		link.MergedAt = utcTimePtr(mergedAt)
@@ -392,9 +410,6 @@ func (r *VCSLinkRepo) Upsert(ctx context.Context, link *domain.VCSLink) (bool, e
 	link.CreatedAt = primary.CreatedAt
 	link.StatusSyncedAt = &syncedAt
 	link.MergedAt = utcTimePtr(mergedAt)
-	if commitErr := tx.Commit(); commitErr != nil {
-		return false, commitErr
-	}
 	return false, nil
 }
 
@@ -570,9 +585,8 @@ func (r *VCSLinkRepo) ListMergedPRLinksWithoutMergedAt(ctx context.Context, afte
 	if limit <= 0 {
 		return nil, nil
 	}
-	// title is nullable on rows written before it was always set; this
-	// table-wide read must not fail on one of them.
-	q := `SELECT ` + strings.Replace(vcsLinkSelectCols, "title,", "COALESCE(title, '') AS title,", 1) + ` FROM vcs_links
+	// Table-wide read: vcsLinkSelectCols already reads a NULL title as ''.
+	const q = `SELECT ` + vcsLinkSelectCols + ` FROM vcs_links
 		WHERE link_type = 'pr' AND status = 'merged' AND merged_at IS NULL AND id > $1
 		ORDER BY id ASC
 		LIMIT $2`
@@ -593,6 +607,10 @@ func (r *VCSLinkRepo) ListMergedPRLinksWithoutMergedAt(ctx context.Context, afte
 // deployed.at; the comparison runs inside the row-locked UPDATE, so two
 // concurrent reports of one deploy cannot replace the first timestamp.
 func (r *VCSLinkRepo) MergeMetadata(ctx context.Context, taskID, id uuid.UUID, patch json.RawMessage) (*domain.VCSLink, error) {
+	return mergeVCSLinkMetadata(ctx, r.db, taskID, id, patch)
+}
+
+func mergeVCSLinkMetadata(ctx context.Context, qx sqlx.QueryerContext, taskID, id uuid.UUID, patch json.RawMessage) (*domain.VCSLink, error) {
 	const q = `
 		UPDATE vcs_links
 		SET metadata = CASE
@@ -605,7 +623,7 @@ func (r *VCSLinkRepo) MergeMetadata(ctx context.Context, taskID, id uuid.UUID, p
 		WHERE id = $1 AND task_id = $2 AND link_type IN ('pr', 'commit')
 		RETURNING ` + vcsLinkSelectCols
 	var row vcsLinkRow
-	if err := r.db.GetContext(ctx, &row, q, id, taskID, []byte(patch)); err != nil {
+	if err := sqlx.GetContext(ctx, qx, &row, q, id, taskID, []byte(patch)); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
@@ -613,6 +631,40 @@ func (r *VCSLinkRepo) MergeMetadata(ctx context.Context, taskID, id uuid.UUID, p
 	}
 	link := row.toDomain()
 	return &link, nil
+}
+
+// WriteLink commits a link and its replay receipt together under the checkout fence.
+func (r *VCSLinkRepo) WriteLink(ctx context.Context, write domain.VCSLinkWrite) (*domain.VCSLinkWriteResult, error) {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback() //nolint:errcheck // best-effort rollback on error or panic
+	// Conflict with checkout writers while allowing FK key-share locks taken
+	// by VCS writes that may already hold a link row.
+	if fenceErr := checkResultFence(ctx, tx, write.Fence, " FOR NO KEY UPDATE"); fenceErr != nil {
+		return nil, fenceErr
+	}
+	res := &domain.VCSLinkWriteResult{Link: write.Link}
+	switch {
+	case write.Upsert:
+		res.Created, err = upsertVCSLinkTx(ctx, tx, res.Link)
+	case write.BindTo != nil:
+		res.Link, err = mergeVCSLinkMetadata(ctx, tx, res.Link.TaskID, *write.BindTo, res.Link.Metadata)
+	default:
+		res.Created = true
+		err = createVCSLinkTx(ctx, tx, res.Link)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if res.Link == nil {
+		return nil, apierror.NotFound("vcs link")
+	}
+	if err := recordReceiptTx(ctx, tx, write.Receipt, res.Link.ID, res); err != nil {
+		return nil, err
+	}
+	return res, tx.Commit()
 }
 
 // Ensure VCSLinkRepo satisfies the repository.VCSLinkRepository interface.

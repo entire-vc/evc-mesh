@@ -2,7 +2,7 @@ package service
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -167,7 +167,7 @@ func (s *projectService) Create(ctx context.Context, project *domain.Project) er
 				CreatedAt:      ruleNow,
 				UpdatedAt:      ruleNow,
 			}); err != nil {
-				log.Printf("WARNING: failed to create default all_subtasks_done rule: %v", err)
+				slog.Warn("project: failed to create default all_subtasks_done rule", "project_id", project.ID, "error", err)
 			}
 		}
 		if todoID != uuid.Nil {
@@ -180,7 +180,7 @@ func (s *projectService) Create(ctx context.Context, project *domain.Project) er
 				CreatedAt:      ruleNow,
 				UpdatedAt:      ruleNow,
 			}); err != nil {
-				log.Printf("WARNING: failed to create default blocking_dep_resolved rule: %v", err)
+				slog.Warn("project: failed to create default blocking_dep_resolved rule", "project_id", project.ID, "error", err)
 			}
 		}
 	}
@@ -204,7 +204,7 @@ func (s *projectService) Create(ctx context.Context, project *domain.Project) er
 				member.AgentID = &actorID
 			}
 			if err := s.projectMemberRepo.Create(ctx, member); err != nil {
-				log.Printf("WARNING: failed to auto-add creator to project_members: %v", err)
+				slog.Warn("project: failed to auto-add creator to project_members", "project_id", project.ID, "error", err)
 				// Non-fatal: project is created, membership can be added manually.
 			}
 		}

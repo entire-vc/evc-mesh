@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"log"
+	"log/slog"
 
 	mw "github.com/entire-vc/evc-mesh/internal/middleware"
 	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
@@ -34,7 +34,7 @@ func registerExtensionHookRoutes(deps *apiDeps) {
 			return
 		}
 		if err := deps.externalRuntime.Sync(ctx); err != nil {
-			log.Printf("[extensions] external runtime sync after uninstall: %v", err)
+			slog.Warn("[extensions] external runtime sync after uninstall failed", "error", err)
 		}
 	})
 	api.DELETE("/extensions/:ext_id", extensionInstanceAdminHandler.Uninstall, mw.RequireUserAuth())

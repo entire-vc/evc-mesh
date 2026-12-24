@@ -352,7 +352,7 @@ function MoveDialog({
 
 // ---------------------------------------------------------------------------
 // Export dialog — only shown when the document has children (see
-// handleExportClick). The choice text below is DRAFT copy pending Alex's
+// handleExportClick). The choice text below is DRAFT copy pending final review
 // approval on an internal ticket (§1r.A copy gate) — the epic that
 // decomposed this feature explicitly authorizes shipping with draft strings
 // rather than blocking the feature on that answer (Gary,
@@ -491,7 +491,7 @@ export function DocsPage() {
   // Below `lg` a 320px rail and a readable column do not both fit (see the
   // layout comment further down), so the rail is dropped entirely on this
   // width rather than stacking under `DocCommentTree` — that stack is what
-  // produced two "COMMENTS" headers in a row on 393px (an internal ticket; Alex's
+  // produced two "COMMENTS" headers in a row on 393px (reported mobile layout
   // choice among three options, canonical-decision-2026-08-23-docs-ui-393-lg).
   // `railOpen` itself is left untouched here: it is what the toggle persists
   // to localStorage, and it must still read back correctly once the viewport

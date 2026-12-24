@@ -12,6 +12,7 @@ import (
 	"github.com/lib/pq"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 )
 
 // MemoryReadUsageRepo attributes recall answers to their use
@@ -26,17 +27,15 @@ type MemoryReadUsageRepo struct {
 	Grace     time.Duration
 }
 
+var _ repository.MemoryReadUsageRepository = (*MemoryReadUsageRepo)(nil)
+
 // NewMemoryReadUsageRepo creates a MemoryReadUsageRepo.
 func NewMemoryReadUsageRepo(db *sqlx.DB) *MemoryReadUsageRepo {
 	return &MemoryReadUsageRepo{db: db, BatchSize: 500, Grace: 5 * time.Minute}
 }
 
 // UsagePassResult is what one ProcessOnce did.
-type UsagePassResult struct {
-	Reads     int   // recall reads evaluated
-	Inserted  int64 // new memory_read_usage rows
-	Finalized int64 // reads whose window closed in this pass
-}
+type UsagePassResult = repository.UsagePassResult
 
 type pendingUsageRead struct {
 	ID         uuid.UUID      `db:"id"`

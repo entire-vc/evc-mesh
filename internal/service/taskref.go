@@ -27,7 +27,7 @@ type TaskRefKind string
 
 const (
 	RefKindMeshPrefix  TaskRefKind = "mesh-prefix"  // MESH-<uuid>
-	RefKindURL         TaskRefKind = "url"          // https://mesh.entire.host/t/<uuid|short>
+	RefKindURL         TaskRefKind = "url"          // https://mesh.example.invalid/t/<uuid|short>
 	RefKindKeywordUUID TaskRefKind = "keyword-uuid" // Refs <uuid>
 	RefKindShortID     TaskRefKind = "short-id"     // #<8-12 hex> or Refs <8-12 hex>
 	RefKindBranch      TaskRefKind = "branch"       // liam/<8-12 hex>-slug

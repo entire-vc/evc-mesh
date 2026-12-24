@@ -1,0 +1,729 @@
+{
+  "version": 2,
+  "wire_version": 1,
+  "design_sha256": "8bdace7afaaa03ca4763e0903ebf2dd5b67cda07a685d1415540f59d8fa951e9",
+  "mutation_header": {
+    "Idempotency-Key": "0000000b-0000-4000-8000-000000000001"
+  },
+  "routes": {
+    "stage": "POST /api/v1/tasks/{source_task_id}/result-exports",
+    "preview": "GET /api/v1/result-exports/{export_id}",
+    "preview_content": "GET /api/v1/result-exports/{export_id}/preview-content/{artifact_id}",
+    "authorize": "POST /api/v1/result-exports/{export_id}/disclosures",
+    "activate": "POST /api/v1/result-disclosures/{disclosure_id}/activate",
+    "revoke": "POST /api/v1/result-disclosures/{disclosure_id}/revoke",
+    "inspect": "GET /api/v1/result-disclosures/{disclosure_id}",
+    "content": "GET /api/v1/result-disclosures/{disclosure_id}/content/{artifact_id}",
+    "capabilities": "GET /api/v1/shared-result-capabilities"
+  },
+  "stage_request": {
+    "version": 1,
+    "result_name": "Synthetic owner decision",
+    "result_revision": 1,
+    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "preview_ref": "artifact:00000007-0000-4000-8000-000000000001",
+    "scope": {
+      "version": 1,
+      "purpose": "owner_result",
+      "allowed_files": [
+        "canary.txt"
+      ]
+    },
+    "outcome": "approved",
+    "provenance": {
+      "version": 1,
+      "records": [
+        {
+          "kind": "review",
+          "record_id": "0000000d-0000-4000-8000-000000000001",
+          "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "outcome": "approved"
+        }
+      ]
+    },
+    "files": [
+      {
+        "safe_name": "canary.txt",
+        "media_type": "text/plain",
+        "content_base64": "c3ludGhldGljIGNhbmFyeTog0YDQsNC30YDQtdGI0LXQvdC+Cg=="
+      }
+    ]
+  },
+  "staged": {
+    "version": 1,
+    "export_id": "00000001-0000-4000-8000-000000000001",
+    "envelope_sha256": "20a0ad4086ef63b7fb57dce2446c7f9321eb3fe00fdfb83da89bcd0dde935cd0",
+    "scope_sha256": "8030657e08e5d94be41a7c93acd7e4161e0c1d469c6236b8d80305f27fa8a1f6"
+  },
+  "preview": {
+    "version": 1,
+    "envelope_sha256": "20a0ad4086ef63b7fb57dce2446c7f9321eb3fe00fdfb83da89bcd0dde935cd0",
+    "scope_sha256": "8030657e08e5d94be41a7c93acd7e4161e0c1d469c6236b8d80305f27fa8a1f6",
+    "envelope": {
+      "version": 1,
+      "export_id": "00000001-0000-4000-8000-000000000001",
+      "source_task_id": "00000002-0000-4000-8000-000000000001",
+      "source_project_id": "00000003-0000-4000-8000-000000000001",
+      "workspace_id": "00000004-0000-4000-8000-000000000001",
+      "publisher_id": "00000005-0000-4000-8000-000000000001",
+      "source_assignee_generation": 3,
+      "result_name": "Synthetic owner decision",
+      "result_revision": 1,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "preview_ref": "artifact:00000007-0000-4000-8000-000000000001",
+      "scope": {
+        "version": 1,
+        "purpose": "owner_result",
+        "allowed_files": [
+          "canary.txt"
+        ]
+      },
+      "outcome": "approved",
+      "provenance": {
+        "version": 1,
+        "records": [
+          {
+            "kind": "review",
+            "record_id": "0000000d-0000-4000-8000-000000000001",
+            "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "outcome": "approved"
+          }
+        ]
+      },
+      "manifest": [
+        {
+          "export_artifact_id": "00000007-0000-4000-8000-000000000001",
+          "safe_name": "canary.txt",
+          "media_type": "text/plain",
+          "size": 37,
+          "content_sha256": "32531860cbbc6cb993443e2f013ba3bd97fc41e440dc3df9ec090916e7f21106"
+        }
+      ]
+    }
+  },
+  "preview_content": {
+    "version": 1,
+    "artifact_id": "00000007-0000-4000-8000-000000000001",
+    "content_base64": "c3ludGhldGljIGNhbmFyeTog0YDQsNC30YDQtdGI0LXQvdC+Cg==",
+    "sha256": "32531860cbbc6cb993443e2f013ba3bd97fc41e440dc3df9ec090916e7f21106",
+    "size_bytes": 37
+  },
+  "consent_request": {
+    "version": 1,
+    "envelope_sha256": "20a0ad4086ef63b7fb57dce2446c7f9321eb3fe00fdfb83da89bcd0dde935cd0",
+    "scope_sha256": "8030657e08e5d94be41a7c93acd7e4161e0c1d469c6236b8d80305f27fa8a1f6",
+    "receiver_id": "00000006-0000-4000-8000-000000000001",
+    "receiver_task_id": "0000000a-0000-4000-8000-000000000001",
+    "expected_receiver_generation": 7,
+    "owner_decision_id": "00000010-0000-4000-8000-000000000001"
+  },
+  "grant_mutation": {
+    "version": 1,
+    "envelope_sha256": "20a0ad4086ef63b7fb57dce2446c7f9321eb3fe00fdfb83da89bcd0dde935cd0",
+    "scope_sha256": "8030657e08e5d94be41a7c93acd7e4161e0c1d469c6236b8d80305f27fa8a1f6",
+    "expected_authorization_epoch": 1
+  },
+  "disclosure": {
+    "version": 1,
+    "envelope_sha256": "20a0ad4086ef63b7fb57dce2446c7f9321eb3fe00fdfb83da89bcd0dde935cd0",
+    "scope_sha256": "8030657e08e5d94be41a7c93acd7e4161e0c1d469c6236b8d80305f27fa8a1f6",
+    "receiver_id": "00000006-0000-4000-8000-000000000001",
+    "receiver_task_id": "0000000a-0000-4000-8000-000000000001",
+    "expected_receiver_generation": 7,
+    "disclosure_id": "00000008-0000-4000-8000-000000000001",
+    "export_id": "00000001-0000-4000-8000-000000000001",
+    "state": "authorized",
+    "authorization_epoch": 1,
+    "authority_generation": 4,
+    "owner_consent_receipt_id": "0000000d-0000-4000-8000-000000000001",
+    "envelope": {
+      "version": 1,
+      "export_id": "00000001-0000-4000-8000-000000000001",
+      "source_task_id": "00000002-0000-4000-8000-000000000001",
+      "source_project_id": "00000003-0000-4000-8000-000000000001",
+      "workspace_id": "00000004-0000-4000-8000-000000000001",
+      "publisher_id": "00000005-0000-4000-8000-000000000001",
+      "source_assignee_generation": 3,
+      "result_name": "Synthetic owner decision",
+      "result_revision": 1,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "preview_ref": "artifact:00000007-0000-4000-8000-000000000001",
+      "scope": {
+        "version": 1,
+        "purpose": "owner_result",
+        "allowed_files": [
+          "canary.txt"
+        ]
+      },
+      "outcome": "approved",
+      "provenance": {
+        "version": 1,
+        "records": [
+          {
+            "kind": "review",
+            "record_id": "0000000d-0000-4000-8000-000000000001",
+            "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "outcome": "approved"
+          }
+        ]
+      },
+      "manifest": [
+        {
+          "export_artifact_id": "00000007-0000-4000-8000-000000000001",
+          "safe_name": "canary.txt",
+          "media_type": "text/plain",
+          "size": 37,
+          "content_sha256": "32531860cbbc6cb993443e2f013ba3bd97fc41e440dc3df9ec090916e7f21106"
+        }
+      ]
+    }
+  },
+  "activated": {
+    "version": 1,
+    "envelope_sha256": "20a0ad4086ef63b7fb57dce2446c7f9321eb3fe00fdfb83da89bcd0dde935cd0",
+    "scope_sha256": "8030657e08e5d94be41a7c93acd7e4161e0c1d469c6236b8d80305f27fa8a1f6",
+    "receiver_id": "00000006-0000-4000-8000-000000000001",
+    "receiver_task_id": "0000000a-0000-4000-8000-000000000001",
+    "expected_receiver_generation": 7,
+    "disclosure_id": "00000008-0000-4000-8000-000000000001",
+    "export_id": "00000001-0000-4000-8000-000000000001",
+    "state": "active",
+    "authorization_epoch": 1,
+    "authority_generation": 4,
+    "owner_consent_receipt_id": "0000000d-0000-4000-8000-000000000001",
+    "envelope": {
+      "version": 1,
+      "export_id": "00000001-0000-4000-8000-000000000001",
+      "source_task_id": "00000002-0000-4000-8000-000000000001",
+      "source_project_id": "00000003-0000-4000-8000-000000000001",
+      "workspace_id": "00000004-0000-4000-8000-000000000001",
+      "publisher_id": "00000005-0000-4000-8000-000000000001",
+      "source_assignee_generation": 3,
+      "result_name": "Synthetic owner decision",
+      "result_revision": 1,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "preview_ref": "artifact:00000007-0000-4000-8000-000000000001",
+      "scope": {
+        "version": 1,
+        "purpose": "owner_result",
+        "allowed_files": [
+          "canary.txt"
+        ]
+      },
+      "outcome": "approved",
+      "provenance": {
+        "version": 1,
+        "records": [
+          {
+            "kind": "review",
+            "record_id": "0000000d-0000-4000-8000-000000000001",
+            "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "outcome": "approved"
+          }
+        ]
+      },
+      "manifest": [
+        {
+          "export_artifact_id": "00000007-0000-4000-8000-000000000001",
+          "safe_name": "canary.txt",
+          "media_type": "text/plain",
+          "size": 37,
+          "content_sha256": "32531860cbbc6cb993443e2f013ba3bd97fc41e440dc3df9ec090916e7f21106"
+        }
+      ]
+    }
+  },
+  "revoked": {
+    "version": 1,
+    "envelope_sha256": "20a0ad4086ef63b7fb57dce2446c7f9321eb3fe00fdfb83da89bcd0dde935cd0",
+    "scope_sha256": "8030657e08e5d94be41a7c93acd7e4161e0c1d469c6236b8d80305f27fa8a1f6",
+    "receiver_id": "00000006-0000-4000-8000-000000000001",
+    "receiver_task_id": "0000000a-0000-4000-8000-000000000001",
+    "expected_receiver_generation": 7,
+    "disclosure_id": "00000008-0000-4000-8000-000000000001",
+    "export_id": "00000001-0000-4000-8000-000000000001",
+    "state": "revoked",
+    "authorization_epoch": 2,
+    "authority_generation": 4,
+    "owner_consent_receipt_id": "0000000d-0000-4000-8000-000000000001"
+  },
+  "resolve_request": {
+    "resolution": "met",
+    "shared_result_claim": {
+      "version": 1,
+      "disclosure_id": "00000008-0000-4000-8000-000000000001",
+      "intent_id": "0000000b-0000-4000-8000-000000000001",
+      "expected_revision": 2,
+      "receiver_session_id": "synthetic-session-1",
+      "checkout_generation": 7,
+      "expected_authorization_epoch": 1,
+      "binding": {
+        "version": 1,
+        "source_task_id": "00000002-0000-4000-8000-000000000001",
+        "export_id": "00000001-0000-4000-8000-000000000001",
+        "result_name": "Synthetic owner decision",
+        "result_revision": 1,
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "preview_ref": "artifact:00000007-0000-4000-8000-000000000001",
+        "scope_sha256": "8030657e08e5d94be41a7c93acd7e4161e0c1d469c6236b8d80305f27fa8a1f6",
+        "publisher_id": "00000005-0000-4000-8000-000000000001",
+        "receiver_id": "00000006-0000-4000-8000-000000000001",
+        "envelope_sha256": "20a0ad4086ef63b7fb57dce2446c7f9321eb3fe00fdfb83da89bcd0dde935cd0"
+      }
+    }
+  },
+  "cancel_request": {
+    "resolution": "cancelled"
+  },
+  "sealed_receipt": {
+    "id": "00000009-0000-4000-8000-000000000001",
+    "task_id": "0000000a-0000-4000-8000-000000000001",
+    "agent_id": "00000006-0000-4000-8000-000000000001",
+    "kind": "shared_result",
+    "disclosure_id": "00000008-0000-4000-8000-000000000001",
+    "receiver_session_id": "synthetic-session-1",
+    "checkout_generation": 7,
+    "shared_result_binding": {
+      "version": 1,
+      "source_task_id": "00000002-0000-4000-8000-000000000001",
+      "export_id": "00000001-0000-4000-8000-000000000001",
+      "result_name": "Synthetic owner decision",
+      "result_revision": 1,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "preview_ref": "artifact:00000007-0000-4000-8000-000000000001",
+      "scope_sha256": "8030657e08e5d94be41a7c93acd7e4161e0c1d469c6236b8d80305f27fa8a1f6",
+      "publisher_id": "00000005-0000-4000-8000-000000000001",
+      "receiver_id": "00000006-0000-4000-8000-000000000001",
+      "envelope_sha256": "20a0ad4086ef63b7fb57dce2446c7f9321eb3fe00fdfb83da89bcd0dde935cd0"
+    },
+    "shared_result_snapshot": {
+      "version": 1,
+      "revision": 2,
+      "state": "approved",
+      "envelope_sha256": "20a0ad4086ef63b7fb57dce2446c7f9321eb3fe00fdfb83da89bcd0dde935cd0",
+      "authorization_epoch": 1
+    },
+    "shared_result_manifest": {
+      "version": 1,
+      "wait_id": "00000009-0000-4000-8000-000000000001",
+      "receiver_task_id": "0000000a-0000-4000-8000-000000000001",
+      "receiver_id": "00000006-0000-4000-8000-000000000001",
+      "receiver_session_id": "synthetic-session-1",
+      "checkout_generation": 7,
+      "intent_id": "0000000b-0000-4000-8000-000000000001",
+      "binding": {
+        "version": 1,
+        "source_task_id": "00000002-0000-4000-8000-000000000001",
+        "export_id": "00000001-0000-4000-8000-000000000001",
+        "result_name": "Synthetic owner decision",
+        "result_revision": 1,
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "preview_ref": "artifact:00000007-0000-4000-8000-000000000001",
+        "scope_sha256": "8030657e08e5d94be41a7c93acd7e4161e0c1d469c6236b8d80305f27fa8a1f6",
+        "publisher_id": "00000005-0000-4000-8000-000000000001",
+        "receiver_id": "00000006-0000-4000-8000-000000000001",
+        "envelope_sha256": "20a0ad4086ef63b7fb57dce2446c7f9321eb3fe00fdfb83da89bcd0dde935cd0"
+      },
+      "disclosure_id": "00000008-0000-4000-8000-000000000001",
+      "export_id": "00000001-0000-4000-8000-000000000001",
+      "authority_generation": 4,
+      "owner_consent_receipt_id": "0000000d-0000-4000-8000-000000000001",
+      "authorization_epoch": 1,
+      "revision": 2,
+      "outcome": "approved",
+      "artifacts": [
+        {
+          "artifact_id": "00000007-0000-4000-8000-000000000001",
+          "sha256": "32531860cbbc6cb993443e2f013ba3bd97fc41e440dc3df9ec090916e7f21106",
+          "size_bytes": 37
+        }
+      ],
+      "outbox_event_id": "0000000c-0000-4000-8000-000000000001"
+    }
+  },
+  "wait_request": {
+    "on": "shared_result",
+    "disclosure_id": "00000008-0000-4000-8000-000000000001",
+    "shared_result_binding": {
+      "version": 1,
+      "source_task_id": "00000002-0000-4000-8000-000000000001",
+      "export_id": "00000001-0000-4000-8000-000000000001",
+      "result_name": "Synthetic owner decision",
+      "result_revision": 1,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "preview_ref": "artifact:00000007-0000-4000-8000-000000000001",
+      "scope_sha256": "8030657e08e5d94be41a7c93acd7e4161e0c1d469c6236b8d80305f27fa8a1f6",
+      "publisher_id": "00000005-0000-4000-8000-000000000001",
+      "receiver_id": "00000006-0000-4000-8000-000000000001",
+      "envelope_sha256": "20a0ad4086ef63b7fb57dce2446c7f9321eb3fe00fdfb83da89bcd0dde935cd0"
+    },
+    "session_id": "synthetic-session-1"
+  },
+  "accepted_wait": {
+    "released": true,
+    "wait": {
+      "id": "00000009-0000-4000-8000-000000000001",
+      "task_id": "0000000a-0000-4000-8000-000000000001",
+      "agent_id": "00000006-0000-4000-8000-000000000001",
+      "kind": "shared_result",
+      "disclosure_id": "00000008-0000-4000-8000-000000000001",
+      "receiver_session_id": "synthetic-session-1",
+      "checkout_generation": 7,
+      "shared_result_binding": {
+        "version": 1,
+        "source_task_id": "00000002-0000-4000-8000-000000000001",
+        "export_id": "00000001-0000-4000-8000-000000000001",
+        "result_name": "Synthetic owner decision",
+        "result_revision": 1,
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "preview_ref": "artifact:00000007-0000-4000-8000-000000000001",
+        "scope_sha256": "8030657e08e5d94be41a7c93acd7e4161e0c1d469c6236b8d80305f27fa8a1f6",
+        "publisher_id": "00000005-0000-4000-8000-000000000001",
+        "receiver_id": "00000006-0000-4000-8000-000000000001",
+        "envelope_sha256": "20a0ad4086ef63b7fb57dce2446c7f9321eb3fe00fdfb83da89bcd0dde935cd0"
+      },
+      "shared_result_snapshot": {
+        "version": 1,
+        "revision": 2,
+        "state": "approved",
+        "envelope_sha256": "20a0ad4086ef63b7fb57dce2446c7f9321eb3fe00fdfb83da89bcd0dde935cd0",
+        "authorization_epoch": 1
+      }
+    },
+    "comment_id": "0000000f-0000-4000-8000-000000000001",
+    "task": {
+      "id": "0000000a-0000-4000-8000-000000000001",
+      "status": "in_progress",
+      "assignee_id": "00000006-0000-4000-8000-000000000001"
+    },
+    "outcome": {
+      "id": "0000000e-0000-4000-8000-000000000001",
+      "task_id": "0000000a-0000-4000-8000-000000000001",
+      "agent_id": "00000006-0000-4000-8000-000000000001",
+      "kind": "wait",
+      "wait_id": "00000009-0000-4000-8000-000000000001",
+      "session_id": "synthetic-session-1",
+      "wait_server_observed": true,
+      "note": "synthetic shared result",
+      "created_at": "2026-12-04T00:00:00Z"
+    }
+  },
+  "capabilities_disabled": {
+    "version": 1,
+    "capability": "shared_result",
+    "enabled": false,
+    "canonicalization": "mesh_shared_result_v1",
+    "max_content_bytes": 1048576,
+    "max_files": 8
+  },
+  "canonical_cases": [
+    {
+      "input": " { \"z\": [true, null, -0], \"a\": {\"b\": 9223372036854775807,\"a\": -9223372036854775808} }",
+      "canonical": "{\"a\":{\"a\":-9223372036854775808,\"b\":9223372036854775807},\"z\":[true,null,0]}",
+      "sha256": "178ae63340495635a342f46096355ec5be81af28305b470d791dd50d9228cb2a"
+    },
+    {
+      "input": "{\"unicode\":\"\\ud83d\\ude80\",\"html\":\"<>&\",\"separator\":\"\\u2028\\u2029\",\"normalization\":[\"é\",\"e\\u0301\"]}",
+      "canonical": "{\"html\":\"<>&\",\"normalization\":[\"é\",\"é\"],\"separator\":\"  \",\"unicode\":\"🚀\"}",
+      "sha256": "1f0debabfc7f9554d1ca2eaec49a2565ff3507aec2b3c811c6d6698fd6c7bf6c"
+    },
+    {
+      "input": "{\"control\":\"\\b\\f\\n\\r\\t\\u0000\\u001f\",\"slash\":\"/\\\\\\\"\"}",
+      "canonical": "{\"control\":\"\\b\\f\\n\\r\\t\\u0000\\u001f\",\"slash\":\"/\\\\\\\"\"}",
+      "sha256": "1fc0e39ff012878dc9e8c5e4a6f1eaa6a6045fd3a9c3a99090e63db44ebeff06"
+    },
+    {
+      "input": "{\"escaped\\\\uD800\":\"literal \\\\uD800\",\"a\":[]}",
+      "canonical": "{\"a\":[],\"escaped\\\\uD800\":\"literal \\\\uD800\"}",
+      "sha256": "d6061529f8772a99ceb8d2b78e30827f5b5729da140390a55ea88fe8a1341c91"
+    }
+  ],
+  "content_utf8": "synthetic canary: разрешено\n",
+  "envelope": {
+    "version": 1,
+    "export_id": "00000001-0000-4000-8000-000000000001",
+    "source_task_id": "00000002-0000-4000-8000-000000000001",
+    "source_project_id": "00000003-0000-4000-8000-000000000001",
+    "workspace_id": "00000004-0000-4000-8000-000000000001",
+    "publisher_id": "00000005-0000-4000-8000-000000000001",
+    "source_assignee_generation": 3,
+    "result_name": "Synthetic owner decision",
+    "result_revision": 1,
+    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "preview_ref": "artifact:00000007-0000-4000-8000-000000000001",
+    "scope": {
+      "version": 1,
+      "purpose": "owner_result",
+      "allowed_files": [
+        "canary.txt"
+      ]
+    },
+    "outcome": "approved",
+    "provenance": {
+      "version": 1,
+      "records": [
+        {
+          "kind": "review",
+          "record_id": "0000000d-0000-4000-8000-000000000001",
+          "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "outcome": "approved"
+        }
+      ]
+    },
+    "manifest": [
+      {
+        "export_artifact_id": "00000007-0000-4000-8000-000000000001",
+        "safe_name": "canary.txt",
+        "media_type": "text/plain",
+        "size": 37,
+        "content_sha256": "32531860cbbc6cb993443e2f013ba3bd97fc41e440dc3df9ec090916e7f21106"
+      }
+    ]
+  },
+  "envelope_canonical": "{\"export_id\":\"00000001-0000-4000-8000-000000000001\",\"head_sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"manifest\":[{\"content_sha256\":\"32531860cbbc6cb993443e2f013ba3bd97fc41e440dc3df9ec090916e7f21106\",\"export_artifact_id\":\"00000007-0000-4000-8000-000000000001\",\"media_type\":\"text/plain\",\"safe_name\":\"canary.txt\",\"size\":37}],\"outcome\":\"approved\",\"preview_ref\":\"artifact:00000007-0000-4000-8000-000000000001\",\"provenance\":{\"records\":[{\"head_sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"kind\":\"review\",\"outcome\":\"approved\",\"record_id\":\"0000000d-0000-4000-8000-000000000001\"}],\"version\":1},\"publisher_id\":\"00000005-0000-4000-8000-000000000001\",\"result_name\":\"Synthetic owner decision\",\"result_revision\":1,\"scope\":{\"allowed_files\":[\"canary.txt\"],\"purpose\":\"owner_result\",\"version\":1},\"source_assignee_generation\":3,\"source_project_id\":\"00000003-0000-4000-8000-000000000001\",\"source_task_id\":\"00000002-0000-4000-8000-000000000001\",\"version\":1,\"workspace_id\":\"00000004-0000-4000-8000-000000000001\"}",
+  "envelope_sha256": "20a0ad4086ef63b7fb57dce2446c7f9321eb3fe00fdfb83da89bcd0dde935cd0",
+  "scope_sha256": "8030657e08e5d94be41a7c93acd7e4161e0c1d469c6236b8d80305f27fa8a1f6",
+  "arm": {
+    "on": "shared_result",
+    "disclosure_id": "00000008-0000-4000-8000-000000000001",
+    "shared_result_binding": {
+      "version": 1,
+      "source_task_id": "00000002-0000-4000-8000-000000000001",
+      "export_id": "00000001-0000-4000-8000-000000000001",
+      "result_name": "Synthetic owner decision",
+      "result_revision": 1,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "preview_ref": "artifact:00000007-0000-4000-8000-000000000001",
+      "scope_sha256": "8030657e08e5d94be41a7c93acd7e4161e0c1d469c6236b8d80305f27fa8a1f6",
+      "publisher_id": "00000005-0000-4000-8000-000000000001",
+      "receiver_id": "00000006-0000-4000-8000-000000000001",
+      "envelope_sha256": "20a0ad4086ef63b7fb57dce2446c7f9321eb3fe00fdfb83da89bcd0dde935cd0"
+    }
+  },
+  "snapshot": {
+    "version": 1,
+    "revision": 2,
+    "state": "approved",
+    "envelope_sha256": "20a0ad4086ef63b7fb57dce2446c7f9321eb3fe00fdfb83da89bcd0dde935cd0",
+    "authorization_epoch": 1
+  },
+  "receipt": {
+    "id": "00000009-0000-4000-8000-000000000001",
+    "task_id": "0000000a-0000-4000-8000-000000000001",
+    "agent_id": "00000006-0000-4000-8000-000000000001",
+    "kind": "shared_result",
+    "disclosure_id": "00000008-0000-4000-8000-000000000001",
+    "receiver_session_id": "synthetic-session-1",
+    "checkout_generation": 7,
+    "shared_result_binding": {
+      "version": 1,
+      "source_task_id": "00000002-0000-4000-8000-000000000001",
+      "export_id": "00000001-0000-4000-8000-000000000001",
+      "result_name": "Synthetic owner decision",
+      "result_revision": 1,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "preview_ref": "artifact:00000007-0000-4000-8000-000000000001",
+      "scope_sha256": "8030657e08e5d94be41a7c93acd7e4161e0c1d469c6236b8d80305f27fa8a1f6",
+      "publisher_id": "00000005-0000-4000-8000-000000000001",
+      "receiver_id": "00000006-0000-4000-8000-000000000001",
+      "envelope_sha256": "20a0ad4086ef63b7fb57dce2446c7f9321eb3fe00fdfb83da89bcd0dde935cd0"
+    },
+    "shared_result_snapshot": {
+      "version": 1,
+      "revision": 2,
+      "state": "approved",
+      "envelope_sha256": "20a0ad4086ef63b7fb57dce2446c7f9321eb3fe00fdfb83da89bcd0dde935cd0",
+      "authorization_epoch": 1
+    }
+  },
+  "claim": {
+    "version": 1,
+    "disclosure_id": "00000008-0000-4000-8000-000000000001",
+    "intent_id": "0000000b-0000-4000-8000-000000000001",
+    "expected_revision": 2,
+    "receiver_session_id": "synthetic-session-1",
+    "checkout_generation": 7,
+    "expected_authorization_epoch": 1,
+    "binding": {
+      "version": 1,
+      "source_task_id": "00000002-0000-4000-8000-000000000001",
+      "export_id": "00000001-0000-4000-8000-000000000001",
+      "result_name": "Synthetic owner decision",
+      "result_revision": 1,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "preview_ref": "artifact:00000007-0000-4000-8000-000000000001",
+      "scope_sha256": "8030657e08e5d94be41a7c93acd7e4161e0c1d469c6236b8d80305f27fa8a1f6",
+      "publisher_id": "00000005-0000-4000-8000-000000000001",
+      "receiver_id": "00000006-0000-4000-8000-000000000001",
+      "envelope_sha256": "20a0ad4086ef63b7fb57dce2446c7f9321eb3fe00fdfb83da89bcd0dde935cd0"
+    }
+  },
+  "manifest": {
+    "version": 1,
+    "wait_id": "00000009-0000-4000-8000-000000000001",
+    "receiver_task_id": "0000000a-0000-4000-8000-000000000001",
+    "receiver_id": "00000006-0000-4000-8000-000000000001",
+    "receiver_session_id": "synthetic-session-1",
+    "checkout_generation": 7,
+    "intent_id": "0000000b-0000-4000-8000-000000000001",
+    "binding": {
+      "version": 1,
+      "source_task_id": "00000002-0000-4000-8000-000000000001",
+      "export_id": "00000001-0000-4000-8000-000000000001",
+      "result_name": "Synthetic owner decision",
+      "result_revision": 1,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "preview_ref": "artifact:00000007-0000-4000-8000-000000000001",
+      "scope_sha256": "8030657e08e5d94be41a7c93acd7e4161e0c1d469c6236b8d80305f27fa8a1f6",
+      "publisher_id": "00000005-0000-4000-8000-000000000001",
+      "receiver_id": "00000006-0000-4000-8000-000000000001",
+      "envelope_sha256": "20a0ad4086ef63b7fb57dce2446c7f9321eb3fe00fdfb83da89bcd0dde935cd0"
+    },
+    "disclosure_id": "00000008-0000-4000-8000-000000000001",
+    "export_id": "00000001-0000-4000-8000-000000000001",
+    "authority_generation": 4,
+    "owner_consent_receipt_id": "0000000d-0000-4000-8000-000000000001",
+    "authorization_epoch": 1,
+    "revision": 2,
+    "outcome": "approved",
+    "artifacts": [
+      {
+        "artifact_id": "00000007-0000-4000-8000-000000000001",
+        "sha256": "32531860cbbc6cb993443e2f013ba3bd97fc41e440dc3df9ec090916e7f21106",
+        "size_bytes": 37
+      }
+    ],
+    "outbox_event_id": "0000000c-0000-4000-8000-000000000001"
+  },
+  "delivery_request": {
+    "version": 1,
+    "intent_id": "0000000b-0000-4000-8000-000000000001",
+    "receiver_session_id": "synthetic-session-1",
+    "checkout_generation": 7,
+    "expected_authorization_epoch": 1,
+    "outbox_event_id": "0000000c-0000-4000-8000-000000000001"
+  },
+  "delivery": {
+    "version": 1,
+    "state": "released",
+    "delivery_event_id": "0000000c-0000-4000-8000-000000000001",
+    "manifest": {
+      "version": 1,
+      "wait_id": "00000009-0000-4000-8000-000000000001",
+      "receiver_task_id": "0000000a-0000-4000-8000-000000000001",
+      "receiver_id": "00000006-0000-4000-8000-000000000001",
+      "receiver_session_id": "synthetic-session-1",
+      "checkout_generation": 7,
+      "intent_id": "0000000b-0000-4000-8000-000000000001",
+      "binding": {
+        "version": 1,
+        "source_task_id": "00000002-0000-4000-8000-000000000001",
+        "export_id": "00000001-0000-4000-8000-000000000001",
+        "result_name": "Synthetic owner decision",
+        "result_revision": 1,
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "preview_ref": "artifact:00000007-0000-4000-8000-000000000001",
+        "scope_sha256": "8030657e08e5d94be41a7c93acd7e4161e0c1d469c6236b8d80305f27fa8a1f6",
+        "publisher_id": "00000005-0000-4000-8000-000000000001",
+        "receiver_id": "00000006-0000-4000-8000-000000000001",
+        "envelope_sha256": "20a0ad4086ef63b7fb57dce2446c7f9321eb3fe00fdfb83da89bcd0dde935cd0"
+      },
+      "disclosure_id": "00000008-0000-4000-8000-000000000001",
+      "export_id": "00000001-0000-4000-8000-000000000001",
+      "authority_generation": 4,
+      "owner_consent_receipt_id": "0000000d-0000-4000-8000-000000000001",
+      "authorization_epoch": 1,
+      "revision": 2,
+      "outcome": "approved",
+      "artifacts": [
+        {
+          "artifact_id": "00000007-0000-4000-8000-000000000001",
+          "sha256": "32531860cbbc6cb993443e2f013ba3bd97fc41e440dc3df9ec090916e7f21106",
+          "size_bytes": 37
+        }
+      ],
+      "outbox_event_id": "0000000c-0000-4000-8000-000000000001"
+    },
+    "envelope": {
+      "version": 1,
+      "export_id": "00000001-0000-4000-8000-000000000001",
+      "source_task_id": "00000002-0000-4000-8000-000000000001",
+      "source_project_id": "00000003-0000-4000-8000-000000000001",
+      "workspace_id": "00000004-0000-4000-8000-000000000001",
+      "publisher_id": "00000005-0000-4000-8000-000000000001",
+      "source_assignee_generation": 3,
+      "result_name": "Synthetic owner decision",
+      "result_revision": 1,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "preview_ref": "artifact:00000007-0000-4000-8000-000000000001",
+      "scope": {
+        "version": 1,
+        "purpose": "owner_result",
+        "allowed_files": [
+          "canary.txt"
+        ]
+      },
+      "outcome": "approved",
+      "provenance": {
+        "version": 1,
+        "records": [
+          {
+            "kind": "review",
+            "record_id": "0000000d-0000-4000-8000-000000000001",
+            "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "outcome": "approved"
+          }
+        ]
+      },
+      "manifest": [
+        {
+          "export_artifact_id": "00000007-0000-4000-8000-000000000001",
+          "safe_name": "canary.txt",
+          "media_type": "text/plain",
+          "size": 37,
+          "content_sha256": "32531860cbbc6cb993443e2f013ba3bd97fc41e440dc3df9ec090916e7f21106"
+        }
+      ]
+    },
+    "artifacts": [
+      {
+        "artifact_id": "00000007-0000-4000-8000-000000000001",
+        "content_base64": "c3ludGhldGljIGNhbmFyeTog0YDQsNC30YDQtdGI0LXQvdC+Cg=="
+      }
+    ]
+  },
+  "tombstone": {
+    "wait_id": "00000009-0000-4000-8000-000000000001",
+    "disclosure_id": "00000008-0000-4000-8000-000000000001",
+    "state": "revoked"
+  },
+  "nonapproval_tombstones": [
+    {
+      "wait_id": "00000009-0000-4000-8000-000000000001",
+      "disclosure_id": "00000008-0000-4000-8000-000000000001",
+      "state": "cancelled"
+    },
+    {
+      "wait_id": "00000009-0000-4000-8000-000000000001",
+      "disclosure_id": "00000008-0000-4000-8000-000000000001",
+      "state": "superseded"
+    },
+    {
+      "wait_id": "00000009-0000-4000-8000-000000000001",
+      "disclosure_id": "00000008-0000-4000-8000-000000000001",
+      "state": "conflict"
+    },
+    {
+      "wait_id": "00000009-0000-4000-8000-000000000001",
+      "disclosure_id": "00000008-0000-4000-8000-000000000001",
+      "state": "error"
+    }
+  ],
+  "file_constraints": {
+    "safe_name_max_unicode_codepoints": 255,
+    "safe_name_reject_unicode_category": "Cc",
+    "safe_name_is_basename": true,
+    "media_type_max_ascii_bytes": 255,
+    "media_type_grammar": "lowercase MIME type/subtype without parameters"
+  }
+}

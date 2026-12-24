@@ -87,33 +87,62 @@ func (r *RepoExtensionRepo) GetState(ctx context.Context, extensionID string) (*
 	return &st, nil
 }
 
+func (r *RepoExtensionRepo) checkNotPrivatePinned(ctx context.Context, extensionID string) error {
+	var pinned bool
+	err := r.db.GetContext(ctx, &pinned, `
+		SELECT (private_pending OR private_provenance IS NOT NULL OR private_operation_id IS NOT NULL)
+		FROM installed_extensions WHERE extension_id = $1 AND source = 'repo'`, extensionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if pinned {
+		return apierror.Conflict("the extension is pinned by a private admission; repository mutations are refused")
+	}
+	return nil
+}
+
 func (r *RepoExtensionRepo) ApplyUpdate(ctx context.Context, extensionID, version, ref, commitSHA string, manifest []byte) error {
+	if err := r.checkNotPrivatePinned(ctx, extensionID); err != nil {
+		return err
+	}
 	res, err := r.db.ExecContext(ctx, `
 		UPDATE installed_extensions SET
 			previous_version = version, previous_manifest = manifest, previous_commit_sha = commit_sha, previous_ref = repo_ref,
 			version = $2, repo_ref = $3, commit_sha = $4, manifest = $5,
 			pending_version = '', pending_ref = '', pending_commit_sha = '', pending_manifest = NULL, skipped_commit_sha = '',
-			updated_at = now()
-		WHERE extension_id = $1 AND source = 'repo'`, extensionID, version, ref, commitSHA, manifest)
+			metadata_revision = metadata_revision + 1, updated_at = now()
+		WHERE extension_id = $1 AND source = 'repo' AND NOT private_pending AND private_provenance IS NULL AND private_operation_id IS NULL`,
+		extensionID, version, ref, commitSHA, manifest)
 	return requireOneRow(res, err)
 }
 
 func (r *RepoExtensionRepo) SetPending(ctx context.Context, extensionID, version, ref, commitSHA string, manifest []byte) error {
+	if err := r.checkNotPrivatePinned(ctx, extensionID); err != nil {
+		return err
+	}
 	res, err := r.db.ExecContext(ctx, `
 		UPDATE installed_extensions SET pending_version = $2, pending_ref = $3, pending_commit_sha = $4, pending_manifest = $5, updated_at = now()
-		WHERE extension_id = $1 AND source = 'repo'`, extensionID, version, ref, commitSHA, manifest)
+		WHERE extension_id = $1 AND source = 'repo' AND NOT private_pending AND private_provenance IS NULL AND private_operation_id IS NULL`,
+		extensionID, version, ref, commitSHA, manifest)
 	return requireOneRow(res, err)
 }
 
 func (r *RepoExtensionRepo) Rollback(ctx context.Context, extensionID string) error {
+	if err := r.checkNotPrivatePinned(ctx, extensionID); err != nil {
+		return err
+	}
 	res, err := r.db.ExecContext(ctx, `
 		UPDATE installed_extensions SET
 			skipped_commit_sha = commit_sha,
 			version = previous_version, manifest = previous_manifest, commit_sha = previous_commit_sha, repo_ref = previous_ref,
 			previous_version = '', previous_manifest = NULL, previous_commit_sha = '', previous_ref = '',
 			pending_version = '', pending_ref = '', pending_commit_sha = '', pending_manifest = NULL,
-			updated_at = now()
-		WHERE extension_id = $1 AND source = 'repo' AND previous_version <> '' AND previous_manifest IS NOT NULL`, extensionID)
+			metadata_revision = metadata_revision + 1, updated_at = now()
+		WHERE extension_id = $1 AND source = 'repo' AND previous_version <> '' AND previous_manifest IS NOT NULL
+		  AND NOT private_pending AND private_provenance IS NULL AND private_operation_id IS NULL`, extensionID)
 	if err != nil {
 		return err
 	}

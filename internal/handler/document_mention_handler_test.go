@@ -65,7 +65,7 @@ func callerIs(t *testing.T, actorID uuid.UUID, kind domain.ActorType, target str
 
 func TestDocumentMentionHandler_List_ScopesToTheCaller(t *testing.T) {
 	svc := &mockDocumentMentionService{views: []domain.DocumentCommentMentionView{
-		{CommentID: uuid.New(), MentionedSlug: "pavel", DocumentTitle: "Runbook"},
+		{CommentID: uuid.New(), MentionedSlug: "owner", DocumentTitle: "Runbook"},
 	}}
 	h := NewDocumentMentionHandler(svc)
 	userID := uuid.New()

@@ -27,7 +27,17 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: JWT access token obtained via /auth/login or /auth/refresh.
+      description: >
+        JWT access token obtained via /auth/login or /auth/refresh, or a scoped
+        personal API token (mpat_…) issued by POST /api/v1/me/tokens or the
+        Device Authorization Flow (/api/v1/auth/device/*). A personal token
+        reaches only its own workspace (routes that name it in the path, plus
+        GET /auth/me, GET /workspaces, GET /me/tokens/self and DELETE
+        /me/tokens/self) and only its scopes: read (GET), write (other methods),
+        human_gate:answer (answering a human gate). Token management, device
+        approval, OAuth consent and grants, runtime settings, profile edits,
+        logout, theming and the secret, member, agent and delete permissions are
+        refused to it.
     AgentKeyAuth:
       type: apiKey
       in: header
@@ -38,6 +48,28 @@ components:
   # Reusable schemas
   # ------------------------------------------------------------------
   schemas:
+    UserAPIToken:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid }
+        workspace_id: { type: string, format: uuid }
+        workspace_name: { type: string, example: "Entire VC" }
+        token_prefix: { type: string, example: "mpat_0123abcd" }
+        label: { type: string }
+        scopes: { type: array, items: { type: string } }
+        expires_at: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time, nullable: true }
+        revoked_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+    DeviceAuthWorkspace:
+      type: object
+      required: [id, name, slug, role]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        slug: { type: string }
+        role: { type: string, enum: [owner, admin, member, viewer] }
     # ---------- Error ----------
     Error:
       type: object
@@ -1445,6 +1477,342 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+
+  # ------------------------------------------------------------------
+  # Personal API tokens (mpat_)
+  # ------------------------------------------------------------------
+  /api/v1/me/tokens:
+    post:
+      tags: [Auth]
+      summary: Issue a scoped personal API token
+      description: >
+        Interactive sign-in only (a personal token gets 403). The raw token is
+        returned once, with Cache-Control no-store; only its keyed digest is
+        stored.
+      operationId: issueUserAPIToken
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [workspace_id, scopes]
+              properties:
+                label: { type: string, maxLength: 128 }
+                workspace_id: { type: string, format: uuid }
+                scopes:
+                  type: array
+                  items: { type: string, enum: [read, write, "human_gate:answer"] }
+                expires_in_days: { type: integer, minimum: 1, maximum: 365, default: 90 }
+      responses:
+        "201":
+          description: Token issued; `token` is shown only in this response
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/UserAPIToken"
+                  - type: object
+                    properties:
+                      token: { type: string, example: "mpat_0123abcd_…" }
+        "400": { description: Invalid scopes, lifetime or label }
+        "403": { description: Not a member of the workspace, or a personal token was used }
+    get:
+      tags: [Auth]
+      summary: List the caller's personal API tokens (no secrets)
+      operationId: listUserAPITokens
+      responses:
+        "200":
+          description: Tokens
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tokens:
+                    type: array
+                    items: { $ref: "#/components/schemas/UserAPIToken" }
+        "403": { description: A personal token was used }
+  /api/v1/me/tokens/self:
+    get:
+      tags: [Auth]
+      summary: Introspect the personal API token of this request
+      operationId: getSelfUserAPIToken
+      responses:
+        "200":
+          description: The token's identity, workspace and scopes
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string, format: uuid }
+                  user_id: { type: string, format: uuid }
+                  workspace_id: { type: string, format: uuid }
+                  label: { type: string }
+                  scopes: { type: array, items: { type: string } }
+                  expires_at: { type: string, format: date-time }
+        "401": { description: Invalid, revoked or expired token }
+        "403": { description: The request did not use a personal token }
+    delete:
+      tags: [Auth]
+      summary: Revoke the personal API token of this request
+      description: >
+        Self-revocation for a scoped personal API token (mpat_…) regardless of
+        its scopes (e.g. client Disconnect / logout). Returns 403 for JWT, agent
+        keys or OAuth connectors.
+      operationId: revokeSelfUserAPIToken
+      responses:
+        "204": { description: Token revoked }
+        "401": { description: Invalid, revoked or expired token }
+        "403": { description: The request did not use a personal token }
+  /api/v1/me/tokens/{token_id}:
+    parameters:
+      - name: token_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      tags: [Auth]
+      summary: Revoke one of the caller's personal API tokens
+      operationId: revokeUserAPIToken
+      responses:
+        "204": { description: Revoked }
+        "403": { description: A personal token was used }
+        "404": { description: No live token of the caller with this id }
+
+  # ------------------------------------------------------------------
+  # Device Authorization Flow (RFC 8628)
+  # ------------------------------------------------------------------
+  /api/v1/auth/device/start:
+    post:
+      tags: [Auth]
+      summary: Start a Device Authorization Flow session (RFC 8628)
+      description: >
+        Public, rate-limited endpoint that mints a short-lived device_code
+        (stored only as a keyed HMAC-SHA256 digest) and a human-friendly
+        XXXX-XXXX user_code (10-minute TTL). Always returns Cache-Control: no-store.
+      operationId: startDeviceAuth
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [client_name]
+              properties:
+                client_name: { type: string, minLength: 1, maxLength: 100, example: "BB Plugin" }
+                scopes:
+                  type: array
+                  items: { type: string, enum: [read, write, "human_gate:answer"] }
+                  default: [read, write, "human_gate:answer"]
+                device_label: { type: string, maxLength: 100, example: "MacBook Pro" }
+      responses:
+        "200":
+          description: Device authorization session created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [device_code, user_code, verification_uri, verification_uri_complete, expires_in, interval]
+                properties:
+                  device_code: { type: string }
+                  user_code: { type: string, example: "ABCD-EFGH" }
+                  verification_uri: { type: string, format: uri }
+                  verification_uri_complete: { type: string, format: uri }
+                  expires_in: { type: integer, example: 600 }
+                  interval: { type: integer, example: 5 }
+        "400": { description: Invalid client_name, device_label or scopes }
+        "429": { description: Rate limit exceeded }
+
+  /api/v1/auth/device/info:
+    get:
+      tags: [Auth]
+      summary: Inspect a pending device code and list the user's workspaces
+      description: >
+        Interactive JWT only (PAT, agent keys and OAuth connectors get 403).
+        Normalizes code case-insensitively ignoring hyphens and whitespace.
+      operationId: getDeviceAuthInfo
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: code
+          in: query
+          required: true
+          schema: { type: string, example: "ABCD-EFGH" }
+      responses:
+        "200":
+          description: Pending device request details and caller workspaces
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user_code, client_name, device_label, scopes, expires_at, workspaces]
+                properties:
+                  user_code: { type: string }
+                  client_name: { type: string }
+                  device_label: { type: string }
+                  scopes: { type: array, items: { type: string } }
+                  expires_at: { type: string, format: date-time }
+                  workspaces:
+                    type: array
+                    items: { $ref: "#/components/schemas/DeviceAuthWorkspace" }
+        "400": { description: Missing code parameter }
+        "403": { description: Interactive user JWT required }
+        "404": { description: Unknown device code }
+        "410": { description: Device code expired or already processed (expired_token) }
+
+  /api/v1/auth/device/approve:
+    post:
+      tags: [Auth]
+      summary: Approve a pending device authorization request
+      description: >
+        Interactive JWT only. Verifies membership and role in workspace_id,
+        mints a scoped User PAT (mpat_…), encrypts it with AES-256-GCM at rest,
+        and atomically transitions pending -> approved with a short delivery TTL.
+      operationId: approveDeviceAuth
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_code, workspace_id, scopes]
+              properties:
+                user_code: { type: string, example: "ABCD-EFGH" }
+                workspace_id: { type: string, format: uuid }
+                scopes:
+                  type: array
+                  items: { type: string, enum: [read, write, "human_gate:answer"] }
+                label: { type: string, maxLength: 128 }
+      responses:
+        "200":
+          description: Approved; polling client will receive the token once
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, workspace_id, workspace_name, token_prefix]
+                properties:
+                  status: { type: string, enum: [approved] }
+                  workspace_id: { type: string, format: uuid }
+                  workspace_name: { type: string }
+                  token_prefix: { type: string, example: "mpat_0123abcd" }
+        "400": { description: Invalid user_code, workspace_id, scopes or label }
+        "403": { description: Not a workspace member, insufficient role for scopes, or non-JWT auth }
+        "404": { description: Unknown device code }
+        "410": { description: Device code expired or already processed (expired_token) }
+
+  /api/v1/auth/device/deny:
+    post:
+      tags: [Auth]
+      summary: Deny a pending device authorization request
+      description: Interactive JWT only. Atomically transitions pending -> denied.
+      operationId: denyDeviceAuth
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_code]
+              properties:
+                user_code: { type: string, example: "ABCD-EFGH" }
+      responses:
+        "200":
+          description: Denied
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [denied] }
+        "400": { description: Missing user_code }
+        "403": { description: Interactive user JWT required }
+        "404": { description: Unknown device code }
+        "410": { description: Device code expired or already processed (expired_token) }
+
+  /api/v1/auth/device/poll:
+    post:
+      tags: [Auth]
+      summary: Poll for device authorization completion (RFC 8628)
+      description: >
+        Public, rate-limited endpoint. Delivers the approved User PAT strictly
+        once (atomically marking the row consumed and clearing encrypted_token).
+        Always returns Cache-Control: no-store and Pragma: no-cache.
+      operationId: pollDeviceAuth
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [device_code]
+              properties:
+                device_code: { type: string }
+      responses:
+        "200":
+          description: Approved; raw PAT delivered once
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, token, workspace_id, workspace_name, user_email, scopes]
+                properties:
+                  status: { type: string, enum: [approved] }
+                  token: { type: string, example: "mpat_0123abcd_…" }
+                  workspace_id: { type: string, format: uuid }
+                  workspace_name: { type: string }
+                  user_email: { type: string, format: email }
+                  scopes: { type: array, items: { type: string } }
+        "202":
+          description: Still waiting for user approval
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, error]
+                properties:
+                  status: { type: string, enum: [authorization_pending] }
+                  error: { type: string, enum: [authorization_pending] }
+        "403":
+          description: User denied the request
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, error]
+                properties:
+                  status: { type: string, enum: [access_denied] }
+                  error: { type: string, enum: [access_denied] }
+        "410":
+          description: Code unknown, expired, or already consumed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, error]
+                properties:
+                  status: { type: string, enum: [expired_token] }
+                  error: { type: string, enum: [expired_token] }
+        "429":
+          description: Polling faster than interval (slow_down) or IP rate limit exceeded
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, error]
+                properties:
+                  status: { type: string, enum: [slow_down] }
+                  error: { type: string, enum: [slow_down] }
+                  interval: { type: integer, example: 10 }
 
   /api/v1/auth/me:
     get:
@@ -5951,6 +6319,13 @@ paths:
         - name: hard_gates_only
           in: query
           schema: { type: boolean }
+        - name: gates_only
+          in: query
+          description: >
+            true — only tasks with a live human gate (any class), without plain
+            triage-category cards. total_count is exact. hard_gates_only wins
+            when both are set.
+          schema: { type: boolean }
       responses:
         "200":
           description: Paginated triage tasks
@@ -6007,6 +6382,14 @@ paths:
         - name: hard_gates_only
           in: query
           schema: { type: boolean }
+        - name: runtime_kind
+          in: query
+          description: >
+            Comma list of working, waiting, queued, stopped: the task's effective
+            runtime_state kind (a live checkout with no stored state counts as
+            working). Anything else is 400. Each returned task carries
+            runtime_state, checked_out_by, checkout_expires and checkout_acquired_at.
+          schema: { type: string, example: "working,waiting" }
         - name: sort
           in: query
           schema: { type: string, enum: [updated, priority, due_date, triage], default: updated }

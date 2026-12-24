@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"log"
+	"log/slog"
 
 	"github.com/entire-vc/evc-mesh/internal/eventbus"
 	"github.com/entire-vc/evc-mesh/internal/service"
@@ -32,6 +32,7 @@ func wireEventBus(deps *apiDeps) {
 		StreamMaxAge:   cfg.NATS.StreamMaxAge,
 		StreamMaxBytes: cfg.NATS.StreamMaxBytes,
 		MaxMsgSize:     cfg.NATS.MaxMsgSize,
+		OTel:           cfg.OTel,
 	}
 	deps.eb, err = eventbus.New(context.Background(), ebCfg, eventBusRepo)
 	if err != nil {
@@ -39,9 +40,7 @@ func wireEventBus(deps *apiDeps) {
 		// pattern below: a control nobody can see failing gets trusted and
 		// stops being checked. Surfaced three ways: this WARN, the /health
 		// field below, and the mesh_event_bus_enabled gauge on /metrics.
-		log.Printf("WARNING: Event bus unavailable, running without NATS/Redis: %v — "+
-			"event publishing (WS broadcast, cross-agent notifications, event history) "+
-			"is disabled for this process", err)
+		slog.Warn("Event bus unavailable, running without NATS/Redis — event publishing (WS broadcast, cross-agent notifications, event history) is disabled for this process", "error", err)
 		deps.eb = nil
 	} else {
 		// Wire the event bus publisher into the event bus service.

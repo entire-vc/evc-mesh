@@ -6,10 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -45,17 +46,37 @@ func listFixture(t *testing.T) (e *echo.Echo, path string) {
 	return e, "/workspaces/" + uuid.NewString() + "/extensions"
 }
 
+type syncLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // One extension whose status cannot be resolved must not take the whole list
 // down: the list answers 200 and only that extension is marked degraded.
 func TestExtensionWorkspaceList_SecretStoreDownDegradesOneExtension(t *testing.T) {
 	e, path := listFixture(t)
-	var logs bytes.Buffer
-	log.SetOutput(&logs)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	logs := &syncLogBuffer{}
+	prev := slog.Default()
+	prevLog := log.Writer()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	log.SetOutput(logs)
+	t.Cleanup(func() { slog.SetDefault(prev); log.SetOutput(prevLog) })
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, http.NoBody))
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Contains(t, logs.String(), `extension "broken": secret store degraded`)
+	assert.Regexp(t, `extensions list: (?:workspace [^:]+: )?extension \\?"broken\\?": secret store degraded`, logs.String())
 	assert.NotContains(t, logs.String(), "keep unavailable", "the raw store error never reaches the log")
 
 	var out struct {

@@ -14,7 +14,7 @@ import {
 } from "../extension-frame-protocol";
 
 const FRAME = {};
-const ORIGIN = "https://hello.example.com";
+const ORIGIN = "https://mesh-ext-hello.example.invalid";
 const expected = { origin: ORIGIN, frameWindow: FRAME };
 const msg = (data: unknown, over: Partial<{ origin: string; source: unknown }> = {}) => ({
   origin: ORIGIN,

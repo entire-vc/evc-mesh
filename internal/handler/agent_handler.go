@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -1467,7 +1467,7 @@ func (h *AgentHandler) EventStream(c echo.Context) error {
 		replayed, err := h.agentEventsRepo.ListAfter(c.Request().Context(), agentID, lastEventID, sseReplayLimit)
 		if err != nil {
 			// Non-fatal: stream is open, just switch to live mode.
-			log.Printf("[sse-replay] ListAfter failed for agent %s: %v", agentID, err)
+			slog.Warn("sse-replay ListAfter failed", "agent_id", agentID, "error", err)
 		} else {
 			for _, ev := range replayed {
 				eventType := ev.EventType

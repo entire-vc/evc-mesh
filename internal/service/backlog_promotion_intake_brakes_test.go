@@ -30,12 +30,14 @@ type brakeHarness struct {
 
 func newBrakeHarness(t *testing.T, devCap int) *brakeHarness {
 	t.Helper()
+	t.Setenv("MESH_BACKLOG_PROMOTION_WORKSPACE_ID", testBacklogScopeWorkspaceID.String())
 	h := &brakeHarness{backlogHarness: newBacklogHarness(), agentRepo: NewMockAgentRepository(), projectID: uuid.New()}
 	h.backlog = h.addStatus(t, h.projectID, "Backlog", domain.StatusCategoryBacklog)
 	h.todo = h.addStatus(t, h.projectID, "Todo", domain.StatusCategoryTodo)
 	h.progress = h.addStatus(t, h.projectID, "In Progress", domain.StatusCategoryInProgress)
 	h.svc = NewBacklogPromotionAdvisoryService(h.taskRepo, h.statusRepo, h.depRepo, h.activityRepo, h.projectRepo,
-		WithLaneAvailability(h.agentRepo), WithCapacityBrake(devCap))
+		WithLaneAvailability(h.agentRepo), WithCapacityBrake(devCap),
+		withBacklogPromotionWorkspaceID(testBacklogScopeWorkspaceID))
 	return h
 }
 

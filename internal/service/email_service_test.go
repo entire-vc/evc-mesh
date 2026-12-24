@@ -20,6 +20,72 @@ func stubSendMail(t *testing.T, fn func(addr string, a smtp.Auth, from string, t
 	t.Cleanup(func() { sendMailFunc = orig })
 }
 
+func TestEmailSyntheticDomains(t *testing.T) {
+	tests := []struct {
+		address string
+		domain  string
+	}{
+		{address: "user@example.invalid", domain: "example.invalid"},
+		{address: "a@invalid", domain: "invalid"},
+		{address: "a@foo.invalid", domain: "foo.invalid"},
+		{address: "a@example", domain: "example"},
+		{address: "a@sub.example", domain: "sub.example"},
+		{address: "a@test", domain: "test"},
+		{address: "a@demo.test", domain: "demo.test"},
+		{address: "a@localhost", domain: "localhost"},
+		{address: "a@sub.localhost", domain: "sub.localhost"},
+		{address: "USER@FOO.INVALID", domain: "foo.invalid"},
+		{address: "user@foo.invalid.", domain: "foo.invalid"},
+		{address: `Synthetic <"a@b"@Foo.Invalid.>`, domain: "foo.invalid"},
+		{address: "user@example.com"},
+		{address: "user@example.net"},
+		{address: "user@example.org"},
+		{address: "user@notinvalid"},
+	}
+
+	svc := NewEmailService(config.EmailConfig{Host: "smtp.example.com", Port: 587, From: "noreply@example.com"})
+	ctx := context.Background()
+	senders := map[string]func(string) error{
+		"notification": func(address string) error {
+			return svc.SendNotification(ctx, address, "Subject", "Body")
+		},
+		"invite": func(address string) error {
+			return svc.SendInvite(ctx, address, "Workspace", "https://mesh.example.com/invite/abc", "en")
+		},
+	}
+	for name, send := range senders {
+		t.Run(name, func(t *testing.T) {
+			for _, tt := range tests {
+				t.Run(tt.address, func(t *testing.T) {
+					var envelopes [][]string
+					stubSendMail(t, func(_ string, _ smtp.Auth, _ string, to []string, _ []byte) error {
+						envelopes = append(envelopes, to)
+						return nil
+					})
+
+					err := send(tt.address)
+					if tt.domain != "" {
+						if !errors.Is(err, ErrEmailSyntheticDomain) || !strings.HasSuffix(err.Error(), ": "+tt.domain) {
+							t.Errorf("send error = %v, want ErrEmailSyntheticDomain for %q", err, tt.domain)
+						}
+						if len(envelopes) != 0 {
+							t.Errorf("SMTP received %v for a synthetic address", envelopes)
+						}
+						return
+					}
+
+					if err != nil {
+						t.Errorf("send returned error: %v", err)
+					}
+					if len(envelopes) != 1 || len(envelopes[0]) != 1 || envelopes[0][0] != tt.address {
+						t.Errorf("SMTP received %v, want one envelope to %q", envelopes, tt.address)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestSendInvite_DisplayNameFromYieldsBareEnvelopeSender(t *testing.T) {
 	var gotFrom string
 	stubSendMail(t, func(_ string, _ smtp.Auth, from string, _ []string, _ []byte) error {

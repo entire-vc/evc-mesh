@@ -149,6 +149,26 @@ func TestRBAC_Owner_CanDeleteWorkspace(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code)
 }
 
+func TestRBAC_Admin_CannotDeleteWorkspace(t *testing.T) {
+	repo := newRBACMockMemberRepo()
+	wsID := uuid.New()
+	userID := uuid.New()
+	repo.addMember(wsID, userID, domain.RoleAdmin)
+
+	c, rec := newRBACEchoContext(userID, wsID)
+	h := RequirePermission(PermDeleteWorkspace, repo)(okHandler)
+	require.NoError(t, h(c))
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.False(t, hasPermission(domain.RoleAdmin, PermDeleteWorkspace))
+
+	// Positive control: admin retains other workspace management permissions.
+	for _, perm := range []Permission{PermManageMembers, PermDeleteProject, PermManageSecrets, PermManageRules, PermMemoryIndex} {
+		cAdm, recAdm := newRBACEchoContext(userID, wsID)
+		require.NoError(t, RequirePermission(perm, repo)(okHandler)(cAdm))
+		assert.Equal(t, http.StatusOK, recAdm.Code, "admin should retain permission %s", perm)
+	}
+}
+
 func TestRBAC_Owner_CanRegisterAgent(t *testing.T) {
 	repo := newRBACMockMemberRepo()
 	wsID := uuid.New()
@@ -618,7 +638,7 @@ func TestHasPermission_OwnerHasAll(t *testing.T) {
 }
 
 func TestHasPermission_AgentLimitedPerms(t *testing.T) {
-	// PermMemoryIndex: the fleet's mesh-embed-backfill.sh and
+	// PermMemoryIndex (task 440358b6): the fleet's mesh-embed-backfill.sh and
 	// rechunk-prod-corpus.sh scripts call these routes under X-Agent-Key,
 	// so it must be allowed here once the routes move off connectorRBAC.
 	allowed := []Permission{PermCreateTask, PermUpdateTask, PermDeleteTask, PermAddComment, PermUploadArtifact, PermPublishEvent, PermManageRules, PermMemoryIndex}

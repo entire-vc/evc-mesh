@@ -1,6 +1,9 @@
 package builtin_test
 
 import (
+	"crypto/sha256"
+	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -36,6 +39,12 @@ var legacyViolations = map[string][]string{
 	},
 }
 
+// PostgreSQL needs a trigger function to skip ACP claims made by a previous
+// API version during a rolling deploy. Keep the exception local to the builtin
+// migration and pin its contents so any SQL change requires review.
+const acpClaimFenceMigration = "20261211284_agent_chat_acp.sql"
+const acpClaimFenceDigest = "8c6789a23c2965ee5c3d47b39c0a418559117e6d1fa7dedbd7886383518dde72"
+
 // Every migration that belongs to a builtin extension (its file name is
 // <version>_ext_<id>…, or it writes an ext_<id>_* table) touches only that
 // extension's tables. The ids come from builtin.Providers, so a new builtin
@@ -46,7 +55,8 @@ func TestMigrationLint_BuiltinExtensions(t *testing.T) {
 	for _, p := range builtin.Providers(extensions.Deps{}) {
 		ids = append(ids, p.Manifest().ID)
 	}
-	reports, err := migrationlint.LintDir(filepath.Join("..", "..", "..", "migrations"), ids)
+	dir := filepath.Join("..", "..", "..", "migrations")
+	reports, err := migrationlint.LintDir(dir, ids)
 	require.NoError(t, err)
 
 	checked := map[string][]string{}
@@ -60,6 +70,15 @@ func TestMigrationLint_BuiltinExtensions(t *testing.T) {
 		if want, ok := legacyViolations[key]; ok {
 			seenLegacy[key] = true
 			require.Equal(t, want, got, "migrations/%s: the legacy findings changed; fix the new ones or update the list", r.File)
+		} else if r.File == acpClaimFenceMigration && r.ExtensionID == "agent-chat" {
+			raw, err := os.ReadFile(filepath.Join(dir, r.File))
+			require.NoError(t, err)
+			require.Equal(t, acpClaimFenceDigest, fmt.Sprintf("%x", sha256.Sum256(raw)),
+				"the ACP claim trigger migration changed; review its SQL")
+			require.Equal(t, []string{
+				`table "CREATE FUNCTION ext_agent_chat_fence_acp" is outside the extension namespace (unsupported statement)`,
+				`table "DROP FUNCTION ext_agent_chat_fence_acp_c" is outside the extension namespace (unsupported statement)`,
+			}, got)
 		} else {
 			who := r.ExtensionID
 			if who == "" {
@@ -80,6 +99,7 @@ func TestMigrationLint_BuiltinExtensions(t *testing.T) {
 	// Positive control: a walk that found nothing would pass vacuously.
 	require.Contains(t, checked["dashboards"], "20261114100_ext_dashboards.sql")
 	require.Contains(t, checked["agent-chat"], "20261023001_chat_runners.sql", "found through its ext_ table, not its file name")
+	require.Contains(t, checked["agent-chat"], acpClaimFenceMigration)
 
 	names := make([]string, 0, len(checked))
 	for id := range checked {

@@ -243,6 +243,9 @@ func RequireTaskProjectMember(db *sqlx.DB) echo.MiddlewareFunc {
 						return c.JSON(http.StatusNotFound, apierror.NotFound("resource"))
 					}
 					if msg := projectAccessDenial(c, members, projID); msg != "" {
+						if name == "decision_request_id" && mayAnswerDecisionRequest(c, db) {
+							continue
+						}
 						return c.JSON(http.StatusForbidden, apierror.Forbidden(msg))
 					}
 				}
@@ -250,6 +253,38 @@ func RequireTaskProjectMember(db *sqlx.DB) echo.MiddlewareFunc {
 			return next(c)
 		}
 	}
+}
+
+// mayAnswerDecisionRequest grants only the addressed agent's answer command,
+// without granting access to the request's project or changing ProjectAccess.
+// The command transaction rechecks the addressee and state under a row lock;
+// answered requests must reach it too, so that a repeated answer returns 409.
+func mayAnswerDecisionRequest(c echo.Context, db *sqlx.DB) bool {
+	if db == nil || !IsAgent(c) || c.Request().Method != http.MethodPost ||
+		c.Path() != "/api/v1/decision-requests/:decision_request_id/answer" {
+		return false
+	}
+	requestID, err := uuid.Parse(c.Param("decision_request_id"))
+	if err != nil {
+		return false
+	}
+	agentID, err := GetAgentID(c)
+	if err != nil || agentID == uuid.Nil {
+		return false
+	}
+	workspaceID, err := GetAgentAuthWorkspaceID(c)
+	if err != nil || workspaceID == uuid.Nil {
+		return false
+	}
+	var allowed bool
+	err = db.GetContext(c.Request().Context(), &allowed, `
+		SELECT EXISTS (
+			SELECT 1 FROM decision_requests d
+			JOIN tasks t ON t.id = d.task_id AND t.deleted_at IS NULL
+			JOIN projects p ON p.id = t.project_id
+			WHERE d.id = $1 AND d.to_agent_id = $2 AND p.workspace_id = $3
+		)`, requestID, agentID, workspaceID)
+	return err == nil && allowed
 }
 
 // checkProjectRecord applies the project rule to one projectRecordParams value.

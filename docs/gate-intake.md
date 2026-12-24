@@ -42,7 +42,7 @@ exactly one JSON object with exactly these eleven fields:
 | `mr_iid` | integer | ≥ 1 |
 | `head_sha` | string | 40 lowercase hex |
 | `mr_url` | string | `https://…/-/merge_requests/<mr_iid>` |
-| `article_url` | string | `https://spark.entire.vc/blog/<slug>` |
+| `article_url` | string | `https://spark.example.invalid/blog/<slug>` |
 
 - A destination field (`workspace_id`, `project_id`, `assignee_id`,
   `assignee_type`, `labels`, `status`, `status_id`, `priority`) → `403`

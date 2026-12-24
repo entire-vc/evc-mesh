@@ -8,7 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
-	"log"
+	"log/slog"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -109,11 +109,21 @@ func IdempotencyRequestFrom(ctx context.Context) *IdempotencyRequest {
 // body read for the fingerprint (the handler applies its own, tighter limits).
 // Mount it after authentication: the scope needs the actor.
 func Idempotency(store IdempotencyStore, maxBody int64) echo.MiddlewareFunc {
+	return idempotency(store, maxBody, nil)
+}
+
+// IdempotencyReceipts provides a fingerprint and receipt lookup for opted-in
+// requests. The handler stays responsible for authorization on every replay.
+func IdempotencyReceipts(store IdempotencyStore, maxBody int64, enabled func(echo.Context) bool) echo.MiddlewareFunc {
+	return idempotency(store, maxBody, enabled)
+}
+
+func idempotency(store IdempotencyStore, maxBody int64, receiptsOnly func(echo.Context) bool) echo.MiddlewareFunc {
 	maxBody = max(maxBody, idemMemBody)
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
 			key := c.Request().Header.Get(HeaderIdempotencyKey)
-			if key == "" {
+			if key == "" || (receiptsOnly != nil && !receiptsOnly(c)) {
 				return next(c)
 			}
 			if !validIdempotencyKey(key) {
@@ -135,6 +145,12 @@ func Idempotency(store IdempotencyStore, maxBody int64) echo.MiddlewareFunc {
 				return c.JSON(http.StatusBadRequest, apierror.BadRequest("could not read request body"))
 			}
 
+			ir := &IdempotencyRequest{ActorType: actorType, ActorID: actorID, Key: key, RequestHash: hash, store: store}
+			c.SetRequest(req.WithContext(context.WithValue(req.Context(), idemRequestCtxKey{}, ir)))
+			if receiptsOnly != nil {
+				return next(c)
+			}
+
 			scope := domain.IdempotencyScope{
 				ActorType: actorType, ActorID: actorID,
 				Method: req.Method, Path: req.URL.Path, Key: key,
@@ -142,7 +158,7 @@ func Idempotency(store IdempotencyStore, maxBody int64) echo.MiddlewareFunc {
 			ctx := context.WithoutCancel(req.Context())
 			rec, token, err := store.Claim(ctx, scope, hash)
 			if err != nil {
-				log.Printf("[idempotency] claim %s %s: %v", req.Method, req.URL.Path, err)
+				slog.Error("idempotency claim failed", "method", req.Method, "path", req.URL.Path, "error", err)
 				return c.JSON(http.StatusServiceUnavailable, apierror.ServiceUnavailable("idempotency store unavailable, retry"))
 			}
 			if token == uuid.Nil {
@@ -151,12 +167,9 @@ func Idempotency(store IdempotencyStore, maxBody int64) echo.MiddlewareFunc {
 
 			release := func() {
 				if err := store.Release(ctx, scope, token); err != nil {
-					log.Printf("[idempotency] release %s %s: %v", req.Method, req.URL.Path, err)
+					slog.Warn("idempotency release failed", "method", req.Method, "path", req.URL.Path, "error", err)
 				}
 			}
-			ir := &IdempotencyRequest{ActorType: actorType, ActorID: actorID, Key: key, RequestHash: hash, store: store}
-			c.SetRequest(req.WithContext(context.WithValue(req.Context(), idemRequestCtxKey{}, ir)))
-
 			rw := &idemRecorder{ResponseWriter: c.Response().Writer}
 			c.Response().Writer = rw
 			// A panic answers 500 further up (Recover): free the key for the
@@ -190,7 +203,7 @@ func Idempotency(store IdempotencyStore, maxBody int64) echo.MiddlewareFunc {
 				// The write happened; only this stored answer is lost. Leave the
 				// claim: it turns stale, and a retry then runs the handler again,
 				// which finds the write by its receipt and replays it.
-				log.Printf("[idempotency] complete %s %s: %v", req.Method, req.URL.Path, err)
+				slog.Warn("idempotency complete failed", "method", req.Method, "path", req.URL.Path, "error", err)
 			}
 			return nil
 		}

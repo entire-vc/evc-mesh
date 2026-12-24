@@ -1227,7 +1227,7 @@ function DetailRow({
  * `label` renders as visible text when set; when omitted, `icon`
  * + `ariaLabel` carry the field's identity instead (input aria-label/title
  * and "Edit …" tooltip). Field-label copy is tier B (§1r.A) — the lead ships
- * it directly, no Alex approval gate — so all five profile fields now pass
+ * it directly, no owner approval gate — so all five profile fields now pass
  * `label`; `ariaLabel`-only stays available for a future field that
  * genuinely has no room for visible text.
  */

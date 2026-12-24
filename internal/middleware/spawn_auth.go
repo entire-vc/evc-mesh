@@ -1,7 +1,7 @@
 package middleware
 
 import (
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -89,8 +89,8 @@ func SpawnerAuth(agentService service.AgentService) echo.MiddlewareFunc {
 // broken API, and local dev/tests run without one.
 func LogSpawnerAllowlist() {
 	if n := len(spawnerAgentIDs()); n > 0 {
-		log.Printf("spawn-auth: %s lists %d agent(s) — agent-key path active", EnvSpawnerAgentIDs, n)
+		slog.Info("spawn-auth agent-key path active", "env", EnvSpawnerAgentIDs, "agent_count", n)
 		return
 	}
-	log.Printf("spawn-auth: %s not set — materialization endpoint will refuse every request", EnvSpawnerAgentIDs)
+	slog.Warn("spawn-auth allowlist not configured; materialization endpoint will refuse every request", "env", EnvSpawnerAgentIDs)
 }

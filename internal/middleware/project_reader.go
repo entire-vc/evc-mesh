@@ -2,7 +2,7 @@ package middleware
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -97,7 +97,7 @@ func ProjectReaderGuard(resolve ProjectResolver) echo.MiddlewareFunc {
 					if isNoProject(err) {
 						return deny()
 					}
-					log.Printf("[project-reader] resolve project for %s %s: %v", method, c.Path(), err)
+					slog.Error("project-reader project resolution failed", "method", method, "path", c.Path(), "error", err)
 					return c.JSON(http.StatusInternalServerError, apierror.InternalError("failed to check the project reader scope"))
 				}
 				if !found || len(projects) == 0 {

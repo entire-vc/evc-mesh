@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -250,8 +250,7 @@ func (s *documentWatchService) ensureInAppDelivery(ctx context.Context, workspac
 	}
 	prefs, err := s.notifySvc.GetPreferences(ctx, userID)
 	if err != nil {
-		log.Printf("[docwatch] user %s watched a document in workspace %s but their notification preferences could not be read, so in-app delivery is unconfirmed: %v",
-			userID, workspaceID, err)
+		slog.Warn("doc watch: failed to read user notification preferences", "user_id", userID, "workspace_id", workspaceID, "error", err)
 		return
 	}
 
@@ -272,8 +271,7 @@ func (s *documentWatchService) ensureInAppDelivery(ctx context.Context, workspac
 	}
 
 	if inApp != nil && !inApp.IsEnabled {
-		log.Printf("[docwatch] user %s watched a document in workspace %s with in-app notifications switched off — subscription recorded, nothing will be delivered there",
-			userID, workspaceID)
+		slog.Info("doc watch: in-app notifications disabled for watcher", "user_id", userID, "workspace_id", workspaceID)
 		return
 	}
 
@@ -290,8 +288,7 @@ func (s *documentWatchService) ensureInAppDelivery(ctx context.Context, workspac
 		pref.Events = unionEvents(inApp.Events, documentWatchEvents())
 	}
 	if _, err := s.notifySvc.UpsertPreferences(ctx, pref); err != nil {
-		log.Printf("[docwatch] user %s watched a document in workspace %s but the in-app channel could not be provisioned, so nothing will be delivered there: %v",
-			userID, workspaceID, err)
+		slog.Warn("doc watch: failed to provision in-app channel for watcher", "user_id", userID, "workspace_id", workspaceID, "error", err)
 	}
 }
 
@@ -371,8 +368,7 @@ func (s *documentWatchService) AutoSubscribe(ctx context.Context, documentID, ac
 		WatcherKind: actorKind,
 		Source:      source,
 	}, false); err != nil {
-		log.Printf("[doc-watch] auto-subscribe (%s) failed for %s on document %s: %v",
-			source, actorID, documentID, err)
+		slog.Warn("doc watch: auto-subscribe failed", "source", source, "actor_id", actorID, "doc_id", documentID, "error", err)
 	}
 }
 
@@ -402,7 +398,7 @@ func (s *documentWatchService) RecordChange(ctx context.Context, in RecordDocume
 		FromVersion:  in.FromVersion,
 		ToVersion:    in.ToVersion,
 	}); err != nil {
-		log.Printf("[doc-watch] failed to record change on document %s: %v", in.Document.ID, err)
+		slog.Warn("doc watch: failed to record change", "doc_id", in.Document.ID, "error", err)
 	}
 }
 
@@ -472,17 +468,16 @@ func (s *documentWatchService) dispatchNotice(ctx context.Context, n *domain.Doc
 			"title_changed":  n.TitleChanged,
 		})
 
-	log.Printf("[doc-watch] notice %s: document %s, %d edit(s) by %s, %d live watcher(s), delivered to %d",
-		n.ID, n.DocumentID, n.EditCount, n.ActorID, len(watchers), sent)
+	slog.Info("doc watch: dispatched change notice", "notice_id", n.ID, "doc_id", n.DocumentID, "edits", n.EditCount, "actor_id", n.ActorID, "watchers", len(watchers), "delivered", sent)
 	s.finish(ctx, n, sent, "")
 }
 
 func (s *documentWatchService) finish(ctx context.Context, n *domain.DocumentChangeNotice, recipients int, dispatchErr string) {
 	if dispatchErr != "" {
-		log.Printf("[doc-watch] notice %s on document %s delivered to nobody: %s", n.ID, n.DocumentID, dispatchErr)
+		slog.Warn("doc watch: notice delivered to nobody", "notice_id", n.ID, "doc_id", n.DocumentID, "reason", dispatchErr)
 	}
 	if err := s.repo.FinishNotice(ctx, n.ID, recipients, dispatchErr); err != nil {
-		log.Printf("[doc-watch] failed to record outcome of notice %s: %v", n.ID, err)
+		slog.Warn("doc watch: failed to record notice outcome", "notice_id", n.ID, "error", err)
 	}
 }
 
@@ -611,8 +606,7 @@ func (s *documentWatchService) NotifyComment(ctx context.Context, in NotifyDocum
 	}
 	watchers, err := s.repo.ListLiveWatchers(ctx, in.Document.ID)
 	if err != nil {
-		log.Printf("[doc-watch] watcher lookup failed for comment %s on document %s: %v",
-			in.CommentID, in.Document.ID, err)
+		slog.Warn("doc watch: watcher lookup failed for comment", "comment_id", in.CommentID, "doc_id", in.Document.ID, "error", err)
 		return
 	}
 	if len(watchers) == 0 {
@@ -637,8 +631,7 @@ func (s *documentWatchService) NotifyComment(ctx context.Context, in NotifyDocum
 			"project_id":     in.Document.ProjectID,
 			"comment_id":     in.CommentID,
 		})
-	log.Printf("[doc-watch] comment %s on document %s: %d live watcher(s), delivered to %d",
-		in.CommentID, in.Document.ID, len(watchers), sent)
+	slog.Info("doc watch: notified watchers of comment", "comment_id", in.CommentID, "doc_id", in.Document.ID, "watchers", len(watchers), "delivered", sent)
 }
 
 // NotifyDeleted tells watchers a page they follow is gone.
@@ -655,7 +648,7 @@ func (s *documentWatchService) NotifyDeleted(ctx context.Context, doc *domain.Do
 	actorID, actorType := actorctx.FromContext(ctx)
 	watchers, err := s.repo.ListLiveWatchers(ctx, doc.ID)
 	if err != nil {
-		log.Printf("[doc-watch] watcher lookup failed for deletion of document %s: %v", doc.ID, err)
+		slog.Warn("doc watch: watcher lookup failed for deletion", "doc_id", doc.ID, "error", err)
 		return
 	}
 	if len(watchers) == 0 {
@@ -681,6 +674,5 @@ func (s *documentWatchService) NotifyDeleted(ctx context.Context, doc *domain.Do
 			"project_id":     doc.ProjectID,
 			"deleted":        true,
 		})
-	log.Printf("[doc-watch] deletion of document %s: %d live watcher(s), delivered to %d",
-		doc.ID, len(watchers), sent)
+	slog.Info("doc watch: notified watchers of deletion", "doc_id", doc.ID, "watchers", len(watchers), "delivered", sent)
 }

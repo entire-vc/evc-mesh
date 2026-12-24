@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 )
@@ -26,39 +27,116 @@ const (
 	RuntimeProofNoChild           = "no_child"
 	RuntimeProofStoppedBirthProof = "stopped_process_birth_proof"
 	RuntimeProofNotStarted        = "not_started"
+	RuntimeProofProviderTerminal  = "provider_response_terminal"
+)
+
+const (
+	RuntimeTerminalHTTPResponse  = "final_http_response"
+	RuntimeTerminalProviderEvent = "provider_terminal_event"
 )
 
 type RuntimeAcquireInput struct {
-	IdempotencyKey            string     `json:"idempotency_key"`
-	ProfileID                 string     `json:"profile_id"`
-	TaskID                    uuid.UUID  `json:"task_id"`
-	CheckoutGeneration        int64      `json:"checkout_generation"`
-	CheckoutRequestID         *uuid.UUID `json:"checkout_request_id"`
-	WorkerRef                 string     `json:"worker_ref"`
-	ExpectedCatalogRevision   int64      `json:"expected_catalog_revision"`
-	ExpectedCatalogDigest     string     `json:"expected_catalog_digest"`
-	ExpectedAdmissionRevision int64      `json:"expected_admission_revision"`
-	ExpectedProfileRevision   string     `json:"expected_profile_revision"`
-	ExpectedPoolSetDigest     string     `json:"expected_pool_set_digest"`
-	TTLSeconds                int        `json:"ttl_seconds"`
+	IdempotencyKey            string                      `json:"idempotency_key"`
+	ProfileID                 string                      `json:"profile_id"`
+	TaskID                    uuid.UUID                   `json:"task_id"`
+	CheckoutGeneration        int64                       `json:"checkout_generation"`
+	CheckoutRequestID         *uuid.UUID                  `json:"checkout_request_id"`
+	WorkerRef                 string                      `json:"worker_ref"`
+	ExpectedCatalogRevision   int64                       `json:"expected_catalog_revision"`
+	ExpectedCatalogDigest     string                      `json:"expected_catalog_digest"`
+	ExpectedAdmissionRevision int64                       `json:"expected_admission_revision"`
+	ExpectedProfileRevision   string                      `json:"expected_profile_revision"`
+	ExpectedPoolSetDigest     string                      `json:"expected_pool_set_digest"`
+	TTLSeconds                int                         `json:"ttl_seconds"`
+	OrdinaryReview            *RuntimeOrdinaryReviewInput `json:"ordinary_review,omitempty"`
+	OpsPrechange              bool                        `json:"ops_prechange,omitempty"`
+	W3WriterReservationID     *uuid.UUID                  `json:"w3_writer_reservation_id,omitempty"`
+}
+
+// RuntimeW3CapacityInput pins the exact start checked by a W3 worker.
+type RuntimeW3CapacityInput struct {
+	ProfileID                 string    `json:"profile_id"`
+	TaskID                    uuid.UUID `json:"task_id"`
+	CheckoutGeneration        int64     `json:"checkout_generation"`
+	CheckoutRequestID         uuid.UUID `json:"checkout_request_id"`
+	W3WriterReservationID     uuid.UUID `json:"w3_writer_reservation_id"`
+	WorkerRef                 string    `json:"worker_ref"`
+	ExpectedCatalogRevision   int64     `json:"expected_catalog_revision"`
+	ExpectedCatalogDigest     string    `json:"expected_catalog_digest"`
+	ExpectedAdmissionRevision int64     `json:"expected_admission_revision"`
+	ExpectedProfileRevision   string    `json:"expected_profile_revision"`
+	ExpectedPoolSetDigest     string    `json:"expected_pool_set_digest"`
+}
+
+// AcquirePins returns the fields shared with a fresh W3 acquire.
+func (in RuntimeW3CapacityInput) AcquirePins() (RuntimeAcquireInput, bool) {
+	pins := RuntimeAcquireInput{
+		ProfileID: in.ProfileID, TaskID: in.TaskID, WorkerRef: in.WorkerRef,
+		CheckoutGeneration: in.CheckoutGeneration, CheckoutRequestID: &in.CheckoutRequestID,
+		W3WriterReservationID:   &in.W3WriterReservationID,
+		ExpectedCatalogRevision: in.ExpectedCatalogRevision, ExpectedCatalogDigest: in.ExpectedCatalogDigest,
+		ExpectedAdmissionRevision: in.ExpectedAdmissionRevision, ExpectedProfileRevision: in.ExpectedProfileRevision,
+		ExpectedPoolSetDigest: in.ExpectedPoolSetDigest,
+	}
+	return pins, pins.validCapacityPins() && in.W3WriterReservationID != uuid.Nil
+}
+
+type RuntimeW3CapacityObservation struct {
+	Available bool      `json:"available"`
+	CheckedAt time.Time `json:"checked_at"`
+}
+
+// RuntimeOrdinaryReviewInput addresses the exact review and echoes the route
+// digest from the preview made under the current checkout.
+type RuntimeOrdinaryReviewInput struct {
+	ArtifactID           uuid.UUID `json:"artifact_id"`
+	ArtifactRevision     string    `json:"artifact_revision"`
+	RequiredCapabilities []string  `json:"required_capabilities"`
+	PreviewDigest        string    `json:"preview_digest"`
+}
+
+func (in *RuntimeOrdinaryReviewInput) ValidForTask(task uuid.UUID) bool {
+	if in == nil || in.ArtifactID != task || !IsFullCommitSHA(in.ArtifactRevision) ||
+		len(in.RequiredCapabilities) > 256 || len(in.PreviewDigest) != sha256.Size*2 {
+		return false
+	}
+	if _, err := hex.DecodeString(in.PreviewDigest); err != nil {
+		return false
+	}
+	for _, capability := range in.RequiredCapabilities {
+		if !ValidRuntimeRef(capability) {
+			return false
+		}
+	}
+	return true
 }
 
 // Valid checks shape only; every authority decision is made by the repository.
 func (in RuntimeAcquireInput) Valid() bool {
-	return ValidRuntimeRef(in.IdempotencyKey) && ValidRuntimeRef(in.ProfileID) && ValidRuntimeRef(in.WorkerRef) &&
+	return ValidRuntimeRef(in.IdempotencyKey) && in.validCapacityPins() && in.TTLSeconds >= 10 && in.TTLSeconds <= 900 &&
+		(in.OrdinaryReview == nil || in.OrdinaryReview.ValidForTask(in.TaskID)) &&
+		(!in.OpsPrechange || (in.CheckoutRequestID != nil && in.OrdinaryReview == nil)) &&
+		(in.W3WriterReservationID == nil || (*in.W3WriterReservationID != uuid.Nil &&
+			in.CheckoutRequestID != nil && in.OrdinaryReview == nil && !in.OpsPrechange))
+}
+
+func (in RuntimeAcquireInput) validCapacityPins() bool {
+	return ValidRuntimeRef(in.ProfileID) && ValidRuntimeRef(in.WorkerRef) &&
 		in.TaskID != uuid.Nil && in.CheckoutGeneration > 0 && (in.CheckoutRequestID == nil || *in.CheckoutRequestID != uuid.Nil) &&
 		in.ExpectedCatalogRevision > 0 && in.ExpectedCatalogDigest != "" && in.ExpectedAdmissionRevision > 0 &&
-		in.ExpectedProfileRevision != "" && in.ExpectedPoolSetDigest != "" && in.TTLSeconds >= 10 && in.TTLSeconds <= 900
+		in.ExpectedProfileRevision != "" && in.ExpectedPoolSetDigest != ""
 }
 
 type RuntimeConsumeInput struct {
-	Fence              int64 `json:"fence"`
-	CheckoutGeneration int64 `json:"checkout_generation"`
-	RunLeaseSeconds    int   `json:"run_lease_seconds"`
+	CheckoutRequestID  *uuid.UUID `json:"checkout_request_id,omitempty"`
+	Fence              int64      `json:"fence"`
+	CheckoutGeneration int64      `json:"checkout_generation"`
+	RunLeaseSeconds    int        `json:"run_lease_seconds"`
 }
 
 func (in RuntimeConsumeInput) Valid() bool {
-	return in.Fence > 0 && in.CheckoutGeneration > 0 && in.RunLeaseSeconds >= 60 && in.RunLeaseSeconds <= 86400
+	return in.Fence > 0 && in.CheckoutGeneration > 0 && (in.CheckoutRequestID == nil || *in.CheckoutRequestID != uuid.Nil) &&
+		in.RunLeaseSeconds >= 60 && in.RunLeaseSeconds <= 86400
 }
 
 // RuntimeRenewInput extends the run lease of a consumed reservation. Only the
@@ -76,8 +154,26 @@ func (in RuntimeRenewInput) Valid() bool {
 }
 
 type RuntimeReleaseProof struct {
-	Kind        string `json:"kind"`
-	EvidenceRef string `json:"evidence_ref"`
+	Kind             string                        `json:"kind"`
+	EvidenceRef      string                        `json:"evidence_ref"`
+	ProviderTerminal *RuntimeProviderTerminalProof `json:"provider_terminal,omitempty"`
+}
+
+// RuntimeProviderTerminalProof is an attestation from the worker that owns a
+// W3 child reservation. Its consume receipt identifies the admitted attempt.
+type RuntimeProviderTerminalProof struct {
+	ProfileID         string    `json:"profile_id"`
+	ConsumeReceiptID  uuid.UUID `json:"consume_receipt_id"`
+	ProviderRequestID string    `json:"provider_request_id"`
+	Confirmation      string    `json:"confirmation"`
+}
+
+func (p RuntimeProviderTerminalProof) Valid() bool {
+	return ValidRuntimeRef(p.ProfileID) && p.ConsumeReceiptID != uuid.Nil &&
+		len(p.ProviderRequestID) <= 512 && p.ProviderRequestID != "" &&
+		strings.TrimSpace(p.ProviderRequestID) == p.ProviderRequestID &&
+		strings.IndexFunc(p.ProviderRequestID, unicode.IsControl) == -1 &&
+		(p.Confirmation == RuntimeTerminalHTTPResponse || p.Confirmation == RuntimeTerminalProviderEvent)
 }
 
 type RuntimeReleaseInput struct {
@@ -96,7 +192,7 @@ func (in RuntimeReleaseInput) Valid() bool {
 // ProofAccepted reports whether the release positively proves that nothing
 // started or that the started process is gone. Anything else keeps occupancy.
 func (in RuntimeReleaseInput) ProofAccepted(state string) bool {
-	if !in.Stopped {
+	if !in.Stopped || in.Proof.ProviderTerminal != nil {
 		return false
 	}
 	switch in.Proof.Kind {
@@ -149,11 +245,20 @@ type RuntimeReservation struct {
 	CreatedAt                time.Time              `json:"created_at"`
 	ConsumeReceipt           *RuntimeConsumeReceipt `json:"consume_receipt"`
 	ReleaseReceipt           *RuntimeReleaseReceipt `json:"release_receipt"`
+	OpsPrechangeOwnerID      *uuid.UUID             `json:"ops_prechange_owner_id,omitempty"`
+	W3WriterReservationID    *uuid.UUID             `json:"w3_writer_reservation_id,omitempty"`
 }
 
 // RuntimeCanonicalPoolID is the cross-controller identity of a quota pool.
 func RuntimeCanonicalPoolID(owner uuid.UUID, pool RuntimePool) string {
 	return owner.String() + ":" + pool.Provider + ":" + pool.ResourceRef
+}
+
+// RuntimeBindingPoolID is stable across revisions, separate from physical
+// pool IDs. Catalog refs cannot contain percent characters.
+func RuntimeBindingPoolID(owner uuid.UUID, bindingRef, profileRef string) string {
+	return "binding:" + owner.String() + ":" + strings.ReplaceAll(bindingRef, ":", "%3A") +
+		":" + strings.ReplaceAll(profileRef, ":", "%3A")
 }
 
 // RuntimeProfileRevision is the profile revision published in the policy
@@ -189,6 +294,20 @@ func (c *RuntimeCatalog) RuntimeProfilePools(owner uuid.UUID, profileRef string)
 		}
 	}
 	slices.Sort(pools)
+	return pools, true
+}
+
+// RuntimeReservationPools is the exact canonical set a binding reserves and
+// presents on consume. Unconfigured bindings retain the original pool set.
+func (c *RuntimeCatalog) RuntimeReservationPools(owner uuid.UUID, bindingRef, profileRef string) ([]string, bool) {
+	pools, ok := c.RuntimeProfilePools(owner, profileRef)
+	if !ok {
+		return nil, false
+	}
+	if _, limited := c.Bindings[bindingRef].ReservationLimits[profileRef]; limited {
+		pools = append(pools, RuntimeBindingPoolID(owner, bindingRef, profileRef))
+		slices.Sort(pools)
+	}
 	return pools, true
 }
 

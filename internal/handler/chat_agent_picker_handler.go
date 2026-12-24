@@ -6,15 +6,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
 type ChatAgentPickerHandler struct {
-	repo *postgres.ChatAgentPickerRepo
+	repo repository.ChatAgentPickerRepository
 }
 
-func NewChatAgentPickerHandler(repo *postgres.ChatAgentPickerRepo) *ChatAgentPickerHandler {
+func NewChatAgentPickerHandler(repo repository.ChatAgentPickerRepository) *ChatAgentPickerHandler {
 	return &ChatAgentPickerHandler{repo: repo}
 }
 

@@ -85,7 +85,7 @@ func TestUsage_UserScopeAcrossWorkspaces(t *testing.T) {
 		res, err := svc.GetUsage(ctx, userScopeQ(owner, UsageMetricTurns, UsageDimAccount))
 		require.NoError(t, err)
 		assert.Equal(t, 12.0, *res.Totals.Value, "the admin workspace without the runner is excluded")
-		assert.ElementsMatch(t, []string{"claude/bob-team", "codex/alex", ""}, rowKeys(res))
+		assert.ElementsMatch(t, []string{"claude/bob-team", "codex/owner", ""}, rowKeys(res))
 
 		gAdmin := AnalyticsViewer{ActorID: g.owner}
 		_, err = svc.GetUsage(ctx, userScopeQ(gAdmin, UsageMetricTurns, UsageDimAccount))

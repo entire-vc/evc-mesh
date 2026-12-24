@@ -25,7 +25,7 @@ func TestVCSLinkRepo_Upsert_StampsStatusSyncedAtOnInsertAndUpdate(t *testing.T) 
 	repo := NewVCSLinkRepo(db)
 	taskID := vcsLinkTestTask(t, db)
 
-	const url = "https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/77"
+	const url = "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/77"
 	before := time.Now().Add(-time.Second)
 
 	first := &domain.VCSLink{
@@ -96,8 +96,8 @@ func TestVCSLinkRepo_Upsert_UpdateOntoSiblingExternalIDKeepsBothRows(t *testing.
 	repo := NewVCSLinkRepo(db)
 	taskID := vcsLinkTestTask(t, db)
 
-	const urlA = "https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/91"
-	const urlB = "https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/92"
+	const urlA = "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/91"
+	const urlB = "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/92"
 	mk := func(eid, url string, st domain.VCSLinkStatus) *domain.VCSLink {
 		return &domain.VCSLink{
 			ID: uuid.New(), TaskID: taskID, Provider: domain.VCSProviderGitLab,

@@ -63,12 +63,23 @@ const projectSelectColsQualified = `p.id, p.workspace_id, p.name, p.description,
 
 // ProjectRepo implements repository.ProjectRepository with PostgreSQL.
 type ProjectRepo struct {
-	db *sqlx.DB
+	db       *sqlx.DB
+	tenantDB *sqlx.DB
 }
 
 // NewProjectRepo creates a new ProjectRepo.
 func NewProjectRepo(db *sqlx.DB) *ProjectRepo {
 	return &ProjectRepo{db: db}
+}
+
+// WithTenantDB configures the non-owner tenant database pool for workspace-scoped
+// queries. When nil or equal to the primary pool, queries execute on db.
+func (r *ProjectRepo) WithTenantDB(tenantDB *sqlx.DB) *ProjectRepo {
+	if r == nil {
+		return nil
+	}
+	r.tenantDB = tenantDB
+	return r
 }
 
 func (r *ProjectRepo) Create(ctx context.Context, project *domain.Project) error {
@@ -91,11 +102,22 @@ func (r *ProjectRepo) Create(ctx context.Context, project *domain.Project) error
 func (r *ProjectRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Project, error) {
 	const q = `SELECT ` + projectSelectCols + ` FROM projects WHERE id = $1 AND deleted_at IS NULL`
 	var row projectRow
-	if err := r.db.GetContext(ctx, &row, q, id); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
+	var notFound bool
+	err := runTenantQuery(ctx, r.db, r.tenantDB, func(qCtx context.Context, qRunner dbQueryer) error {
+		if getErr := qRunner.GetContext(qCtx, &row, q, id); getErr != nil {
+			if errors.Is(getErr, sql.ErrNoRows) {
+				notFound = true
+				return nil
+			}
+			return getErr
 		}
+		return nil
+	})
+	if err != nil {
 		return nil, err
+	}
+	if notFound {
+		return nil, nil
 	}
 	p := row.toDomain()
 	return &p, nil
@@ -104,11 +126,22 @@ func (r *ProjectRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Projec
 func (r *ProjectRepo) GetBySlug(ctx context.Context, workspaceID uuid.UUID, slug string) (*domain.Project, error) {
 	const q = `SELECT ` + projectSelectCols + ` FROM projects WHERE workspace_id = $1 AND slug = $2 AND deleted_at IS NULL`
 	var row projectRow
-	if err := r.db.GetContext(ctx, &row, q, workspaceID, slug); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
+	var notFound bool
+	err := runExplicitWorkspaceQuery(ctx, r.db, r.tenantDB, workspaceID, func(qCtx context.Context, qRunner dbQueryer) error {
+		if getErr := qRunner.GetContext(qCtx, &row, q, workspaceID, slug); getErr != nil {
+			if errors.Is(getErr, sql.ErrNoRows) {
+				notFound = true
+				return nil
+			}
+			return getErr
 		}
+		return nil
+	})
+	if err != nil {
 		return nil, err
+	}
+	if notFound {
+		return nil, nil
 	}
 	p := row.toDomain()
 	return &p, nil
@@ -152,7 +185,9 @@ func (r *ProjectRepo) ListForUserInWorkspace(ctx context.Context, workspaceID, u
 		ORDER BY p.name ASC
 	`
 	var rows []projectRow
-	if err := r.db.SelectContext(ctx, &rows, q, workspaceID, userID); err != nil {
+	if err := runExplicitWorkspaceQuery(ctx, r.db, r.tenantDB, workspaceID, func(qCtx context.Context, qRunner dbQueryer) error {
+		return qRunner.SelectContext(qCtx, &rows, q, workspaceID, userID)
+	}); err != nil {
 		return nil, err
 	}
 	result := make([]domain.Project, len(rows))
@@ -270,17 +305,16 @@ func (r *ProjectRepo) List(ctx context.Context, workspaceID uuid.UUID, filter re
 
 	fromClause := fmt.Sprintf("projects p%s", memberJoin)
 
-	// Count query
 	countQ := fmt.Sprintf(`SELECT COUNT(*) FROM %s %s`, fromClause, where)
-	var totalCount int
-	if err := r.db.GetContext(ctx, &totalCount, countQ, args...); err != nil {
-		return nil, err
-	}
-
-	// Data query
 	dataQ := fmt.Sprintf(`SELECT `+projectSelectColsQualified+` FROM %s %s %s %s`, fromClause, where, order, paginationClause(pg))
+	var totalCount int
 	var rows []projectRow
-	if err := r.db.SelectContext(ctx, &rows, dataQ, args...); err != nil {
+	if err := runExplicitWorkspaceQuery(ctx, r.db, r.tenantDB, workspaceID, func(qCtx context.Context, qRunner dbQueryer) error {
+		if getErr := qRunner.GetContext(qCtx, &totalCount, countQ, args...); getErr != nil {
+			return getErr
+		}
+		return qRunner.SelectContext(qCtx, &rows, dataQ, args...)
+	}); err != nil {
 		return nil, err
 	}
 

@@ -3,7 +3,7 @@ package middleware
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -97,7 +97,7 @@ func LeadAcceptGuard(auth LeadAcceptAuthenticator) echo.MiddlewareFunc {
 				if errors.Is(err, domain.ErrLeadAcceptUnauthorized) {
 					return unauthorizedJSON(c, leadAcceptUnauthorizedMessage)
 				}
-				log.Printf("[lead-accept] authentication lookup failed: %v", err)
+				slog.Error("lead-accept authentication lookup failed", "error", err)
 				return c.JSON(http.StatusServiceUnavailable, apierror.ServiceUnavailable("Lead-accept context is temporarily unavailable"))
 			}
 			if want == "" || p.Kind != want {

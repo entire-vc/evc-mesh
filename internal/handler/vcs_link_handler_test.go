@@ -602,7 +602,7 @@ func newMergeRequestPayload(t *testing.T, action string, iid int, title, descrip
 		"object_kind": "merge_request",
 		"project": map[string]any{
 			"path_with_namespace": "entire-vc/evc-mesh",
-			"web_url":             "https://gitlab.example.invalid/entire-vc/evc-mesh",
+			"web_url":             "https://git.example.invalid/entire-vc/evc-mesh",
 		},
 		"object_attributes": map[string]any{
 			"iid":              iid,
@@ -611,7 +611,7 @@ func newMergeRequestPayload(t *testing.T, action string, iid int, title, descrip
 			"state":            state,
 			"action":           action,
 			"source_branch":    "feature-branch",
-			"url":              "https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/" + itoaTest(iid),
+			"url":              "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/" + itoaTest(iid),
 			"merge_commit_sha": mergeSHA,
 		},
 	}
@@ -1072,7 +1072,7 @@ func TestReleaseDelivery_NoDedupStoreIsNoop(t *testing.T) {
 
 const pipelineHookBody = `{"object_kind":"pipeline",
 	"object_attributes":{"id":987,"status":"failed","ref":"liam/ab12cd34"},
-	"merge_request":{"iid":1285,"url":"https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/1285"},
+	"merge_request":{"iid":1285,"url":"https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/1285"},
 	"project":{"path_with_namespace":"entire-vc/evc-mesh"}}`
 
 func TestGitLabWebhook_PipelineHook_DelegatesToService(t *testing.T) {
@@ -1090,7 +1090,7 @@ func TestGitLabWebhook_PipelineHook_DelegatesToService(t *testing.T) {
 	assert.Equal(t, int64(987), ev.PipelineID)
 	assert.Equal(t, "failed", ev.Status)
 	assert.Equal(t, 1285, ev.MRIID)
-	assert.Equal(t, "https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/1285", ev.MRURL)
+	assert.Equal(t, "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/1285", ev.MRURL)
 	assert.Equal(t, "entire-vc/evc-mesh", ev.ProjectPath)
 	assert.Empty(t, svc.gitlabHandleCalls, "a pipeline event must not run the MR transition policy")
 }

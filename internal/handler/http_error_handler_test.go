@@ -207,3 +207,55 @@ func TestNewHTTPErrorHandler_UnclassifiedErrorLogQuotesRequestPath(t *testing.T)
 	assert.Contains(t, entry.Message, `GET "/a\nFORGED LINE"`, "the path is logged as a quoted string")
 	assert.Equal(t, 1, bytes.Count(logged.Bytes(), []byte("\n")), "one log entry")
 }
+
+// A classified 5xx names its cause in the server log. On 2026-11-25 the access
+// log showed only "POST /api/v1/extensions/agent-runner/update -> 502 178ms";
+// the catalog's "Spark response is too large" was visible to the client alone.
+func TestNewHTTPErrorHandler_ServerErrorLogsCodeAndMessage(t *testing.T) {
+	e := echo.New()
+	e.HTTPErrorHandler = NewHTTPErrorHandler(e.DefaultHTTPErrorHandler)
+	var logged bytes.Buffer
+	e.Logger.SetOutput(&logged)
+	e.POST("/api/v1/extensions/:ext_id/update", func(echo.Context) error {
+		return &apierror.Error{Code: http.StatusBadGateway, ErrorCode: "extension_catalog_unavailable", Message: "Spark response is too large",
+			Details: "internal detail hunter2"}
+	})
+
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/extensions/agent-runner/update?token=s3cr3t", http.NoBody))
+
+	require.Equal(t, http.StatusBadGateway, rec.Code)
+	line := logged.String()
+	assert.Contains(t, line, "extension_catalog_unavailable", "the error code is in the log")
+	assert.Contains(t, line, "Spark response is too large", "the message is in the log")
+	assert.Contains(t, line, "502")
+	assert.Contains(t, line, "/api/v1/extensions/:ext_id/update", "the route template identifies the endpoint")
+	assert.NotContains(t, line, "s3cr3t", "the raw URL (query) is not logged")
+	assert.NotContains(t, line, "hunter2", "only status, code and message are logged")
+	assert.Equal(t, 1, bytes.Count(logged.Bytes(), []byte("server error:")), "one line per error")
+}
+
+// Client errors stay out of the error log (positive control for the line
+// above), and an Echo 5xx without an apierror is logged the same way.
+func TestNewHTTPErrorHandler_OnlyServerErrorsAreLogged(t *testing.T) {
+	e := echo.New()
+	e.HTTPErrorHandler = NewHTTPErrorHandler(e.DefaultHTTPErrorHandler)
+	var logged bytes.Buffer
+	e.Logger.SetOutput(&logged)
+	e.GET("/four", func(echo.Context) error { return apierror.NotFound("thing") })
+	e.GET("/echo5xx", func(echo.Context) error { return echo.NewHTTPError(http.StatusServiceUnavailable, "draining") })
+	e.GET("/raw", func(echo.Context) error { return errors.New("boom") })
+
+	e.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/four", http.NoBody))
+	assert.Empty(t, logged.String(), "a 4xx is not a server error")
+
+	e.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/echo5xx", http.NoBody))
+	assert.Contains(t, logged.String(), "/echo5xx")
+	assert.Contains(t, logged.String(), "-> 503")
+	assert.Contains(t, logged.String(), "draining")
+
+	logged.Reset()
+	e.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/raw", http.NoBody))
+	assert.NotContains(t, logged.String(), "server error:", "the unclassified 500 keeps its own single line")
+	assert.Contains(t, logged.String(), "unhandled handler error")
+}

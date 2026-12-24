@@ -277,19 +277,19 @@ func TestEnforceMentionHandoffGate_SelfMentionExempt(t *testing.T) {
 	assert.NotEmpty(t, env.commentRepo.items)
 }
 
-// TestEnforceMentionHandoffGate_HumanUsernameNeverGated: @pavel and any other
+// TestEnforceMentionHandoffGate_HumanUsernameNeverGated: @owner and any other
 // human has a real notification channel this gate has no business
 // second-guessing — only agent slugs are ever refused.
 func TestEnforceMentionHandoffGate_HumanUsernameNeverGated(t *testing.T) {
 	env, taskID := newGatedTaskEnv()
 	userRepo := NewMockUserRepository()
-	pavel := &domain.User{ID: uuid.New(), Username: "pavel"}
-	userRepo.AddUser(env.wsID, pavel)
+	owner := &domain.User{ID: uuid.New(), Username: "owner"}
+	userRepo.AddUser(env.wsID, owner)
 	env.svc.userRepo = userRepo
 
 	comment := &domain.Comment{
 		TaskID: taskID, AuthorID: uuid.New(), AuthorType: domain.ActorTypeUser,
-		Body: "❓ **Blocking @pavel**: нужен approve",
+		Body: "❓ **Blocking @owner**: нужен approve",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))
 	assert.NotEmpty(t, env.commentRepo.items)

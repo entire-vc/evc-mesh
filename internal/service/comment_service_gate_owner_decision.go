@@ -2,7 +2,7 @@ package service
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"strings"
 
 	"github.com/google/uuid"
@@ -125,13 +125,13 @@ func (s *commentService) isMarkerAddressee(ctx context.Context, c gateAnswerCand
 		}
 		for _, sl := range slugs {
 			// Same rule as firstResolvedUserSlug: a slug naming a workspace agent is an agent
-			// address, never the same-named human login (developer-one, developer-two).
+			// address, never the same-named human login (hugh, ralph).
 			if s.agentSvc != nil {
 				ag, err := s.agentSvc.GetBySlug(ctx, wsID, sl)
 				if err != nil {
 					// Not found is (nil, nil); an error means we cannot tell an agent address
 					// from a human login, so refuse rather than fall through to the human.
-					log.Printf("[human-gate] decision check: agent slug %q lookup failed, not an addressee: %v", sl, err)
+					slog.Warn("human gate: decision check agent slug lookup failed, not an addressee", "slug", sl, "error", err)
 					return false
 				}
 				if ag != nil {
@@ -149,7 +149,7 @@ func (s *commentService) isMarkerAddressee(ctx context.Context, c gateAnswerCand
 		}
 		agent, err := s.agentSvc.GetByID(ctx, c.authorID)
 		if err != nil || agent == nil {
-			log.Printf("[human-gate] decision check: agent %s lookup failed, not an addressee: %v", c.authorID, err)
+			slog.Warn("human gate: decision check agent lookup failed, not an addressee", "agent_id", c.authorID, "error", err)
 			return false
 		}
 		for _, sl := range slugs {
@@ -236,7 +236,7 @@ func (s *commentService) recordGateOwnerDelivery(ctx context.Context, comment *d
 		Presence:          owner.ComputedStatus(presence.IsConnected(owner.ID)),
 	}, now)
 	if err := s.deliveryRepo.InsertBatch(ctx, []domain.CommentDeliveryOutcome{row}); err != nil {
-		log.Printf("[comment-delivery] gate-owner receipt for comment %s failed: %v", comment.ID, err)
+		slog.Warn("comment delivery: gate-owner receipt failed", "comment_id", comment.ID, "error", err)
 	}
 }
 

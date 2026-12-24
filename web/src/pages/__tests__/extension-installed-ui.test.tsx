@@ -302,10 +302,10 @@ describe("Settings of an instance-connected VCS extension", () => {
     secret: { type: "string", title: "Webhook secret", "x-secret": true },
   } } } };
   const repos = [
-    { repo: "entire-vc/evc-mesh", host: "gitlab.example.invalid", links: 1200, last_event_at: "2026-10-25T22:00:00Z" },
-    { repo: "entire-vc/evc-spark", host: "gitlab.example.invalid", links: 655 },
+    { repo: "entire-vc/evc-mesh", host: "git.example.invalid", links: 1200, last_event_at: "2026-10-25T22:00:00Z" },
+    { repo: "entire-vc/evc-spark", host: "git.example.invalid", links: 655 },
   ];
-  // GitHub in production carries an empty workspace connection row while the instance governs it; GitLab carries none.
+  // GitHub on prod carries an empty workspace connection row while the instance governs it; GitLab carries none.
   const vcs = (id: "github" | "gitlab", over: Record<string, unknown> = {}) => {
     const name = id === "github" ? "GitHub" : "GitLab";
     return mergeCatalog([{ ...sum(id, name), manifest: { ...sum(id, name).manifest, ...secretFields } }] as never, [{
@@ -346,7 +346,7 @@ describe("Settings of an instance-connected VCS extension", () => {
     const dlg = open("gitlab");
     const list = within(dlg).getByRole("list", { name: "Repositories sending links" });
     expect(within(list).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
-      expect.stringMatching(/entire-vc\/evc-mesh.*gitlab\.example\.invalid.*1,200 links/),
+      expect.stringMatching(/entire-vc\/evc-mesh.*git\.example\.invalid.*1,200 links/),
       expect.stringMatching(/entire-vc\/evc-spark.*655 links/),
     ]);
     cleanup();
@@ -362,7 +362,7 @@ describe("Settings of an instance-connected VCS extension", () => {
       expect(li.className).toContain("flex-col");
       expect(li.className).not.toContain("justify-between");
       expect(li.children).toHaveLength(2);
-      expect(li.children[1]?.textContent).toMatch(/^gitlab\.example\.invalid · /);
+      expect(li.children[1]?.textContent).toMatch(/^git\.example\.invalid · /);
     }
   });
 

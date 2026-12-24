@@ -14,7 +14,7 @@ import (
 	"github.com/lib/pq"
 )
 
-// Typed turn outcomes (spec an internal ticket §4, docs/api/typed-outcomes.md): how an
+// Typed turn outcomes (spec cd7e7687 §4, docs/api/typed-outcomes.md): how an
 // agent's turn ended is recorded as state the runner reads, not as a marker
 // line parsed out of a comment.
 
@@ -42,12 +42,16 @@ func (k ResultKind) Valid() bool {
 type TaskWaitKind string
 
 const (
-	TaskWaitCard     TaskWaitKind = "card"
-	TaskWaitMR       TaskWaitKind = "mr"
-	TaskWaitPipeline TaskWaitKind = "pipeline"
-	TaskWaitTime     TaskWaitKind = "time"
-	TaskWaitDecision TaskWaitKind = "decision"
-	TaskWaitHuman    TaskWaitKind = "human"
+	TaskWaitCard   TaskWaitKind = "card"
+	TaskWaitResult TaskWaitKind = "result"
+	// SharedResult is declared only by the dedicated consent/claim protocol.
+	// Generic TaskWait.Validate intentionally does not accept this kind.
+	TaskWaitSharedResult TaskWaitKind = "shared_result"
+	TaskWaitMR           TaskWaitKind = "mr"
+	TaskWaitPipeline     TaskWaitKind = "pipeline"
+	TaskWaitTime         TaskWaitKind = "time"
+	TaskWaitDecision     TaskWaitKind = "decision"
+	TaskWaitHuman        TaskWaitKind = "human"
 	// TaskWaitMerge is the runner's merge gate on a GitLab MR at the reviewed
 	// head (after_sha): the runner merges and wakes the agent when merged or blocked.
 	TaskWaitMerge TaskWaitKind = "merge"
@@ -194,6 +198,15 @@ type TaskWait struct {
 	Kind            TaskWaitKind `json:"kind" db:"kind"`
 	TargetTaskID    *uuid.UUID   `json:"target_task_id,omitempty" db:"target_task_id"`
 	TargetCondition *string      `json:"target_condition,omitempty" db:"target_condition"`
+	// Result bindings identify an immutable artifact event. They neither create
+	// a dependency nor confer business approval or permission to merge.
+	ResultName            *string              `json:"result_name,omitempty" db:"result_name"`
+	ResultHeadSHA         *string              `json:"result_head_sha,omitempty" db:"result_head_sha"`
+	ResultPreviewRef      *string              `json:"result_preview_ref,omitempty" db:"result_preview_ref"`
+	ResultPublisherID     *uuid.UUID           `json:"result_publisher_id,omitempty" db:"result_publisher_id"`
+	ResultManifest        *json.RawMessage     `json:"result_manifest,omitempty" db:"result_manifest"`
+	ResultSnapshot        *NamedResultSnapshot `json:"result_snapshot,omitempty" db:"-"`
+	ResultObserverGrantID *uuid.UUID           `json:"-" db:"result_observer_grant_id"`
 	// Criterion names the result a card wait with target_condition
 	// artifact_published waits for; the edge stores the same text and the
 	// producer's evidence must name it.
@@ -281,10 +294,15 @@ func (w *TaskWait) Validate(now time.Time) error {
 	// whole text in the card comment and the wait row stores its first
 	// MaxWaitNoteLen characters (the column's char_length bound).
 	w.Note = ClipRunes(w.Note, MaxWaitNoteLen)
+	if w.Kind != TaskWaitResult && (w.ResultName != nil || w.ResultHeadSHA != nil || w.ResultPreviewRef != nil || w.ResultPublisherID != nil) {
+		return outcomeErr(CodeInvalidTarget, "result binding fields are only valid for on=result")
+	}
 	if w.Criterion != nil && w.Kind != TaskWaitCard {
 		return outcomeErr(CodeInvalidTarget, "criterion is a field of an on=card wait")
 	}
 	switch w.Kind {
+	case TaskWaitResult:
+		return validateResultWait(w)
 	case TaskWaitCard:
 		if w.TargetTaskID == nil {
 			return outcomeErr(CodeInvalidTarget, "a card wait needs target_task_id")
@@ -549,6 +567,12 @@ type InboxDecisionRequest struct {
 	Task      DecisionRequestTask `json:"task" db:"task"`
 }
 
+// DecisionInboxCursor identifies the last request returned in an inbox page.
+type DecisionInboxCursor struct {
+	CreatedAt time.Time
+	ID        uuid.UUID
+}
+
 // CommentWakes reports whether a comment wakes anyone: metadata.wakes=false
 // marks a note that creates no mention or handoff delivery and wakes no
 // waiting runner. Absent, null, malformed or non-boolean means true.
@@ -588,6 +612,8 @@ const WaitRuntimeRefPrefix = "wait:"
 // everything the store writes in one transaction. Kind is next, wait or
 // handoff; Wait is set for wait, HandoffTo for handoff.
 type TurnCommand struct {
+	Fence   *ResultFence
+	Receipt *IdempotencyReceipt
 	// Retain the HTTP project guard within the source workspace. Never supplied by JSON.
 	DenySameWorkspaceTarget bool
 	TaskID                  uuid.UUID
@@ -617,11 +643,12 @@ type TurnCommandTask struct {
 // TurnCommandResult is the success envelope of a typed-outcome command
 // (docs/api/typed-outcomes.md §Commands).
 type TurnCommandResult struct {
-	Outcome   *TurnOutcome    `json:"outcome,omitempty"`
-	Wait      *TaskWait       `json:"wait,omitempty"`
-	CommentID uuid.UUID       `json:"comment_id"`
-	Task      TurnCommandTask `json:"task"`
-	Released  bool            `json:"released"`
+	Outcome          *TurnOutcome    `json:"outcome,omitempty"`
+	Wait             *TaskWait       `json:"wait,omitempty"`
+	CommentID        uuid.UUID       `json:"comment_id"`
+	Task             TurnCommandTask `json:"task"`
+	Released         bool            `json:"released"`
+	ActivityRecorded bool            `json:"-"`
 }
 
 // TimeEvidenceUnverified is the only evidence status the server writes: it

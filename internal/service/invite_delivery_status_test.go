@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -179,10 +179,9 @@ func TestEmailService_UnconfiguredIsDistinguishableAndKeepsTokenOutOfLogs(t *tes
 	assert.False(t, svc.Enabled())
 
 	var logged bytes.Buffer
-	restore := log.Writer()
-	log.SetOutput(&logged)
-	log.SetFlags(0)
-	defer log.SetOutput(restore)
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	const token = "a122f31deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef0"
 	inviteURL := "https://mesh.example.com/accept-invite/" + token

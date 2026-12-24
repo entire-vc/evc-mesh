@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	sameIIDURLA = "https://gitlab.example.invalid/group/a/-/merge_requests/88"
-	sameIIDURLB = "https://gitlab.example.invalid/group/b/-/merge_requests/88"
+	sameIIDURLA = "https://git.example.invalid/group/a/-/merge_requests/88"
+	sameIIDURLB = "https://git.example.invalid/group/b/-/merge_requests/88"
 )
 
 func seedIIDLink(h *harness, taskID uuid.UUID, url string) uuid.UUID {
@@ -93,7 +93,7 @@ func TestHandleMR_SameTaskTwoProjectsSameIID_UpdatesOnlyOwnLink(t *testing.T) {
 // Ten of eighteen stale links came from MR bodies that quoted a second task id:
 // the payload was ambiguous, the handler (rightly) refused to pick a task, and
 // the refusal also threw away the one fact that was never in doubt — the MR
-// merged. The guard against the earlier change (no fallback to a stored link, no new link)
+// merged. The guard against PR #433 (no fallback to a stored link, no new link)
 // must survive, so every assertion below is about what is NOT written as much
 // as what is.
 // ---------------------------------------------------------------------------
@@ -127,7 +127,7 @@ func TestHandleMR_AmbiguousRef_RefreshesOnlyTheExistingLinkAndMovesNothing(t *te
 	require.NoError(t, err)
 
 	assert.Equal(t, "ambiguous_task_ref", res.Reason)
-	assert.Equal(t, uuid.Nil, res.TaskID, "the delivery still chooses no task (the earlier change guard)")
+	assert.Equal(t, uuid.Nil, res.TaskID, "the delivery still chooses no task (PR #433 guard)")
 	assert.False(t, res.Transitioned)
 	assert.Equal(t, 1, res.LinksSynced)
 

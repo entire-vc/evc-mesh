@@ -101,7 +101,7 @@ func TestVCSLinkRepo_MergeMetadata_CommitLink(t *testing.T) {
 	commit := &domain.VCSLink{
 		ID: uuid.New(), TaskID: taskID, Provider: domain.VCSProviderGitLab,
 		LinkType: domain.VCSLinkTypeCommit, ExternalID: sha,
-		URL: "https://code.example.org/workspace/commit/" + sha, CreatedAt: time.Now(),
+		URL: "https://bob.example.invalid/robin-workspace/commit/" + sha, CreatedAt: time.Now(),
 	}
 	require.NoError(t, repo.Create(ctx, commit))
 	got, err := repo.MergeMetadata(ctx, taskID, commit.ID, []byte(`{"ship_sha":"`+sha+`","ship_set":{"by_id":"`+uuid.NewString()+`"}}`))
@@ -112,8 +112,8 @@ func TestVCSLinkRepo_MergeMetadata_CommitLink(t *testing.T) {
 
 	branch := &domain.VCSLink{
 		ID: uuid.New(), TaskID: taskID, Provider: domain.VCSProviderGitLab,
-		LinkType: domain.VCSLinkTypeBranch, ExternalID: "feature/example",
-		URL: "https://git.example.org/example/product/-/tree/feature/example", CreatedAt: time.Now(),
+		LinkType: domain.VCSLinkTypeBranch, ExternalID: "liam/x",
+		URL: "https://git.example.invalid/entire-vc/evc-mesh/-/tree/liam/x", CreatedAt: time.Now(),
 	}
 	require.NoError(t, repo.Create(ctx, branch))
 	none, err := repo.MergeMetadata(ctx, taskID, branch.ID, []byte(`{"ship_sha":"`+sha+`"}`))

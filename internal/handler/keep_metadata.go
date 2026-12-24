@@ -3,7 +3,7 @@ package handler
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -119,6 +119,6 @@ func (h *KeepMetadataHandler) Get(c echo.Context) error {
 // fail logs the outcome label only (no ids, no ref, no upstream text) and
 // writes the closed envelope.
 func (h *KeepMetadataHandler) fail(c echo.Context, status int, why string) error {
-	log.Printf("[keep-metadata] status=%d why=%s", status, why)
+	slog.Warn("keep metadata failed", "status", status, "why", why)
 	return middleware.KeepMetadataFailure(c, status)
 }

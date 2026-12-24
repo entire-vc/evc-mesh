@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/entire-vc/evc-mesh/internal/extensions"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 )
 
 //go:embed mesh-extension.json
@@ -42,14 +43,7 @@ const (
 )
 
 // WorkspaceSettings is the typed form of the integration_configs row.
-type WorkspaceSettings struct {
-	HistoryRetentionDays int `json:"history_retention_days"`
-	MaxAttachmentMB      int `json:"max_attachment_mb"`
-	SessionIdleMinutes   int `json:"session_idle_minutes"`
-	// OfflineExpiryHours is how long a turn may wait in queued for a runner
-	// before it expires (ADR decision 24 h).
-	OfflineExpiryHours int `json:"offline_expiry_hours"`
-}
+type WorkspaceSettings = repository.ChatWorkspaceSettings
 
 // DefaultWorkspaceSettings is what a workspace without a row gets.
 func DefaultWorkspaceSettings() WorkspaceSettings {
@@ -57,33 +51,10 @@ func DefaultWorkspaceSettings() WorkspaceSettings {
 }
 
 // ProjectSettings is the typed form of the project_integrations settings.
-type ProjectSettings struct {
-	Agents       []uuid.UUID `json:"agents"`
-	AllowedRoles []string    `json:"allowed_roles"`
-}
+type ProjectSettings = repository.ChatProjectSettings
 
 // DefaultAllowedRoles applies while a project has not chosen its roles.
 func DefaultAllowedRoles() []string { return []string{RoleAdmin, RoleMember} }
-
-// Allows reports whether a project member with this role may use the chat.
-func (s ProjectSettings) Allows(role string) bool {
-	for _, r := range s.AllowedRoles {
-		if r == role {
-			return true
-		}
-	}
-	return false
-}
-
-// HasAgent reports whether the agent is one of the project's chat agents.
-func (s ProjectSettings) HasAgent(id uuid.UUID) bool {
-	for _, a := range s.Agents {
-		if a == id {
-			return true
-		}
-	}
-	return false
-}
 
 // ParseWorkspaceSettings decodes a stored row, filling defaults for what it omits.
 func ParseWorkspaceSettings(raw map[string]any) (WorkspaceSettings, error) {

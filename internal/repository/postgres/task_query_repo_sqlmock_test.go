@@ -130,3 +130,56 @@ func TestTaskRepo_QueryTasks_Errors(t *testing.T) {
 	require.Error(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestTaskRepo_QueryTasks_RuntimeKindsInCountAndPage(t *testing.T) {
+	repo, mock := newTaskRepoMock(t)
+	ws := uuid.New()
+	kinds := pq.Array([]string{"working", "stopped"})
+	cond := regexp.QuoteMeta("(t.runtime_state->>'kind' = ANY($3) OR ('working' = ANY($3) AND (t.runtime_state IS NULL OR t.runtime_state->>'kind' IS NULL)")
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(t.id)")+`[\s\S]*`+cond).WithArgs(ws, closedCats, kinds).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
+	mock.ExpectQuery(regexp.QuoteMeta("t.runtime_state, t.checked_out_by, t.checkout_expires, t.checkout_acquired_at")+`[\s\S]*`+cond).
+		WithArgs(ws, closedCats, kinds, 50, 0).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	page, err := repo.QueryTasks(context.Background(), repository.TaskQuery{WorkspaceID: ws, Viewer: repository.TaskViewer{AllProjects: true},
+		RuntimeKinds: []domain.RuntimeKind{domain.RuntimeKindWorking, domain.RuntimeKindStopped}}, pagination.Params{})
+	require.NoError(t, err)
+	assert.Equal(t, 2, page.TotalCount)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestTaskRepo_QueryTasks_GatesOnlyOverridesGated(t *testing.T) {
+	repo, mock := newTaskRepoMock(t)
+	ws := uuid.New()
+	gates := regexp.QuoteMeta("t.human_gate = true\n\t\t  AND NOT (ts.category::text = ANY($3))")
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(t.id)")+`[\s\S]*`+gates).WithArgs(ws, closedCats, closedCats).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(4))
+	mock.ExpectQuery(gates).WithArgs(ws, closedCats, closedCats, 50, 0).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	page, err := repo.QueryTasks(context.Background(), repository.TaskQuery{WorkspaceID: ws, Viewer: repository.TaskViewer{AllProjects: true},
+		Gated: true, GatesOnly: true, Sort: repository.TaskQuerySortTriage}, pagination.Params{})
+	require.NoError(t, err)
+	assert.Equal(t, 4, page.TotalCount)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestTaskRepo_QueryTasks_GatesOnlyDropsTriageCategoryClause(t *testing.T) {
+	var queries []string
+	rawDB, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherFunc(func(_, actual string) error {
+		queries = append(queries, actual)
+		return nil
+	})))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = rawDB.Close() })
+	repo := NewTaskRepo(sqlx.NewDb(rawDB, "postgres"))
+	mock.ExpectQuery("count").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	mock.ExpectQuery("page").WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	_, err = repo.QueryTasks(context.Background(), repository.TaskQuery{WorkspaceID: uuid.New(), Viewer: repository.TaskViewer{AllProjects: true}, Gated: true, GatesOnly: true}, pagination.Params{})
+	require.NoError(t, err)
+	require.Len(t, queries, 2)
+	for _, q := range queries {
+		assert.NotContains(t, q, "ts.category = $", "gates_only must not admit plain triage-category cards")
+		assert.NotContains(t, q, "runtime_state->>'kind'", "no runtime filter unless asked")
+	}
+}

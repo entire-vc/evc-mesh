@@ -6,7 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -168,9 +168,9 @@ func TestNewCIMDHTTPClient_ProductionClientRefusesLoopbackDocumentHost(t *testin
 	// The guard's reason is for the operator, not for an unauthenticated
 	// caller: capture the server log to prove it went THERE.
 	var logged bytes.Buffer
-	prevOut := log.Writer()
-	log.SetOutput(&logged)
-	defer log.SetOutput(prevOut)
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	s := &oauthService{httpClient: newCIMDHTTPClient()}
 	doc, oerr := s.fetchCIMD(context.Background(), srv.URL+"/client.json")

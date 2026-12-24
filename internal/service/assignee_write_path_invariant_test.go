@@ -40,8 +40,8 @@ import (
 // assigneeWriteVerdict records why one function that writes an assignee field is
 // safe. Every such function must appear here.
 //
-// "funnel:" — the function calls ensureAssigneeProjectMember or
-// assertAssigneeInProjectWorkspace itself, and this test verifies that call is
+// "funnel:" — the function calls a tenancy check or a validated enrollment
+// helper itself, and this test verifies that call is
 // really in the source rather than taking the declaration's word for it.
 //
 // "delegated:" — the function only mutates an in-memory struct that a named
@@ -56,12 +56,12 @@ import (
 // posts the task to the assignee's callback_url).
 var assigneeWriteVerdict = map[string]string{
 	"taskService.Create":                         "funnel: ensureAssigneeProjectMember before taskRepo.Create",
-	"taskService.Update":                         "funnel: ensureAssigneeProjectMember when the assignee changes",
-	"taskService.moveTaskOnce":                   "funnel: assertAssigneeInProjectWorkspace up front, ensureAssigneeProjectMember at the write",
-	"taskService.AssignTask":                     "funnel: ensureAssigneeProjectMember before taskRepo.Update",
+	"taskService.Update":                         "funnel: prepareTaskPrincipal when the assignee changes",
+	"taskService.moveTaskOnce":                   "funnel: assertAssigneeInProjectWorkspace up front, prepareTaskPrincipal at the write",
+	"taskService.AssignTask":                     "funnel: prepareTaskPrincipal before repository write",
 	"taskService.CreateSubtask":                  "funnel: ensureAssigneeProjectMember before taskRepo.Create",
-	"taskService.prepareTransitionAssigneeRoute": "funnel: assertAssigneeInProjectWorkspace before reviewer rotation or restore, ensureAssigneeProjectMember before the atomic write",
-	"taskService.applyOnEnterAssignee":           "funnel: ensureAssigneeProjectMember before the in-memory assignee write; a refusal leaves the assignee unchanged",
+	"taskService.prepareTransitionAssigneeRoute": "funnel: assertAssigneeInProjectWorkspace before reviewer rotation or restore, prepareTaskPrincipal before the atomic write",
+	"taskService.applyOnEnterAssignee":           "funnel: prepareTaskPrincipal before the in-memory assignee write; a refusal leaves the assignee unchanged",
 	"taskService.prepareTransitionAssignee":      "delegated: taskService.prepareTransitionAssigneeRoute funnels; this only copies the task's own current assignee into the review stash",
 	"taskService.handBackToGateAuthor":           "delegated: taskService.AssignTask performs the write and the funnel",
 	"taskService.applyAutoAssign":                "delegated: taskService.Create and taskService.CreateSubtask both funnel after calling it",
@@ -110,6 +110,8 @@ var assigneeFields = map[string]bool{
 // funnelCalls are the calls that satisfy a "funnel:" verdict.
 var funnelCalls = map[string]bool{
 	"ensureAssigneeProjectMember":      true,
+	"prepareTaskPrincipal":             true,
+	"validateTaskPrincipal":            true,
 	"assertAssigneeInProjectWorkspace": true,
 }
 
@@ -120,6 +122,9 @@ func TestEveryAssigneeWritePathIsWorkspaceChecked(t *testing.T) {
 	require.NotEmpty(t, writers,
 		"no assignee write paths discovered — the scan is broken, and a broken scan is a green test "+
 			"that checks nothing")
+	for _, fn := range []string{"ensureAssigneeProjectMember", "prepareTaskPrincipal", "validateTaskPrincipal", "CheckHandoffAssignee"} {
+		assert.True(t, callers["taskService."+fn], "%s must call the tenancy funnel", fn)
+	}
 
 	var undeclared []string
 	for fn := range writers {

@@ -1,6 +1,6 @@
 .PHONY: ci-prepush build test lint migrate-up migrate-down docker-up docker-down generate clean \
         ci ci-lint ci-test ci-test-web ci-build ci-services-up ci-services-down ci-install-tools \
-        test-pkg test-affected lint-affected
+        test-pkg test-affected lint-affected test-ext-contract
 
 # Binary output directory
 BIN_DIR := bin
@@ -31,6 +31,15 @@ build-prod:
 ## test: Run all tests with race detection
 test:
 	go test -race -count=1 ./...
+
+EXT_CONTRACT_BASE ?= origin/main
+
+## test-ext-contract: Check extension schemas and consumers without a database
+test-ext-contract:
+	python3 scripts/ci/test_ext_contract_gate.py
+	python3 scripts/ci/ext_contract_gate.py --base "$(EXT_CONTRACT_BASE)"
+	python3 .gitlab/scripts/test_dco_gate.py
+	DATABASE_URL= go test ./internal/extensions/schema/... ./internal/extensions/... ./examples/external-extension/...
 
 ## lint: Run golangci-lint
 lint:
@@ -362,7 +371,7 @@ lint-affected:
 ## existed, `make ci` compiled and typechecked web/ but never executed a
 ## single one of its 94 test files / 851 tests — same gap as the CI
 ## pipeline's `test:web` job (see that job's own comment, .gitlab-ci.yml,
-## for the incident this closes: a review went fully green on a web/src/**
+## for the incident this closes: MR !896 went fully green on a web/src/**
 ## diff having run zero of the tests that diff should have exercised).
 ci-test-web:
 	@echo "── Frontend: test (vitest) ───────────────────────────────────────"

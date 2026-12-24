@@ -43,7 +43,7 @@ func TestHandleMR_BodyMentionOfOtherProjectCard_NoTransition(t *testing.T) {
 	assert.Equal(t, "mentioned_only", res.Reason)
 	assert.Empty(t, h.taskSvc.moveCalls, "a mention must never move the card")
 	assert.Equal(t, h.statusIDs[domain.StatusCategoryReview], h.taskRepo.tasks[card.ID].StatusID)
-	assert.Equal(t, "🤖 Auto: MR !"+"178"+" merged — mentioned only, no status change.", lastComment(h))
+	assert.Equal(t, "🤖 Auto: MR !178 merged — mentioned only, no status change.", lastComment(h))
 
 	links := h.linksFor(card.ID)
 	require.Len(t, links, 1)
@@ -202,8 +202,8 @@ func TestHandleMR_BoundReviewCardAwaitingHuman_StaysOpen(t *testing.T) {
 }
 
 func TestVCSRepoKey(t *testing.T) {
-	assert.Equal(t, "gitlab.example.invalid/entire-vc/evc-mesh", vcsRepoKey("https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/7"))
+	assert.Equal(t, "git.example.invalid/entire-vc/evc-mesh", vcsRepoKey("https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/7"))
 	assert.Equal(t, "github.com/entire-vc/repo", vcsRepoKey("https://GitHub.com/Entire-VC/Repo/pull/3"))
-	assert.Equal(t, "", vcsRepoKey("https://gitlab.example.invalid/entire-vc/evc-mesh"))
-	assert.NotEqual(t, vcsRepoKey("https://github.com/entire-vc/evc-mesh/pull/1"), vcsRepoKey("https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/1"))
+	assert.Equal(t, "", vcsRepoKey("https://git.example.invalid/entire-vc/evc-mesh"))
+	assert.NotEqual(t, vcsRepoKey("https://github.com/entire-vc/evc-mesh/pull/1"), vcsRepoKey("https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/1"))
 }

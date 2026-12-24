@@ -186,7 +186,16 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       `/api/v1/projects/${projectId}/statuses`,
       { method: "POST", body: req },
     );
-    set((state) => ({ statuses: [...state.statuses, status] }));
+    set((state) => ({
+      statuses: [
+        ...state.statuses.map((s) =>
+          status.is_default && s.project_id === status.project_id
+            ? { ...s, is_default: false }
+            : s,
+        ),
+        status,
+      ],
+    }));
     return status;
   },
 
@@ -200,7 +209,13 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       { method: "PATCH", body: req },
     );
     set((state) => ({
-      statuses: state.statuses.map((s) => (s.id === statusId ? updated : s)),
+      statuses: state.statuses.map((s) =>
+        s.id === statusId
+          ? updated
+          : updated.is_default && s.project_id === updated.project_id
+            ? { ...s, is_default: false }
+            : s,
+      ),
     }));
   },
 

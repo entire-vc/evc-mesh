@@ -37,6 +37,26 @@ function baseProps(overrides: Partial<BoardToolbarProps> = {}): BoardToolbarProp
 }
 
 describe("BoardToolbar dropdown triggers", () => {
+  it("keeps restored text filters visible and individually clearable without a second search input", () => {
+    const onSearchQueryChange = vi.fn();
+    render(<BoardToolbar {...baseProps({ searchQuery: "saved needle", onSearchQueryChange })} />);
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getByText("Search: saved needle")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Clear search filter: saved needle" }));
+    expect(onSearchQueryChange).toHaveBeenCalledWith("");
+  });
+
+  it("opens the existing recurring action with a localized accessible name and calendar-clock icon", () => {
+    const onNewRecurring = vi.fn();
+    render(<BoardToolbar {...baseProps({ onNewRecurring })} />);
+    const button = screen.getByRole("button", { name: "New recurring task" });
+    expect(button).toHaveAttribute("title", "New recurring task");
+    expect(button.querySelector(".lucide-calendar-clock")).not.toBeNull();
+    fireEvent.click(button);
+    expect(onNewRecurring).toHaveBeenCalledOnce();
+    expect(screen.getByRole("button", { name: "New Task" })).toBeVisible();
+  });
+
   it("nests no <button> inside another <button> (Group / Sort triggers)", () => {
     render(<BoardToolbar {...baseProps()} />);
     expect(document.querySelectorAll("button button")).toHaveLength(0);

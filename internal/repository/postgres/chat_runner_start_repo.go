@@ -5,26 +5,21 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"errors"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
+
+	"github.com/entire-vc/evc-mesh/internal/repository"
 )
 
 // Stable codes of the start / session-token half of the protocol (§5.1, §5.4).
 const (
-	ChatErrNotStarted      = "chat_not_started"
-	ChatErrCancelRequested = "chat_cancel_requested"
+	ChatErrNotStarted      = repository.ChatErrNotStarted
+	ChatErrCancelRequested = repository.ChatErrCancelRequested
 )
 
 // ChatStarted is what an accepted start reports (§5.1).
-type ChatStarted struct {
-	State           string
-	LeaseUntil      time.Time
-	CancelRequested bool
-	LastSeq         int
-	ExecutionEpoch  int64
-}
+type ChatStarted = repository.ChatStarted
 
 // StartTurn is the commit point T3 (§5.1): claimed → streaming. Checks run in
 // the order of RenewLease (foreign turn 404, other runner 403, stale token 409,
@@ -92,15 +87,7 @@ func (r *ChatRunnerRepo) StartTurn(ctx context.Context, workspaceID uuid.UUID, a
 }
 
 // ChatSessionContext is the server-side record a session token is bound to.
-type ChatSessionContext struct {
-	UserID         uuid.UUID
-	AgentID        uuid.UUID
-	WorkspaceID    uuid.UUID
-	ProjectID      uuid.UUID
-	ThreadID       uuid.UUID
-	TurnID         uuid.UUID
-	ExecutionEpoch int64
-}
+type ChatSessionContext = repository.ChatSessionContext
 
 // SessionContext validates the §5.4 preconditions for issuing a session token
 // and returns the binding from the turn's own thread, never from the caller:
@@ -210,16 +197,7 @@ func (r *ChatRunnerRepo) SessionGeneration(ctx context.Context, sessionID, token
 }
 
 // ChatActiveTurn is a turn a runner still holds: what it needs to recover after a restart.
-type ChatActiveTurn struct {
-	TurnID         uuid.UUID `db:"id"`
-	ThreadID       uuid.UUID `db:"thread_id"`
-	AgentID        uuid.UUID `db:"agent_id"`
-	State          string    `db:"state"`
-	Attempt        int       `db:"attempt"`
-	ClaimToken     string    `db:"claim_token"`
-	LeaseUntil     time.Time `db:"lease_until"`
-	ExecutionEpoch int64     `db:"execution_epoch"`
-}
+type ChatActiveTurn = repository.ChatActiveTurn
 
 // ActiveTurns lists the claimed or streaming turns held by runnerID for the
 // given agents, oldest first. The claim_token is returned: the caller is the

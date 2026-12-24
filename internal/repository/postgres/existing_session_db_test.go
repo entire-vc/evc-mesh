@@ -31,11 +31,11 @@ func newExistingSessionFixture(t *testing.T) *existingSessionFixture {
 		return id
 	}
 	f.sender, f.outside = mk(), mk()
-	r, _, err := NewChatRunnerRepo(f.db).RegisterRunner(context.Background(), f.agentA, "mbp")
+	r, _, err := NewChatRunnerRepo(f.db).RegisterRunner(context.Background(), f.agentA, "qa-host")
 	require.NoError(t, err)
 	f.runner = r.ID
 	f.target = ExistingSessionTarget{WorkspaceID: f.wsA, AgentID: f.agentA, RunnerID: f.runner,
-		HostID: "host-1", Hostname: "host-a.example.invalid", SessionID: "native-session-1"}
+		HostID: "host-1", Hostname: "qa-host.example", SessionID: "native-session-1"}
 	return f
 }
 
@@ -104,7 +104,7 @@ func TestExistingSessionHappyPathAndIdempotency(t *testing.T) {
 	require.NoError(t, err)
 
 	done := f.ack(rc, ExistingSessionAcknowledged, "")
-	done.ResultCommentURL = "https://mesh.example.invalid/t/00000000#comment"
+	done.ResultCommentURL = "https://mesh.example.invalid/t/4c5d5147#comment"
 	got, err = f.repo.Ack(ctx, f.wsA, f.agentA, f.runner, first.DeliveryID, done)
 	require.NoError(t, err)
 	require.Equal(t, ExistingSessionAcknowledged, got.State)
@@ -149,7 +149,7 @@ func TestExistingSessionNegativeControls(t *testing.T) {
 	for name, mut := range map[string]func(*ExistingSessionTarget){
 		"runner":   func(t *ExistingSessionTarget) { t.RunnerID = uuid.New() },
 		"host":     func(t *ExistingSessionTarget) { t.HostID = "host-2" },
-		"hostname": func(t *ExistingSessionTarget) { t.Hostname = "host-b.example.invalid" },
+		"hostname": func(t *ExistingSessionTarget) { t.Hostname = "Mac-mini.local" },
 		"session":  func(t *ExistingSessionTarget) { t.SessionID = "other" },
 		"agent":    func(t *ExistingSessionTarget) { t.AgentID = f.outside },
 	} {

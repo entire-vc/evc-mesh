@@ -2,13 +2,16 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 )
 
 // ---------------------------------------------------------------------------
@@ -850,4 +853,94 @@ func TestAutoTransition_SupervisedParent_SkipsAutoMove(t *testing.T) {
 	// Parent must still be in in_progress (not moved to review)
 	updated := taskRepo.items[parent.ID]
 	assert.Equal(t, inProgressStatus.ID, updated.StatusID, "supervised parent must stay in in_progress")
+}
+
+type failingReorderStatusRepo struct {
+	*MockTaskStatusRepository
+	reorderErr error
+}
+
+func (r *failingReorderStatusRepo) Reorder(_ context.Context, _ uuid.UUID, _ []uuid.UUID) error {
+	return r.reorderErr
+}
+
+type failingSubtaskRepo struct {
+	*MockTaskRepository
+	listSubtasksErr error
+}
+
+func (r *failingSubtaskRepo) ListSubtasks(_ context.Context, _ uuid.UUID) ([]domain.Task, error) {
+	return nil, r.listSubtasksErr
+}
+
+var _ repository.TaskStatusRepository = (*failingReorderStatusRepo)(nil)
+
+func TestAutoTransition_LoggingAndHoldPaths(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. EvaluateOnTaskMove logs errors from checkSubtaskCompletion and CheckDependencyResolution.
+	taskRepo := NewMockTaskRepository()
+	statusRepo := NewMockTaskStatusRepository()
+	depRepo := NewMockTaskDependencyRepository()
+	depRepo.errToReturn = errors.New("dep list failed")
+	projID := uuid.New()
+	inProg := seedStatus(statusRepo, projID, domain.StatusCategoryInProgress, "in_progress")
+	done := seedStatus(statusRepo, projID, domain.StatusCategoryDone, "done")
+	parent := seedTask(taskRepo, projID, inProg.ID, nil, "parent")
+	child := seedTask(taskRepo, projID, done.ID, &parent.ID, "child")
+	failingTasks := &failingSubtaskRepo{MockTaskRepository: taskRepo, listSubtasksErr: errors.New("subtask list boom")}
+	errAt := NewAutoTransitionService(failingTasks, statusRepo, depRepo, newTestTaskService(taskRepo, statusRepo, depRepo, NewMockActivityLogRepository()), nil, nil)
+	require.NoError(t, errAt.EvaluateOnTaskMove(ctx, child.ID, domain.StatusCategoryDone))
+
+	// 2. Parent hold branches: post_merge_ac_pending, HasActiveWait, live checkout (with CheckedOutBy), ownerWaitOnSubtask.
+	svc, tRepo, sRepo, dRepo, cRepo := buildAutoTransitionFixtureWithComments()
+	p2 := uuid.New()
+	inProg2 := seedStatus(sRepo, p2, domain.StatusCategoryInProgress, "in_progress")
+	rev2 := seedStatus(sRepo, p2, domain.StatusCategoryReview, "review")
+	done2 := seedStatus(sRepo, p2, domain.StatusCategoryDone, "done")
+
+	parentAC := seedTask(tRepo, p2, inProg2.ID, nil, "parent-ac")
+	parentAC.Labels = []string{LabelPostMergeAC}
+	_ = seedTask(tRepo, p2, done2.ID, &parentAC.ID, "sub-ac")
+	require.NoError(t, svc.CheckSubtaskCompletion(ctx, parentAC.ID))
+	assert.Equal(t, inProg2.ID, tRepo.items[parentAC.ID].StatusID)
+
+	parentWait := seedTask(tRepo, p2, inProg2.ID, nil, "parent-wait")
+	parentWait.HasActiveWait = true
+	_ = seedTask(tRepo, p2, done2.ID, &parentWait.ID, "sub-wait")
+	require.NoError(t, svc.CheckSubtaskCompletion(ctx, parentWait.ID))
+	assert.Equal(t, inProg2.ID, tRepo.items[parentWait.ID].StatusID)
+
+	agentID := uuid.New()
+	future := time.Now().Add(time.Hour)
+	parentLease := seedTask(tRepo, p2, inProg2.ID, nil, "parent-lease")
+	parentLease.CheckedOutBy = &agentID
+	parentLease.CheckoutExpires = &future
+	_ = seedTask(tRepo, p2, done2.ID, &parentLease.ID, "sub-lease")
+	require.NoError(t, svc.CheckSubtaskCompletion(ctx, parentLease.ID))
+	assert.Equal(t, inProg2.ID, tRepo.items[parentLease.ID].StatusID)
+
+	waitID := uuid.New()
+	parentDepWait := seedTask(tRepo, p2, inProg2.ID, nil, "parent-dep-wait")
+	subDepWait := seedTask(tRepo, p2, done2.ID, &parentDepWait.ID, "sub-dep-wait")
+	dRepo.items[uuid.New()] = &domain.TaskDependency{
+		ID: uuid.New(), TaskID: parentDepWait.ID, DependsOnTaskID: subDepWait.ID,
+		DependencyType: domain.DependencyTypeBlocks, OwnerWaitID: &waitID,
+	}
+	require.NoError(t, svc.CheckSubtaskCompletion(ctx, parentDepWait.ID))
+	assert.Equal(t, inProg2.ID, tRepo.items[parentDepWait.ID].StatusID)
+
+	// 3. Umbrella close comment error is logged without failing transition.
+	umbrella := seedTask(tRepo, p2, rev2.ID, nil, "umbrella")
+	umbrella.Labels = []string{"kind:umbrella"}
+	_ = seedTask(tRepo, p2, done2.ID, &umbrella.ID, "umbrella-child")
+	cRepo.errToReturn = errors.New("comment insert failed")
+	require.NoError(t, svc.CheckSubtaskCompletion(ctx, umbrella.ID))
+	assert.Equal(t, done2.ID, tRepo.items[umbrella.ID].StatusID)
+
+	// 4. ensureTriageStatusID logs Reorder error and returns created ID.
+	reorderFailRepo := &failingReorderStatusRepo{MockTaskStatusRepository: NewMockTaskStatusRepository(), reorderErr: errors.New("reorder failed")}
+	triageID, err := ensureTriageStatusID(ctx, reorderFailRepo, uuid.New())
+	require.NoError(t, err)
+	assert.NotEqual(t, uuid.Nil, triageID)
 }

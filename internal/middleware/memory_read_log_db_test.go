@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -166,7 +165,7 @@ func TestMemoryReadLogDB_Retention(t *testing.T) {
 	l := NewMemoryReadLog(sink, true)
 	l.now = func() time.Time { return now }
 	out := captureLog(t, func() { l.Purge(ctx) })
-	require.Contains(t, out, "[memory-read-log] retention:")
+	require.Contains(t, out, "memory-read-log retention complete")
 
 	var rows []struct {
 		TS    time.Time `db:"ts"`
@@ -180,7 +179,7 @@ func TestMemoryReadLogDB_Retention(t *testing.T) {
 
 	// A second purge has nothing to do and says nothing.
 	out = captureLog(t, func() { l.Purge(ctx) })
-	require.NotContains(t, out, "retention:")
+	require.NotContains(t, out, "retention")
 }
 
 func TestMemoryReadLog_DisabledAndFailingSink(t *testing.T) {
@@ -211,8 +210,10 @@ func TestMemoryReadLog_DisabledAndFailingSink(t *testing.T) {
 		broken.Flush(ctx)
 		broken.Purge(ctx)
 	})
-	require.Contains(t, out, "queue full: 2 reads not journaled")
-	require.Contains(t, out, "flush of 1 reads failed")
+	require.Contains(t, out, "memory-read-log queue full")
+	require.Contains(t, out, "dropped=2")
+	require.Contains(t, out, "memory-read-log flush failed")
+	require.Contains(t, out, "count=1")
 	require.Contains(t, out, "retention purge failed")
 	require.Empty(t, broken.pending, "a failed batch is not retried")
 	require.Zero(t, broken.dropped.Load())
@@ -351,7 +352,8 @@ func TestToolBreakdownDaily_DisabledAndFailingSink(t *testing.T) {
 	serve(broken)
 	require.Len(t, broken.dailyDirty, 1)
 	out := captureLog(t, func() { broken.Flush(ctx) })
-	require.True(t, strings.Contains(out, "daily counters flush failed (1 buckets)"), out)
+	require.Contains(t, out, "tool-breakdown daily counters flush failed", out)
+	require.Contains(t, out, "buckets=1", out)
 	require.Empty(t, broken.dailyDirty, "a failed batch is dropped, not re-booked")
 
 	broken.EnableDaily(nil)

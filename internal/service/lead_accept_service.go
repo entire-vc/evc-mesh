@@ -15,22 +15,14 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/internal/storage"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
 // LeadAcceptStore is what the lead-accept context needs from storage
-// (postgres.LeadAcceptRepo).
-type LeadAcceptStore interface {
-	PrincipalByTokenHash(ctx context.Context, kind, tokenHash string, now time.Time) (*domain.LeadAcceptPrincipal, error)
-	AcceptObservation(ctx context.Context, principalID uuid.UUID, a *domain.LeadAcceptAttestation, now func() time.Time) (*postgres.LeadAcceptObservation, error)
-	CurrentObservation(ctx context.Context) (*postgres.LeadAcceptObservation, error)
-	TaskScope(ctx context.Context, taskID uuid.UUID) (*postgres.LeadAcceptTaskScope, error)
-	Comment(ctx context.Context, id uuid.UUID) (*postgres.LeadAcceptComment, error)
-	Artifact(ctx context.Context, id uuid.UUID) (*postgres.LeadAcceptArtifact, error)
-	GateIntakeReceipts(ctx context.Context, approvalID uuid.UUID) ([]postgres.LeadAcceptReceipt, error)
-}
+// (repository.LeadAcceptRepository).
+type LeadAcceptStore = repository.LeadAcceptRepository
 
 // LeadAcceptObjects reads artifact bytes (storage.S3Client). GetObject stats
 // eagerly, so a missing object is an error here, not a short read.
@@ -91,7 +83,7 @@ func (s *LeadAcceptService) Attest(ctx context.Context, p *domain.LeadAcceptPrin
 	}
 	o, err := s.store.AcceptObservation(ctx, p.ID, a, s.now)
 	if err != nil {
-		var ref *postgres.LeadAcceptRefusal
+		var ref *repository.LeadAcceptRefusal
 		if errors.As(err, &ref) {
 			return nil, leadAcceptErr(http.StatusConflict, ref.Code, ref.Message, ref.Context)
 		}
@@ -107,9 +99,9 @@ func leadAcceptErr(status int, code, msg string, ctx map[string]any) *apierror.E
 
 type leadAcceptEvidenceRec struct {
 	ref      domain.LeadAcceptEvidenceRef
-	scope    *postgres.LeadAcceptTaskScope
-	comment  *postgres.LeadAcceptComment
-	artifact *postgres.LeadAcceptArtifact
+	scope    *repository.LeadAcceptTaskScope
+	comment  *repository.LeadAcceptComment
+	artifact *repository.LeadAcceptArtifact
 	bytes    []byte
 }
 
@@ -163,7 +155,7 @@ func (s *LeadAcceptService) Context(ctx context.Context, p *domain.LeadAcceptPri
 
 // registryState is the current observation and what the request takes from it.
 type registryState struct {
-	obs  *postgres.LeadAcceptObservation
+	obs  *repository.LeadAcceptObservation
 	att  domain.LeadAcceptAttestation
 	pol  domain.LeadAcceptProjectPolicy
 	lead domain.LeadAcceptLead

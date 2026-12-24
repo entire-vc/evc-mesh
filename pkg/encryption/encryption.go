@@ -36,7 +36,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -154,16 +154,16 @@ func Validate() error {
 	state, req := Status()
 	switch {
 	case state == KeyOK:
-		log.Printf("encryption: %s configured, integration credentials are encrypted at rest", EnvKey)
+		slog.Info("encryption configured; integration credentials are encrypted at rest", "env", EnvKey)
 		return nil
 	case req:
 		return ErrKeyRequired
 	case state == KeyInvalid:
-		log.Printf("SECURITY WARNING: %s is set but is not a base64-encoded 32-byte key; "+
-			"integration credentials will be stored as PLAINTEXT. Set %s=true to make this fatal.", EnvKey, EnvRequired)
+		slog.Warn("SECURITY WARNING: encryption key is invalid; integration credentials will be stored as plaintext",
+			"env", EnvKey, "required_env", EnvRequired)
 	default:
-		log.Printf("SECURITY WARNING: %s is not set; integration credentials will be stored as PLAINTEXT. "+
-			"Set %s=true to make this fatal.", EnvKey, EnvRequired)
+		slog.Warn("SECURITY WARNING: encryption key not set; integration credentials will be stored as plaintext",
+			"env", EnvKey, "required_env", EnvRequired)
 	}
 	return nil
 }

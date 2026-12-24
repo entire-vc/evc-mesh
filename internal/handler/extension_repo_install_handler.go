@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/google/uuid"
@@ -62,8 +64,10 @@ func (h *ExtensionRepoInstallHandler) RefreshCatalog(c echo.Context) error {
 type CatalogInstaller interface {
 	Install(ctx context.Context, actor uuid.UUID, id string) (*domain.InstalledExtension, error)
 	Updates(ctx context.Context) ([]repoinstall.UpdateInfo, error)
+	PreviewUpdateTarget(ctx context.Context, id, version, expectedCommitSHA string) (*catalog.SelectedTarget, error)
 	Update(ctx context.Context, actor *uuid.UUID, id, consentSHA string) (*repoinstall.UpdateResult, error)
 	UpdateTarget(ctx context.Context, actor *uuid.UUID, id, consentSHA, version, expectedCommitSHA string) (*repoinstall.UpdateResult, error)
+	AdoptRunner(ctx context.Context, actor *uuid.UUID, req catalog.RunnerAdoption) (*catalog.RunnerAdoptionResult, error)
 	// InstallExact and UpdateExact read the release from Spark's exact
 	// receipt (scope=scoped); the install is pinned to it.
 	InstallExact(ctx context.Context, actor uuid.UUID, id, version string) (*domain.InstalledExtension, error)
@@ -192,6 +196,24 @@ func (h *ExtensionRepoInstallHandler) Updates(c echo.Context) error {
 	if _, denied, err := authorizeInstanceAdmin(c, h.admins); denied {
 		return err
 	}
+	query, err := updateTargetQuery(c.Request().URL.RawQuery)
+	if err != nil {
+		return handleError(c, apierror.BadRequest("invalid updates query"))
+	}
+	id, version, sha := query["extension"], query["target_version"], query["expected_target_commit_sha"]
+	if len(id)+len(version)+len(sha) > 0 {
+		if len(id) != 1 || len(version) != 1 || len(sha) != 1 || strings.TrimSpace(id[0]) == "" {
+			return handleError(c, apierror.BadRequest("extension, target_version and expected_target_commit_sha must each be supplied once"))
+		}
+		if h.catalog == nil {
+			return handleError(c, apierror.BadRequest("target selection requires a catalog extension"))
+		}
+		target, previewErr := h.catalog.PreviewUpdateTarget(c.Request().Context(), id[0], version[0], sha[0])
+		if previewErr != nil {
+			return handleError(c, previewErr)
+		}
+		return c.JSON(http.StatusOK, map[string]any{"selected_target": target})
+	}
 	list, err := h.svc.Updates(c.Request().Context())
 	if err != nil {
 		return handleError(c, err)
@@ -204,6 +226,23 @@ func (h *ExtensionRepoInstallHandler) Updates(c echo.Context) error {
 		list = append(list, more...)
 	}
 	return c.JSON(http.StatusOK, map[string]any{"updates": list})
+}
+
+// Only the exact selection parameters affect this endpoint's query handling.
+func updateTargetQuery(rawQuery string) (url.Values, error) {
+	var selection []string
+	for pair := range strings.SplitSeq(rawQuery, "&") {
+		rawKey, _, _ := strings.Cut(pair, "=")
+		key, err := url.QueryUnescape(rawKey)
+		if err != nil {
+			continue
+		}
+		switch key {
+		case "extension", "target_version", "expected_target_commit_sha":
+			selection = append(selection, pair)
+		}
+	}
+	return url.ParseQuery(strings.Join(selection, "&"))
 }
 
 type updateBody struct {
@@ -257,6 +296,27 @@ func (h *ExtensionRepoInstallHandler) Update(c echo.Context) error {
 	if err != nil && h.catalog != nil && isNotFound(err) {
 		res, err = h.catalog.Update(c.Request().Context(), &uid, c.Param("ext_id"), consent)
 	}
+	if err != nil {
+		return handleError(c, err)
+	}
+	return c.JSON(http.StatusOK, res)
+}
+
+// AdoptRunner handles POST /extensions/agent-runner/adopt.
+func (h *ExtensionRepoInstallHandler) AdoptRunner(c echo.Context) error {
+	uid, denied, err := authorizeInstanceAdmin(c, h.admins)
+	if denied {
+		return err
+	}
+	if h.catalog == nil {
+		return handleError(c, apierror.NotFound("catalog adoption"))
+	}
+	var req catalog.RunnerAdoption
+	data, err := io.ReadAll(http.MaxBytesReader(c.Response(), c.Request().Body, 1<<20))
+	if err != nil || domain.DecodeRuntimeJSON(data, &req) != nil {
+		return handleError(c, apierror.BadRequest("invalid adoption request body"))
+	}
+	res, err := h.catalog.AdoptRunner(c.Request().Context(), &uid, req)
 	if err != nil {
 		return handleError(c, err)
 	}

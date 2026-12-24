@@ -193,6 +193,7 @@ func TestInvalidKeyIsReportedAsInvalidNotAbsent(t *testing.T) {
 	state, _ := Status()
 	assert.Equal(t, KeyInvalid, state,
 		"a mistyped key must be distinguishable from an unset one — they need different fixes")
+	require.NoError(t, Validate(), "an invalid key warns without error when encryption is not required")
 }
 
 // Fail-closed mode: a deployment holding real credentials can refuse to store

@@ -13,7 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
@@ -359,12 +359,12 @@ func (s *analyticsService) GetUsage(ctx context.Context, q UsageQuery) (*UsageRe
 	}
 	seeAccounts := runnerEnabled && !q.Viewer.Agent && (q.UserScope || q.Viewer.AllProjects)
 	var seeQuota bool
-	if runnerEnabled && !q.UserScope {
-		actor := postgres.RuntimeActor{UserID: q.Viewer.ActorID}
+	if runnerEnabled && !q.UserScope && s.quota != nil {
+		actor := repository.RuntimeActor{UserID: q.Viewer.ActorID}
 		if q.Viewer.Agent {
 			actor.UserID, actor.AgentID = uuid.Nil, q.Viewer.ActorID
 		}
-		seeQuota, err = postgres.NewRuntimeRepo(s.db).CanSeeQuota(ctx, q.WorkspaceID, actor)
+		seeQuota, err = s.quota.CanSeeQuota(ctx, q.WorkspaceID, actor)
 		if err != nil {
 			return nil, fmt.Errorf("usage quota access: %w", err)
 		}

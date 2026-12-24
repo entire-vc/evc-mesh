@@ -128,8 +128,35 @@ func TestIssue_VerifiesAgainstJWKS(t *testing.T) {
 	assert.Equal(t, c.ProjectID.String(), got["project_id"])
 	assert.Equal(t, c.TaskID.String(), got["task_id"])
 	assert.Equal(t, []any{"admin"}, got["roles"])
+	assert.NotContains(t, got, "scope")
 	assert.LessOrEqual(t, exp.Sub(clk.t), 60*time.Second)
 	assert.NotContains(t, string(jwks), `"d"`, "the JWKS must never carry private key material")
+}
+
+func TestIssue_TokenLedgerBenchmarkClaims(t *testing.T) {
+	s, clk, _ := newSvc(t)
+	userID, workspaceID := uuid.New(), uuid.New()
+	token, expires, err := s.IssueTokenLedgerBenchmark(context.Background(), userID, workspaceID)
+	require.NoError(t, err)
+	jwks, err := s.JWKS(context.Background())
+	require.NoError(t, err)
+	got, err := verify(t, jwks, token, "tokenledger-benchmarks", clk.t)
+	require.NoError(t, err)
+	aud, err := got.GetAudience()
+	require.NoError(t, err)
+	assert.Equal(t, jwt.ClaimStrings{"tokenledger-benchmarks"}, aud)
+	assert.Equal(t, userID.String(), got["sub"])
+	assert.Equal(t, workspaceID.String(), got["workspace_id"])
+	assert.Equal(t, "benchmarks:read", got["scope"])
+	for _, claim := range []string{"email", "roles", "project_id", "task_id", "dashboard_id", "instance_id"} {
+		assert.NotContains(t, got, claim)
+	}
+	assert.Equal(t, clk.t.Unix()+60, int64(got["exp"].(float64)))
+	assert.Equal(t, 60*time.Second, expires.Sub(clk.t))
+	_, err = verify(t, jwks, token, "tokenledger", clk.t)
+	assert.ErrorIs(t, err, jwt.ErrTokenInvalidAudience)
+	_, err = verify(t, jwks, token, "tokenledger-benchmarks", expires)
+	assert.ErrorIs(t, err, jwt.ErrTokenExpired)
 }
 
 func TestIssue_RedControls(t *testing.T) {

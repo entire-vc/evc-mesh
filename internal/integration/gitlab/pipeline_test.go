@@ -7,9 +7,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/entire-vc/evc-mesh/internal/netutil"
 )
 
 func TestPipelineStatusChecksResponseIdentity(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	for _, tc := range []struct {
 		name, body string
 		status     int
@@ -42,6 +45,7 @@ func TestPipelineStatusChecksResponseIdentity(t *testing.T) {
 }
 
 func TestPipelineStatusReturnsRequestAndTransportErrors(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	t.Run("rejects malformed configured URL", func(t *testing.T) {
 		_, err := NewClient("\n", "").GetPipelineStatus(context.Background(), "group/project", 93)
 		require.Error(t, err)
@@ -56,6 +60,7 @@ func TestPipelineStatusReturnsRequestAndTransportErrors(t *testing.T) {
 }
 
 func TestMergeRequestHeadPipeline(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	for _, tc := range []struct {
 		name, body string
 		status     int

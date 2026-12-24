@@ -2,15 +2,17 @@ package main
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 	"github.com/redis/go-redis/v9"
 
 	mw "github.com/entire-vc/evc-mesh/internal/middleware"
 	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
 	"github.com/entire-vc/evc-mesh/internal/service"
+	"github.com/entire-vc/evc-mesh/internal/telemetry"
 	wsHub "github.com/entire-vc/evc-mesh/internal/ws"
 )
 
@@ -37,6 +39,34 @@ func startBackgroundWorkers(deps *apiDeps) {
 	chatTurnEventsService := deps.chatTurnEventsService
 	workspaceMemberHandler := deps.workspaceMemberHandler
 
+	// Run even while exposure is disabled: old waits still need fencing and
+	// unreleased outboxes must be suppressed. No consent or release occurs here.
+	sharedResultRepo := postgres.NewSharedResultRepo(deps.db, cfg.SharedResult.CapabilityEnabled, cfg.SharedResult.ExposureEnabled)
+	sharedCtx, sharedCancel := context.WithCancel(context.Background())
+	sharedDone := make(chan struct{})
+	go func() {
+		defer close(sharedDone)
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		cursor := uuid.Nil
+		for {
+			pageCtx, cancel := context.WithTimeout(sharedCtx, 10*time.Second)
+			next, err := sharedResultRepo.ReconcileSharedResults(pageCtx, cursor, 100)
+			cancel()
+			cursor = next
+			if err != nil && sharedCtx.Err() == nil {
+				// Avoid logging query errors containing private result coordinates.
+				slog.Error("[shared-result] reconciliation failed; durable page retained for retry")
+			}
+			select {
+			case <-sharedCtx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	deps.atExit(func() { sharedCancel(); <-sharedDone })
+
 	// 8a. Shared Redis client used by the WebSocket hub and the rate limiter.
 	// A single client is created here so all consumers share the same connection
 	// pool rather than each opening independent connections.
@@ -45,6 +75,7 @@ func startBackgroundWorkers(deps *apiDeps) {
 		Password: cfg.Redis.Password,
 		DB:       cfg.Redis.DB,
 	})
+	telemetry.InstrumentRedis(sharedRedis, cfg.OTel)
 
 	// Per-account failed-login lockout for /auth/login — the primary
 	// brute-force defense (see mw.LoginLockout's doc comment). Wired
@@ -66,13 +97,13 @@ func startBackgroundWorkers(deps *apiDeps) {
 		defer close(hubDone)
 		hub.Run(hubCtx)
 	}()
-	log.Println("WebSocket hub started")
+	slog.Info("WebSocket hub started")
 
 	// Activity tracker: batches last_heartbeat updates for API-calling agents.
 	activityTracker := mw.NewActivityTracker(agentRepo)
 	activityCtx, activityCancel := context.WithCancel(context.Background())
 	go activityTracker.Run(activityCtx)
-	log.Println("Agent activity tracker started")
+	slog.Info("Agent activity tracker started")
 
 	// Tool-breakdown tracker: batches agent_sessions.tool_breakdown/tool_calls
 	// increments for API-calling agents (§1.6 audit — tool_breakdown was empty
@@ -98,7 +129,7 @@ func startBackgroundWorkers(deps *apiDeps) {
 		defer close(memoryReadDone)
 		memoryReadLog.Run(toolBreakdownCtx)
 	}()
-	log.Printf("Tool-breakdown tracker started (memory read log: %v)", cfg.MemoryReadLog)
+	slog.Info("Tool-breakdown tracker started", "memory_read_log", cfg.MemoryReadLog)
 
 	// Document-watch sweeper: turns pending change-notices into notifications
 	// once their author has stopped typing for the quiet window.
@@ -116,9 +147,9 @@ func startBackgroundWorkers(deps *apiDeps) {
 			select {
 			case <-ticker.C:
 				if n, err := documentWatchService.SweepPendingNotices(watchSweepCtx); err != nil {
-					log.Printf("[doc-watch] ERROR sweeping pending change notices: %v", err)
+					slog.Error("[doc-watch] sweeping pending change notices failed", "error", err)
 				} else if n > 0 {
-					log.Printf("[doc-watch] dispatched %d coalesced document change notice(s)", n)
+					slog.Info("[doc-watch] dispatched coalesced document change notices", "count", n)
 				}
 			case <-watchSweepCtx.Done():
 				return
@@ -147,9 +178,9 @@ func startBackgroundWorkers(deps *apiDeps) {
 			case <-ticker.C:
 				checked, updated, err := teamRelayMountService.RefreshSleepingKeyExpiries(trKeyRefreshCtx)
 				if err != nil {
-					log.Printf("[tr-key-refresh] ERROR: %v", err)
+					slog.Error("[tr-key-refresh] refresh failed", "error", err)
 				} else {
-					log.Printf("[tr-key-refresh] checked %d integration(s), updated %d", checked, updated)
+					slog.Info("[tr-key-refresh] checked integrations", "checked", checked, "updated", updated)
 				}
 			case <-trKeyRefreshCtx.Done():
 				return
@@ -174,9 +205,9 @@ func startBackgroundWorkers(deps *apiDeps) {
 			case <-ticker.C:
 				synced, skipped, err := teamRelayMountService.SyncDueMounts(trSyncCtx)
 				if err != nil {
-					log.Printf("[tr-sync] ERROR: %v", err)
+					slog.Error("[tr-sync] sync failed", "error", err)
 				} else if synced > 0 {
-					log.Printf("[tr-sync] synced %d project(s), skipped %d", synced, skipped)
+					slog.Info("[tr-sync] synced projects", "synced", synced, "skipped", skipped)
 				}
 			case <-trSyncCtx.Done():
 				return
@@ -208,7 +239,7 @@ func startBackgroundWorkers(deps *apiDeps) {
 		go rollupJob.Run(reaperCtx)
 	}
 	// content_simhash recompute after an algorithm change, then the dup columns
-	// of memory_base_daily counted on the old hashes. Once per
+	// of memory_base_daily counted on the old hashes (#37d7268f). Once per
 	// algorithm, recorded in memory_simhash_backfill.
 	go runMemorySimhashBackfill(reaperCtx, deps.memoryRepo, postgres.NewMemoryDailyRollupRepo(deps.db))
 	go func() {
@@ -219,26 +250,26 @@ func startBackgroundWorkers(deps *apiDeps) {
 			case <-ticker.C:
 				// Phase 1: move expired in_progress tasks back to todo (frees capacity).
 				if n, err := leaseReaper.SweepExpiredLeases(reaperCtx); err != nil {
-					log.Printf("[lease-reaper] ERROR sweeping expired leases: %v", err)
+					slog.Error("[lease-reaper] sweeping expired leases failed", "error", err)
 				} else if n > 0 {
-					log.Printf("[lease-reaper] moved %d expired lease(s) back to todo", n)
+					slog.Info("[lease-reaper] moved expired leases back to todo", "count", n)
 				}
 				// Phase 2: clear expired non-in-progress leases only. An in-progress
 				// lease is released by the same guarded write that moves its task;
 				// a failed phase 1 retains its evidence for the next tick.
 				if n, err := taskRepo.ReleaseExpiredCheckouts(reaperCtx); err != nil {
-					log.Printf("[checkout-reaper] ERROR releasing expired locks: %v", err)
+					slog.Error("[checkout-reaper] releasing expired locks failed", "error", err)
 				} else if n > 0 {
-					log.Printf("[checkout-reaper] released %d expired checkout lock(s)", n)
+					slog.Info("[checkout-reaper] released expired checkout locks", "count", n)
 				}
 				// Phase 3: return in_progress tasks that hold NO checkout at all and
 				// have gone quiet. Phase 1 cannot see them (it needs a non-null
 				// checkout_expires) and neither can the agent feed (it polls
 				// status_category=todo), so without this they sit in_progress forever.
 				if n, err := leaseReaper.SweepUnleasedInProgress(reaperCtx, service.DefaultUnleasedGrace); err != nil {
-					log.Printf("[lease-reaper] ERROR sweeping unleased in_progress tasks: %v", err)
+					slog.Error("[lease-reaper] sweeping unleased in_progress tasks failed", "error", err)
 				} else if n > 0 {
-					log.Printf("[lease-reaper] returned %d unleased in_progress task(s) to todo", n)
+					slog.Info("[lease-reaper] returned unleased in_progress tasks to todo", "count", n)
 				}
 			case <-reaperCtx.Done():
 				return
@@ -252,9 +283,9 @@ func startBackgroundWorkers(deps *apiDeps) {
 	telegramCtx, telegramCancel := context.WithCancel(context.Background())
 	if telegramBotManager != nil {
 		go telegramBotManager.Start(telegramCtx)
-		log.Println("Telegram bot manager started")
+		slog.Info("Telegram bot manager started")
 	}
-	log.Println("Checkout reaper started (interval: 60s)")
+	slog.Info("Checkout reaper started", "interval", "60s")
 
 	deps.sharedRedis = sharedRedis
 	deps.hub = hub

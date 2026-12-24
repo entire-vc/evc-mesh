@@ -10,7 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/internal/service"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
@@ -25,8 +25,8 @@ func NewChatRunnerEventsHandler(svc *service.ChatTurnEventsService) *ChatRunnerE
 }
 
 type chatEventsRequest struct {
-	ClaimToken string                   `json:"claim_token"`
-	Events     []postgres.ChatTurnEvent `json:"events"`
+	ClaimToken string                     `json:"claim_token"`
+	Events     []repository.ChatTurnEvent `json:"events"`
 }
 
 // Events applies one batch of runner events (protocol §6).
@@ -39,13 +39,13 @@ func (h *ChatRunnerEventsHandler) Events(c echo.Context) error {
 	if err != nil || turn == uuid.Nil {
 		return handleError(c, errChatTurnNotFound())
 	}
-	raw, err := io.ReadAll(io.LimitReader(c.Request().Body, postgres.ChatMaxBatchBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(c.Request().Body, repository.ChatMaxBatchBytes+1))
 	if err != nil {
 		return handleError(c, apierror.BadRequest("cannot read request body"))
 	}
-	if len(raw) > postgres.ChatMaxBatchBytes {
+	if len(raw) > repository.ChatMaxBatchBytes {
 		return handleError(c, apierror.ChatRunner(http.StatusRequestEntityTooLarge, "chat_batch_too_large",
-			"the batch is larger than 256 KiB", map[string]any{"max_bytes": postgres.ChatMaxBatchBytes}))
+			"the batch is larger than 256 KiB", map[string]any{"max_bytes": repository.ChatMaxBatchBytes}))
 	}
 	var req chatEventsRequest
 	if err = json.Unmarshal(raw, &req); err != nil {
@@ -54,7 +54,7 @@ func (h *ChatRunnerEventsHandler) Events(c echo.Context) error {
 	if len(req.Events) == 0 {
 		return handleError(c, apierror.BadRequest("events must not be empty"))
 	}
-	res, err := h.svc.ApplyEvents(c.Request().Context(), postgres.ChatEventsInput{
+	res, err := h.svc.ApplyEvents(c.Request().Context(), repository.ChatEventsInput{
 		TurnID: turn, RunnerID: caller.runnerID, ClaimToken: req.ClaimToken, Events: req.Events,
 		ServesAgent: func(agent uuid.UUID) bool { return agent == caller.agentID },
 	})

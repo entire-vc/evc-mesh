@@ -15,7 +15,7 @@ import (
 
 // manifestV1SHA256 is the digest of manifest.v1.json fixed by the extensions
 // manifest ADR. The Spark side pins the same value.
-const manifestV1SHA256 = "1d4c5aec4b4785b73db7a95c8d3802d5425b6c6d19c448b5fbb01122292294c3"
+const manifestV1SHA256 = "5386fa037b13750fbf54050436f8c695c96e0194c74d5def8bb1471ce62963f0"
 
 const schemaFile = "manifest.v1.json"
 
@@ -54,7 +54,7 @@ func validate(t *testing.T, sch *jsonschema.Schema, file string) error {
 func TestManifestV1_ValidFixturesPass(t *testing.T) {
 	sch := compileSchema(t)
 	files := fixtures(t, "valid")
-	require.Len(t, files, 10, "expected 10 valid fixtures")
+	require.Len(t, files, 11, "expected 11 valid fixtures")
 	for _, f := range files {
 		t.Run(filepath.Base(f), func(t *testing.T) {
 			require.NoError(t, validate(t, sch, f))
@@ -238,4 +238,28 @@ func widgetSettings(t *testing.T, sch *jsonschema.Schema, settings map[string]an
 	inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(out))
 	require.NoError(t, err)
 	return sch.Validate(inst)
+}
+
+// mesh_api accepts MAJOR and MAJOR.MINOR comparators (extension API 1.1);
+// leading zeros, empty parts and a patch level are refused.
+func TestManifestV1_MeshAPIMajorMinor(t *testing.T) {
+	sch := compileSchema(t)
+	raw, err := os.ReadFile(filepath.Join("fixtures", "valid", "mesh-ext-hello.json"))
+	require.NoError(t, err)
+	check := func(v string) error {
+		var doc map[string]any
+		require.NoError(t, json.Unmarshal(raw, &doc))
+		doc["mesh_api"] = v
+		out, err := json.Marshal(doc)
+		require.NoError(t, err)
+		inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(out))
+		require.NoError(t, err)
+		return sch.Validate(inst)
+	}
+	for _, ok := range []string{">=1", ">=1 <2", "=1", "1", ">=1.1 <2", "1.1", ">=1.0", "<2.10", ">=1.1 <=1.9"} {
+		require.NoError(t, check(ok), ok)
+	}
+	for _, bad := range []string{"", ">=0", ">=1.01", ">=1.", ">=.1", ">=1.1.1", ">=1.x", ">= 1.1", "~1.1"} {
+		require.Error(t, check(bad), bad)
+	}
 }

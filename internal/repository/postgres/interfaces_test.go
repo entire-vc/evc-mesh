@@ -19,6 +19,7 @@ func TestImplementsInterfaces(t *testing.T) {
 	var _ repository.CustomFieldDefinitionRepository = (*CustomFieldDefinitionRepo)(nil)
 	var _ repository.CommentRepository = (*CommentRepo)(nil)
 	var _ repository.ArtifactRepository = (*ArtifactRepo)(nil)
+	var _ repository.ArtifactTaskBytesReader = (*ArtifactRepo)(nil)
 	var _ repository.AgentRepository = (*AgentRepo)(nil)
 	var _ repository.EventBusMessageRepository = (*EventBusMessageRepo)(nil)
 	var _ repository.ActivityLogRepository = (*ActivityLogRepo)(nil)

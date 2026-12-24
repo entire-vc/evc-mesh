@@ -17,7 +17,7 @@ const (
 	// recommended_default is a 422, because the caller is a program that can be fixed.
 	ArmHumanGateSourceAPI ArmHumanGateSource = "api"
 	// ArmHumanGateSourceMarker is the server's own enforceBlockingTriage translating a
-	// "❓ Blocking @alex" comment into the same call, with gate_author taken from the
+	// "❓ Blocking @owner" comment into the same call, with gate_author taken from the
 	// comment's authenticated author.
 	//
 	// A marker that names no recommended_default no longer arms with the field left
@@ -53,7 +53,7 @@ type ArmHumanGateInput struct {
 	// Author is who raised the ask — an agent, user or extension actor id,
 	// discriminated by AuthorType. Required for BOTH sources: unlike RecommendedDefault, an arm with no
 	// author is never the lesser evil, because an unattributed gate cannot be withdrawn
-	// by its owner and has to wait for Alex by construction.
+	// by its owner and has to wait for an owner decision by construction.
 	Author     uuid.UUID
 	AuthorType ActorType
 	// Reason is what was asked, in the author's own words.

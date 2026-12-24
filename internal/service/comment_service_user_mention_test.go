@@ -79,14 +79,14 @@ func setupCommentServiceWithUserMentions() userMentionTestEnv {
 func TestNotifyMentions_UserMentionFiresTaskMentionedEvent(t *testing.T) {
 	env := setupCommentServiceWithUserMentions()
 
-	user := &domain.User{ID: uuid.New(), Username: "pavel", Name: "Pavel"}
+	user := &domain.User{ID: uuid.New(), Username: "owner", Name: "Workspace Owner"}
 	env.userRepo.AddUser(env.wsID, user)
 
 	taskID := uuid.New()
 	env.taskRepo.items[taskID] = &domain.Task{ID: taskID, ProjectID: env.projID, Title: "Ship the thing"}
 	task := env.taskRepo.items[taskID]
 
-	comment := &domain.Comment{ID: uuid.New(), TaskID: taskID, Body: "please review @pavel"}
+	comment := &domain.Comment{ID: uuid.New(), TaskID: taskID, Body: "please review @owner"}
 	// Actor is a different agent, not the mentioned user, so the self-mention
 	// guard (covered separately below) does not suppress this.
 	ctx := actorctx.WithActor(context.Background(), uuid.New(), domain.ActorTypeAgent)
@@ -110,14 +110,14 @@ func TestNotifyMentions_UserSelfMentionProducesNoNotification(t *testing.T) {
 	env := setupCommentServiceWithUserMentions()
 
 	userID := uuid.New()
-	user := &domain.User{ID: userID, Username: "pavel", Name: "Pavel"}
+	user := &domain.User{ID: userID, Username: "owner", Name: "Workspace Owner"}
 	env.userRepo.AddUser(env.wsID, user)
 
 	taskID := uuid.New()
 	env.taskRepo.items[taskID] = &domain.Task{ID: taskID, ProjectID: env.projID}
 	task := env.taskRepo.items[taskID]
 
-	comment := &domain.Comment{ID: uuid.New(), TaskID: taskID, Body: "@pavel note to self"}
+	comment := &domain.Comment{ID: uuid.New(), TaskID: taskID, Body: "@owner note to self"}
 	ctx := actorctx.WithActor(context.Background(), userID, domain.ActorTypeUser)
 
 	env.svc.notifyMentions(ctx, comment, task, "", env.wsID)
@@ -165,7 +165,7 @@ func TestNotifyMentions_NilNotificationServiceDoesNotPanic(t *testing.T) {
 	wsID := uuid.New()
 	projID := uuid.New()
 	projectRepo.items[projID] = &domain.Project{ID: projID, WorkspaceID: wsID}
-	userRepo.AddUser(wsID, &domain.User{ID: uuid.New(), Username: "pavel"})
+	userRepo.AddUser(wsID, &domain.User{ID: uuid.New(), Username: "owner"})
 
 	timeNow = func() time.Time { return frozenTime }
 
@@ -179,7 +179,7 @@ func TestNotifyMentions_NilNotificationServiceDoesNotPanic(t *testing.T) {
 	taskRepo.items[taskID] = &domain.Task{ID: taskID, ProjectID: projID}
 	task := taskRepo.items[taskID]
 
-	comment := &domain.Comment{ID: uuid.New(), TaskID: taskID, Body: "@pavel ping"}
+	comment := &domain.Comment{ID: uuid.New(), TaskID: taskID, Body: "@owner ping"}
 
 	assert.NotPanics(t, func() {
 		svc.notifyMentions(context.Background(), comment, task, "", wsID)
@@ -254,8 +254,8 @@ func TestNotifyUserMention_TitleIncludesActorNameWhenPresent(t *testing.T) {
 // Found by an independent verifier 2026-09-06: the per-comment delivery
 // outcome — the field agents actually check to tell whether a mention landed
 // — hardcoded task.mentioned regardless of what the comment asked for. Once a
-// person's subscription is narrowed to task.blocking_triage only (Pavel's
-// "только блокеры" decision), every future "❓ Blocking @pavel" recorded
+// person's subscription is narrowed to task.blocking_triage only (the owner's
+// "только блокеры" decision), every future "❓ Blocking @owner" recorded
 // outcome=skipped/no_subscription even though enforceBlockingTriage's own
 // Notify() call delivered it correctly — a false negative in exactly the
 // field this whole notification-delivery task exists to make trustworthy.
@@ -326,13 +326,13 @@ func setupCommentServiceWithUserMentionsAndDeliveryRepo() deliveryRepoUserMentio
 }
 
 // TestNotifyMentions_BlockingMarker_RecordsDeliveredViaBlockingTriageSubscription
-// pins the end-to-end fix: a genuine "❓ Blocking @pavel" comment against a
+// pins the end-to-end fix: a genuine "❓ Blocking @owner" comment against a
 // user subscribed ONLY to task.blocking_triage must record outcome=delivered,
 // not skipped/no_subscription.
 func TestNotifyMentions_BlockingMarker_RecordsDeliveredViaBlockingTriageSubscription(t *testing.T) {
 	env := setupCommentServiceWithUserMentionsAndDeliveryRepo()
 
-	user := &domain.User{ID: uuid.New(), Username: "pavel", Name: "Pavel"}
+	user := &domain.User{ID: uuid.New(), Username: "owner", Name: "Workspace Owner"}
 	env.userRepo.AddUser(env.wsID, user)
 	env.notifySvc.SeedPreference(domain.NotificationPreference{
 		ID:          uuid.New(),
@@ -347,7 +347,7 @@ func TestNotifyMentions_BlockingMarker_RecordsDeliveredViaBlockingTriageSubscrip
 	env.taskRepo.items[taskID] = &domain.Task{ID: taskID, ProjectID: env.projID, Title: "T"}
 	task := env.taskRepo.items[taskID]
 
-	comment := &domain.Comment{ID: uuid.New(), TaskID: taskID, Body: "❓ **Blocking @pavel**: need a decision"}
+	comment := &domain.Comment{ID: uuid.New(), TaskID: taskID, Body: "❓ **Blocking @owner**: need a decision"}
 	ctx := actorctx.WithActor(context.Background(), uuid.New(), domain.ActorTypeAgent)
 
 	env.svc.notifyMentions(ctx, comment, task, "", env.wsID)
@@ -367,7 +367,7 @@ func TestNotifyMentions_BlockingMarker_RecordsDeliveredViaBlockingTriageSubscrip
 func TestNotifyMentions_PlainMention_StaysSkippedOnBlockingTriageOnlySubscription(t *testing.T) {
 	env := setupCommentServiceWithUserMentionsAndDeliveryRepo()
 
-	user := &domain.User{ID: uuid.New(), Username: "pavel", Name: "Pavel"}
+	user := &domain.User{ID: uuid.New(), Username: "owner", Name: "Workspace Owner"}
 	env.userRepo.AddUser(env.wsID, user)
 	env.notifySvc.SeedPreference(domain.NotificationPreference{
 		ID:          uuid.New(),
@@ -382,7 +382,7 @@ func TestNotifyMentions_PlainMention_StaysSkippedOnBlockingTriageOnlySubscriptio
 	env.taskRepo.items[taskID] = &domain.Task{ID: taskID, ProjectID: env.projID, Title: "T"}
 	task := env.taskRepo.items[taskID]
 
-	comment := &domain.Comment{ID: uuid.New(), TaskID: taskID, Body: "please look, @pavel"}
+	comment := &domain.Comment{ID: uuid.New(), TaskID: taskID, Body: "please look, @owner"}
 	ctx := actorctx.WithActor(context.Background(), uuid.New(), domain.ActorTypeAgent)
 
 	env.svc.notifyMentions(ctx, comment, task, "", env.wsID)

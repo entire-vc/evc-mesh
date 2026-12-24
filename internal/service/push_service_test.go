@@ -2,12 +2,20 @@ package service
 
 import (
 	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
 
+	webpush "github.com/SherClockHolmes/webpush-go"
 	"github.com/google/uuid"
 	"github.com/lib/pq"
+	"github.com/stretchr/testify/require"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
 	"github.com/entire-vc/evc-mesh/internal/repository"
@@ -293,4 +301,79 @@ func TestPushService_pushEnabled_DefaultOnWhenNoPrefs(t *testing.T) {
 		t.Error("expected pushEnabled=true when no prefs (opt-in default)")
 	}
 	_ = time.Now() // suppress import warning
+}
+
+type errNotifPrefsGetter struct {
+	mockNotifPrefsGetter
+	prefsErr error
+}
+
+func (m *errNotifPrefsGetter) GetPreferencesByWorkspace(context.Context, uuid.UUID) ([]domain.NotificationPreference, error) {
+	return nil, m.prefsErr
+}
+
+type errPushSubRepo struct {
+	*mockPushSubRepo
+	listErr   error
+	deleteErr error
+}
+
+func (m *errPushSubRepo) ListByUser(context.Context, uuid.UUID) ([]domain.PushSubscription, error) {
+	if m.listErr != nil {
+		return nil, m.listErr
+	}
+	return m.mockPushSubRepo.ListByUser(context.Background(), m.lastUser())
+}
+
+func (m *mockPushSubRepo) lastUser() uuid.UUID {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, s := range m.subs {
+		return s.UserID
+	}
+	return uuid.Nil
+}
+
+func (m *errPushSubRepo) Delete(_ context.Context, _ uuid.UUID) error {
+	return m.deleteErr
+}
+
+func TestPushService_SendToUser_ErrorLoggingPaths(t *testing.T) {
+	userID, wsID := uuid.New(), uuid.New()
+	payload := domain.PushPayload{EventType: "task.assigned", Title: "Ping"}
+
+	// 1. GetPreferencesByWorkspace fails.
+	require.NoError(t, NewPushService(newMockPushSubRepo(), &errNotifPrefsGetter{prefsErr: errors.New("prefs boom")}, "pub", "priv", "mailto:test@test.com").
+		SendToUser(context.Background(), userID, wsID, payload))
+
+	// 2. ListByUser fails.
+	prefs := &mockNotifPrefsGetter{prefs: []domain.NotificationPreference{prefFor(userID, "task.assigned")}}
+	require.NoError(t, NewPushService(&errPushSubRepo{mockPushSubRepo: newMockPushSubRepo(), listErr: errors.New("subs boom")}, prefs, "pub", "priv", "mailto:test@test.com").
+		SendToUser(context.Background(), userID, wsID, payload))
+
+	// 3. Stale subscription (410) with Delete error, plus sendErr on invalid subscription key.
+	privVAPID, pubVAPID, err := webpush.GenerateVAPIDKeys()
+	require.NoError(t, err)
+	subKey, err := ecdh.P256().GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	authBytes := make([]byte, 16)
+	_, err = rand.Read(authBytes)
+	require.NoError(t, err)
+	p256dh := base64.RawURLEncoding.EncodeToString(subKey.PublicKey().Bytes())
+	auth := base64.RawURLEncoding.EncodeToString(authBytes)
+
+	goneSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusGone)
+	}))
+	t.Cleanup(goneSrv.Close)
+
+	subRepo := &errPushSubRepo{mockPushSubRepo: newMockPushSubRepo(), deleteErr: errors.New("delete boom")}
+	subRepo.subs[goneSrv.URL] = &domain.PushSubscription{
+		ID: uuid.New(), UserID: userID, Endpoint: goneSrv.URL, P256DHKey: p256dh, AuthKey: auth,
+	}
+	subRepo.subs["bad://endpoint"] = &domain.PushSubscription{
+		ID: uuid.New(), UserID: userID, Endpoint: "bad://endpoint", P256DHKey: "invalid-key", AuthKey: "invalid-auth",
+	}
+	require.NoError(t, NewPushService(subRepo, prefs, pubVAPID, privVAPID, "mailto:test@test.com").
+		SendToUser(context.Background(), userID, wsID, payload))
 }

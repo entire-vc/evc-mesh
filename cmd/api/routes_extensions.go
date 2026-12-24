@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
@@ -20,6 +20,7 @@ import (
 // registerExtensionRoutes mounts integration and extension routes, the
 // extension catalog and repository installs.
 func registerExtensionRoutes(deps *apiDeps) {
+	registerTokenLedgerBenchmarkRoute(deps)
 	cfg := deps.cfg
 	db := deps.db
 	extensionRegistry := deps.extensionRegistry
@@ -48,7 +49,7 @@ func registerExtensionRoutes(deps *apiDeps) {
 	// Integration config routes.
 	api.GET("/extensions/events", extensionEventHandler.ListEvents)
 	// Instance extension catalog. Install/update/rollback are 501 stubs, human-only
-	// until instance-admin gating arrives.
+	// until instance-admin gating arrives with W1.3.
 	installedExtRepo := postgres.NewInstalledExtensionRepo(db)
 	// Signed Spark catalog: hourly refresh, ed25519-verified, last good copy kept.
 	// The pinned key can be replaced by the Spark instance setting catalog_public_key.
@@ -59,13 +60,13 @@ func registerExtensionRoutes(deps *apiDeps) {
 	extensionCatalog.OnRefresh = (&catalog.Enforcer{
 		Store: installedExtRepo, Journal: extensionPolicyRepo,
 		Notify: func(ctx context.Context, id, reason string, blocked bool) {
-			log.Printf("[extensions] catalog blocklist: %s blocked=%t reason=%q", id, blocked, reason)
+			slog.Info("[extensions] catalog blocklist", "extension", id, "blocked", blocked, "reason", reason)
 			if !blocked {
 				return
 			}
 			wsID, admins, aerr := instanceSettingRepo.InstanceAdminTargets(ctx)
 			if aerr != nil {
-				log.Printf("[extensions] blocklist notice: resolve admins: %v", aerr)
+				slog.Error("[extensions] blocklist notice: resolve admins failed", "error", aerr)
 				return
 			}
 			code := "notif.extension.blocked"
@@ -79,13 +80,13 @@ func registerExtensionRoutes(deps *apiDeps) {
 					Metadata: meta, MessageCode: &code, MessageParams: params,
 				}
 				if nerr := notificationRepo.CreateNotification(ctx, n); nerr != nil {
-					log.Printf("[extensions] blocklist notice for %s: %v", uid, nerr)
+					slog.Error("[extensions] blocklist notice failed", "user_id", uid, "error", nerr)
 				}
 			}
 		},
 		OnChange: func(ctx context.Context) {
 			if syncErr := externalRuntime.Sync(ctx); syncErr != nil {
-				log.Printf("[extensions] external runtime sync after blocklist: %v", syncErr)
+				slog.Warn("[extensions] external runtime sync after blocklist failed", "error", syncErr)
 			}
 		},
 		// Scoped (pinned) installs: their exact receipt is re-read every pass.
@@ -112,7 +113,7 @@ func registerExtensionRoutes(deps *apiDeps) {
 		Installed: postgres.NewInstalledExtensionRepo(db), Policy: extensionPolicyRepo,
 		OnChange: func(ctx context.Context) {
 			if syncErr := externalRuntime.Sync(ctx); syncErr != nil {
-				log.Printf("[extensions] external runtime sync after change: %v", syncErr)
+				slog.Warn("[extensions] external runtime sync after change failed", "error", syncErr)
 			}
 		},
 	}
@@ -136,7 +137,7 @@ func registerExtensionRoutes(deps *apiDeps) {
 		Store:     installedExtRepo, Journal: extensionPolicyRepo, RunnerVersions: installedExtRepo,
 		OnChange: func(ctx context.Context) {
 			if syncErr := externalRuntime.Sync(ctx); syncErr != nil {
-				log.Printf("[extensions] external runtime sync after catalog install: %v", syncErr)
+				slog.Warn("[extensions] external runtime sync after catalog install failed", "error", syncErr)
 			}
 		},
 	}
@@ -152,7 +153,9 @@ func registerExtensionRoutes(deps *apiDeps) {
 	api.POST("/extensions/repo/preview", extensionRepoInstallHandler.Preview, mw.RequireUserAuth())
 	api.GET("/extensions/updates", extensionRepoInstallHandler.Updates, mw.RequireUserAuth())
 	api.POST("/extensions/catalog/refresh", extensionRepoInstallHandler.RefreshCatalog, mw.RequireUserAuth())
+	api.POST("/extensions/catalog/sync-runner", handler.NewRunnerCatalogSyncHandler(extensionCatalog, cfg.Spark.RunnerCatalogSyncAgentID))
 	api.POST("/extensions/update-all", extensionRepoInstallHandler.UpdateAll, mw.RequireUserAuth())
+	api.POST("/extensions/agent-runner/adopt", extensionRepoInstallHandler.AdoptRunner, mw.RequireUserAuth())
 	api.POST("/extensions/:ext_id/update", extensionRepoInstallHandler.Update, mw.RequireUserAuth())
 	api.POST("/extensions/:ext_id/rollback", extensionRepoInstallHandler.Rollback, mw.RequireUserAuth())
 	// Repository -> catalog move and repository re-pin: plan writes nothing,
@@ -200,4 +203,19 @@ func registerExtensionRoutes(deps *apiDeps) {
 	api.POST("/ext/me/events/:delivery_id/redeliver", extensionEventReplayHandler.Redeliver)
 	api.PATCH("/integrations/:int_id", integrationHandler.Update, handler.DeprecatedAlias("/api/v1/workspaces/{ws}/extensions/{id}/settings"), rbac(mw.PermManageWebhooks))
 	api.DELETE("/integrations/:int_id", integrationHandler.Delete, handler.DeprecatedAlias("/api/v1/workspaces/{ws}/extensions/{id}"), rbac(mw.PermManageWebhooks))
+}
+
+func registerTokenLedgerBenchmarkRoute(deps *apiDeps) {
+	cfg := deps.cfg.RateLimit
+	rateLimit := mw.RateLimit(mw.RateLimitConfig{
+		Enabled:     cfg.Enabled,
+		RPM:         cfg.APIRPM,
+		Overrides:   cfg.APIRPMOverrides,
+		KeyFunc:     mw.RateLimitKeyByActor,
+		RedisClient: deps.sharedRedis,
+		Name:        "api",
+	})
+	// This route uses session JWT auth directly so every missing or invalid
+	// session receives the route's 403 response.
+	deps.v1.POST("/ext/tokenledger/benchmark-context", deps.extensionUIHandler.TokenLedgerBenchmarkContext, mw.RequireUserSession(deps.authService), rateLimit, deps.bodyWS)
 }

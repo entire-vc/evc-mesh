@@ -39,7 +39,8 @@ import (
 // used inside one module stays a local of that module.
 type apiDeps struct {
 	cfg                              *config.Config
-	db                               *sqlx.DB
+	db                               *sqlx.DB // systemDB: migrations, WorkspaceRLS, Prometheus collector, global tables, cross-workspace sweepers
+	tenantDB                         *sqlx.DB // tenant-scoped app-role pool (defaults to db when AppDSN is empty)
 	workspaceRepo                    *postgres.WorkspaceRepo
 	projectRepo                      *postgres.ProjectRepo
 	taskRepo                         *postgres.TaskRepo
@@ -118,6 +119,7 @@ type apiDeps struct {
 	agentWorkspaceGrantService       service.AgentWorkspaceGrantService
 	oauthRepo                        *postgres.OAuthRepo
 	oauthService                     service.OAuthService
+	userAPITokenService              *service.UserAPITokenService
 	chatSessionService               service.ChatSessionService
 	agentNotifyRedis                 *redis.Client
 	agentEventsRepo                  *postgres.AgentEventsRepo
@@ -211,6 +213,7 @@ type apiDeps struct {
 	extensionWorkspaceHandler        *handler.ExtensionWorkspaceHandler
 	extensionUIHandler               *handler.ExtensionUIHandler
 	runtimeHandler                   *handler.RuntimeHandler
+	runnerPrivateAdmissionHandler    *handler.RunnerPrivateAdmissionHandler
 	userRuntimeHandler               *handler.UserRuntimeHandler
 	chatAgentPickerHandler           *handler.ChatAgentPickerHandler
 	chatAttachmentHandler            *handler.ChatAttachmentHandler
@@ -283,9 +286,23 @@ type apiDeps struct {
 	cancelOutbox                     context.CancelFunc
 	outboxDone                       chan struct{}
 
+	telemetryShutdown func(context.Context) error
+
 	// exitFns run when main returns, last registered first, in place of
 	// the defers main() used to hold before it was split into modules.
 	exitFns []func()
+}
+
+// TenantDB returns the tenant-scoped database pool when configured, or falls
+// back to the primary system pool (db) when single-pool mode is active.
+func (d *apiDeps) TenantDB() *sqlx.DB {
+	if d == nil {
+		return nil
+	}
+	if d.tenantDB != nil {
+		return d.tenantDB
+	}
+	return d.db
 }
 
 // atExit registers fn to run when main returns. It replaces a defer that

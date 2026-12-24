@@ -5,6 +5,7 @@ import {
   Navigate,
   Route,
   RouterProvider,
+  useLocation,
   useParams,
 } from "react-router";
 import { AppLayout } from "@/components/layout/app-layout";
@@ -16,6 +17,7 @@ import { AuthLoadingSkeleton } from "@/components/layout/auth-loading-skeleton";
 import { useTranslation } from "react-i18next";
 import { useLanguageSync } from "@/i18n/use-language-sync";
 import { miscT } from "@/lib/misc-t";
+import { useWorkspaceStore } from "@/stores/workspace";
 
 // Everything below is route-split: none of it should ship in the JS that
 // /login or /register load before first paint (perf·Б1, fleet-epic
@@ -24,6 +26,9 @@ import { miscT } from "@/lib/misc-t";
 // React.lazy only resolves a default export.
 const AcceptInvitePage = lazy(() =>
   import("@/pages/accept-invite").then((m) => ({ default: m.AcceptInvitePage })),
+);
+const DeviceConnectPage = lazy(() =>
+  import("@/pages/device-connect").then((m) => ({ default: m.DeviceConnectPage })),
 );
 const OAuthConsentPage = lazy(() =>
   import("@/pages/oauth-consent").then((m) => ({ default: m.OAuthConsentPage })),
@@ -163,6 +168,15 @@ export function ConnectedAppsRedirect() {
   return <Navigate to={`/w/${wsSlug}/me#app-access`} replace />;
 }
 
+export function MeRedirect() {
+  const location = useLocation();
+  const currentSlug = useWorkspaceStore((s) => s.currentWorkspace?.slug);
+  const firstSlug = useWorkspaceStore((s) => s.workspaces[0]?.slug);
+  const slug = currentSlug ?? firstSlug;
+  if (!slug) return <Navigate to="/" replace />;
+  return <Navigate to={`/w/${slug}/me${location.hash}`} replace />;
+}
+
 function LazyPage({ children }: { children: ReactNode }) {
   return <Suspense fallback={<PageSkeleton />}>{children}</Suspense>;
 }
@@ -227,10 +241,18 @@ const router = createBrowserRouter(
           </LazyPage>
         }
       />
-      {/* OAuth consent for external MCP clients. Outside AppLayout on purpose: it
-          is a standalone decision page (no sidebar, no workspace context) and
-          guards its own sign-in. NOT under /oauth/* — that prefix is routed to
-          the API, past this SPA. */}
+      {/* Device Authorization Flow (/connect) and OAuth consent (/connect/consent).
+          Outside AppLayout on purpose: standalone decision pages (no sidebar, no
+          workspace context) that guard their own sign-in. NOT under /oauth/* —
+          that prefix is routed to the API, past this SPA. */}
+      <Route
+        path="/connect"
+        element={
+          <LazyPage>
+            <DeviceConnectPage />
+          </LazyPage>
+        }
+      />
       <Route
         path="/connect/consent"
         element={
@@ -568,6 +590,7 @@ const router = createBrowserRouter(
             </LazyPage>
           }
         />
+        <Route path="me" element={<MeRedirect />} />
         <Route
           path="t/:taskId"
           element={

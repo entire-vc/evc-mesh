@@ -1,7 +1,7 @@
 // Editing this file does not redeploy prod, and that is deliberate.
 //
 // `deploy-backend.yml` used to trigger on `internal/**` with no exclusion, so a
-// merge touching only this file redeployed the backend — a PR did exactly
+// merge touching only this file redeployed the backend — PR #407 did exactly
 // that (deploy run 30339003119; /api/version moved 5d2cda8 -> ba7deae). The
 // binary was identical either side of it, because the Go toolchain never
 // compiles `_test.go` into a non-test build. The deploy changed nothing and
@@ -1581,7 +1581,7 @@ func TestTagOverlapRatio(t *testing.T) {
 
 func TestIsGenericTag(t *testing.T) {
 	generic := []string{
-		"kind:incident", "kind:decision", "owner:beth", "project:spark",
+		"kind:incident", "kind:decision", "owner:bill", "project:app-one",
 		"phase:execute", "fleet", "infra", "bug", "feature", "wip", "p0", "p2",
 	}
 	for _, tag := range generic {
@@ -1597,7 +1597,7 @@ func TestIsGenericTag(t *testing.T) {
 }
 
 func TestFilterSemanticTags(t *testing.T) {
-	in := []string{"kind:incident", "owner:liam", "project:mesh-dev", "auth-migration", "postgres-upgrade"}
+	in := []string{"kind:incident", "owner:liam", "project:app-main", "auth-migration", "postgres-upgrade"}
 	got := filterSemanticTags(in)
 	assert.Equal(t, []string{"auth-migration", "postgres-upgrade"}, got)
 
@@ -1965,29 +1965,42 @@ var _ repository.ProjectRepository = (*mockProjectRepo)(nil)
 // ---------------------------------------------------------------------------
 
 func TestResolveProjectSlug(t *testing.T) {
+	t.Run("unset env fails closed", func(t *testing.T) {
+		t.Setenv("MESH_PROJECT_SLUG_ALIASES", "")
+		_, ok := resolveProjectSlug([]string{"project:app-main"})
+		assert.False(t, ok)
+	})
+	t.Run("malformed env fails closed", func(t *testing.T) {
+		t.Setenv("MESH_PROJECT_SLUG_ALIASES", "not-an-equals-pair")
+		_, ok := resolveProjectSlug([]string{"project:app-main"})
+		assert.False(t, ok)
+	})
+
+	t.Setenv("MESH_PROJECT_SLUG_ALIASES", "app-main=app-main,app=app-main,acme-app=app-main,service-b=service-b,acme-b=service-b,bot=bot-svc,bot-svc=bot-svc")
+
 	t.Run("canonical slug resolves", func(t *testing.T) {
-		slug, ok := resolveProjectSlug([]string{"kind:decision", "project:mesh-dev"})
+		slug, ok := resolveProjectSlug([]string{"kind:decision", "project:app-main"})
 		require.True(t, ok)
-		assert.Equal(t, "mesh-dev", slug)
+		assert.Equal(t, "app-main", slug)
 	})
-	t.Run("alias mesh resolves to mesh-dev", func(t *testing.T) {
-		slug, ok := resolveProjectSlug([]string{"project:mesh", "kind:fact"})
+	t.Run("alias app resolves to app-main", func(t *testing.T) {
+		slug, ok := resolveProjectSlug([]string{"project:app", "kind:fact"})
 		require.True(t, ok)
-		assert.Equal(t, "mesh-dev", slug)
+		assert.Equal(t, "app-main", slug)
 	})
-	t.Run("alias evc-mesh resolves to mesh-dev", func(t *testing.T) {
-		slug, ok := resolveProjectSlug([]string{"project:evc-mesh"})
+	t.Run("alias acme-app resolves to app-main", func(t *testing.T) {
+		slug, ok := resolveProjectSlug([]string{"project:acme-app"})
 		require.True(t, ok)
-		assert.Equal(t, "mesh-dev", slug)
+		assert.Equal(t, "app-main", slug)
 	})
 	t.Run("two aliases for same project count as one", func(t *testing.T) {
-		// project:mesh and project:evc-mesh both map to mesh-dev → unique → resolves
-		slug, ok := resolveProjectSlug([]string{"project:mesh", "project:evc-mesh"})
+		// project:app and project:acme-app both map to app-main → unique → resolves
+		slug, ok := resolveProjectSlug([]string{"project:app", "project:acme-app"})
 		require.True(t, ok)
-		assert.Equal(t, "mesh-dev", slug)
+		assert.Equal(t, "app-main", slug)
 	})
 	t.Run("two distinct projects → no resolve", func(t *testing.T) {
-		_, ok := resolveProjectSlug([]string{"project:mesh-dev", "project:spark"})
+		_, ok := resolveProjectSlug([]string{"project:app-main", "project:service-b"})
 		assert.False(t, ok)
 	})
 	t.Run("unknown slug → no resolve", func(t *testing.T) {
@@ -1998,15 +2011,15 @@ func TestResolveProjectSlug(t *testing.T) {
 		_, ok := resolveProjectSlug([]string{"kind:decision", "owner:robin"})
 		assert.False(t, ok)
 	})
-	t.Run("evc-spark alias resolves to spark", func(t *testing.T) {
-		slug, ok := resolveProjectSlug([]string{"project:evc-spark"})
+	t.Run("acme-b alias resolves to service-b", func(t *testing.T) {
+		slug, ok := resolveProjectSlug([]string{"project:acme-b"})
 		require.True(t, ok)
-		assert.Equal(t, "spark", slug)
+		assert.Equal(t, "service-b", slug)
 	})
-	t.Run("tgbot alias resolves to tg-bot", func(t *testing.T) {
-		slug, ok := resolveProjectSlug([]string{"project:tgbot"})
+	t.Run("bot alias resolves to bot-svc", func(t *testing.T) {
+		slug, ok := resolveProjectSlug([]string{"project:bot"})
 		require.True(t, ok)
-		assert.Equal(t, "tg-bot", slug)
+		assert.Equal(t, "bot-svc", slug)
 	})
 }
 
@@ -2018,7 +2031,8 @@ func TestRemember_SlugResolution(t *testing.T) {
 	wsID := uuid.New()
 	projID := uuid.New()
 
-	t.Run("sets project_id from project:mesh tag on scope=project", func(t *testing.T) {
+	t.Run("sets project_id from project:app tag on scope=project", func(t *testing.T) {
+		t.Setenv("MESH_PROJECT_SLUG_ALIASES", "app-main=app-main,app=app-main,service-b=service-b")
 		var upserted *domain.Memory
 		memRepo := &mockMemoryRepo{
 			upsertFn: func(_ context.Context, m *domain.Memory) error {
@@ -2028,7 +2042,7 @@ func TestRemember_SlugResolution(t *testing.T) {
 		}
 		projRepo := &mockProjectRepo{
 			getBySlugFn: func(_ context.Context, wsID uuid.UUID, slug string) (*domain.Project, error) {
-				if slug == "mesh-dev" {
+				if slug == "app-main" {
 					return &domain.Project{ID: projID}, nil
 				}
 				return nil, nil
@@ -2038,10 +2052,10 @@ func TestRemember_SlugResolution(t *testing.T) {
 
 		mem := &domain.Memory{
 			WorkspaceID: wsID,
-			Key:         "checkpoint-mesh",
+			Key:         "checkpoint-app",
 			Content:     "session end",
 			Scope:       domain.ScopeProject,
-			Tags:        []string{"kind:session-checkpoint", "project:mesh", "owner:gary"},
+			Tags:        []string{"kind:session-checkpoint", "project:app", "owner:gary"},
 		}
 		_, err := svc.Remember(context.Background(), mem, domain.MemoryWriteIntent{})
 		require.NoError(t, err)
@@ -2055,7 +2069,8 @@ func TestRemember_SlugResolution(t *testing.T) {
 	// exactly this shape (a workspace-wide record incoherently carrying a
 	// project_id) before this fix, because the old code ran resolveProjectSlug
 	// unconditionally regardless of the memory's declared scope.
-	t.Run("does NOT set project_id from project:mesh tag on scope=workspace", func(t *testing.T) {
+	t.Run("does NOT set project_id from project:app tag on scope=workspace", func(t *testing.T) {
+		t.Setenv("MESH_PROJECT_SLUG_ALIASES", "app-main=app-main,app=app-main")
 		var upserted *domain.Memory
 		memRepo := &mockMemoryRepo{
 			upsertFn: func(_ context.Context, m *domain.Memory) error {
@@ -2065,7 +2080,7 @@ func TestRemember_SlugResolution(t *testing.T) {
 		}
 		projRepo := &mockProjectRepo{
 			getBySlugFn: func(_ context.Context, wsID uuid.UUID, slug string) (*domain.Project, error) {
-				if slug == "mesh-dev" {
+				if slug == "app-main" {
 					return &domain.Project{ID: projID}, nil
 				}
 				return nil, nil
@@ -2075,10 +2090,10 @@ func TestRemember_SlugResolution(t *testing.T) {
 
 		mem := &domain.Memory{
 			WorkspaceID: wsID,
-			Key:         "checkpoint-mesh-ws",
+			Key:         "checkpoint-app-ws",
 			Content:     "session end",
 			Scope:       domain.ScopeWorkspace,
-			Tags:        []string{"kind:session-checkpoint", "project:mesh", "owner:gary"},
+			Tags:        []string{"kind:session-checkpoint", "project:app", "owner:gary"},
 		}
 		_, err := svc.Remember(context.Background(), mem, domain.MemoryWriteIntent{})
 		require.NoError(t, err)
@@ -2087,7 +2102,8 @@ func TestRemember_SlugResolution(t *testing.T) {
 
 	// Same guard for scope=agent — the resolver must be a strict project-scope
 	// opt-in, not project-scope-or-anything-without-an-explicit-project_id.
-	t.Run("does NOT set project_id from project:mesh tag on scope=agent", func(t *testing.T) {
+	t.Run("does NOT set project_id from project:app tag on scope=agent", func(t *testing.T) {
+		t.Setenv("MESH_PROJECT_SLUG_ALIASES", "app-main=app-main,app=app-main")
 		var upserted *domain.Memory
 		memRepo := &mockMemoryRepo{
 			upsertFn: func(_ context.Context, m *domain.Memory) error {
@@ -2097,7 +2113,7 @@ func TestRemember_SlugResolution(t *testing.T) {
 		}
 		projRepo := &mockProjectRepo{
 			getBySlugFn: func(_ context.Context, wsID uuid.UUID, slug string) (*domain.Project, error) {
-				if slug == "mesh-dev" {
+				if slug == "app-main" {
 					return &domain.Project{ID: projID}, nil
 				}
 				return nil, nil
@@ -2109,10 +2125,10 @@ func TestRemember_SlugResolution(t *testing.T) {
 		mem := &domain.Memory{
 			WorkspaceID: wsID,
 			AgentID:     &agentID,
-			Key:         "checkpoint-mesh-agent",
+			Key:         "checkpoint-app-agent",
 			Content:     "session end",
 			Scope:       domain.ScopeAgent,
-			Tags:        []string{"kind:session-checkpoint", "project:mesh", "owner:gary"},
+			Tags:        []string{"kind:session-checkpoint", "project:app", "owner:gary"},
 		}
 		_, err := svc.Remember(context.Background(), mem, domain.MemoryWriteIntent{})
 		require.NoError(t, err)
@@ -2183,7 +2199,7 @@ func TestRemember_SlugResolution(t *testing.T) {
 			Key:         "cross-project",
 			Content:     "content",
 			Scope:       domain.ScopeWorkspace,
-			Tags:        []string{"project:mesh-dev", "project:spark"},
+			Tags:        []string{"project:app-main", "project:service-b"},
 		}
 		_, err := svc.Remember(context.Background(), mem, domain.MemoryWriteIntent{})
 		require.NoError(t, err)
@@ -2210,7 +2226,7 @@ func TestRemember_SlugResolution(t *testing.T) {
 			Key:         "missing-project",
 			Content:     "content",
 			Scope:       domain.ScopeWorkspace,
-			Tags:        []string{"project:mesh-dev"},
+			Tags:        []string{"project:app-main"},
 		}
 		_, err := svc.Remember(context.Background(), mem, domain.MemoryWriteIntent{})
 		require.NoError(t, err)
@@ -2226,7 +2242,7 @@ func TestRemember_SlugResolution(t *testing.T) {
 // tag path; this covers the new fallback added alongside it — inferring
 // project_id from the source task when the write carries source_task_id but
 // no resolvable project tag. This is the dominant real-world shape: the MCP
-// client's active-task auto-populate (evc-mesh-mcp#44) stamps source_task_id,
+// client's active-task auto-populate (mesh-mcp#44) stamps source_task_id,
 // not a project:<slug> tag.
 // ---------------------------------------------------------------------------
 
@@ -2266,6 +2282,7 @@ func TestRemember_SourceTaskIDProjectInference(t *testing.T) {
 	})
 
 	t.Run("tag resolution takes priority over source_task_id", func(t *testing.T) {
+		t.Setenv("MESH_PROJECT_SLUG_ALIASES", "app-main=app-main,app=app-main")
 		tagProjID := uuid.New()
 		var upserted *domain.Memory
 		memRepo := &mockMemoryRepo{
@@ -2276,7 +2293,7 @@ func TestRemember_SourceTaskIDProjectInference(t *testing.T) {
 		}
 		projRepo := &mockProjectRepo{
 			getBySlugFn: func(_ context.Context, _ uuid.UUID, slug string) (*domain.Project, error) {
-				if slug == "mesh-dev" {
+				if slug == "app-main" {
 					return &domain.Project{ID: tagProjID}, nil
 				}
 				return nil, nil
@@ -2299,7 +2316,7 @@ func TestRemember_SourceTaskIDProjectInference(t *testing.T) {
 			Key:          "checkpoint-both-signals",
 			Content:      "session end",
 			Scope:        domain.ScopeProject,
-			Tags:         []string{"project:mesh", "kind:session-checkpoint"},
+			Tags:         []string{"project:app", "kind:session-checkpoint"},
 			SourceTaskID: &taskID,
 		}
 		_, err := svc.Remember(context.Background(), mem, domain.MemoryWriteIntent{})
@@ -2424,10 +2441,11 @@ func TestRemember_SourceTaskIDProjectInference(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestResolveProjectSlugForTags_MatchesUnexported(t *testing.T) {
+	t.Setenv("MESH_PROJECT_SLUG_ALIASES", "app-main=app-main,app=app-main,acme-app=app-main,service-b=service-b")
 	cases := [][]string{
-		{"project:mesh"},
-		{"project:evc-mesh", "kind:fact"},
-		{"project:mesh-dev", "project:spark"},
+		{"project:app"},
+		{"project:acme-app", "kind:fact"},
+		{"project:app-main", "project:service-b"},
 		{"project:nonexistent"},
 		{"owner:robin"},
 	}
@@ -3075,7 +3093,7 @@ func TestSetProjectKnowledge_Amendment4_CanonicalSupersede(t *testing.T) {
 					{
 						ID:              genericOnlyID,
 						WorkspaceID:     wsID,
-						Tags:            []string{"kind:fact", "project:mesh-dev", "owner:liam"},
+						Tags:            []string{"kind:fact", "project:app-main", "owner:liam"},
 						ImportanceScore: 0.3,
 						Archived:        false,
 					},
@@ -3098,7 +3116,7 @@ func TestSetProjectKnowledge_Amendment4_CanonicalSupersede(t *testing.T) {
 			ProjectID:   projID,
 			Key:         "generic-only-test",
 			Value:       "A canonical fact.",
-			Tags:        []string{"kind:fact", "project:mesh-dev"},
+			Tags:        []string{"kind:fact", "project:app-main"},
 		}
 		_, _, err := svc.SetProjectKnowledge(context.Background(), input)
 		require.NoError(t, err)
@@ -4434,7 +4452,7 @@ func TestRecall_EmbedSemaphoreTimeoutIncrementsCounter(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// B2 key+tags-per-chunk prefix fix (an internal ticket measurement)
+// B2 key+tags-per-chunk prefix fix (an internal ticket measurement, task e11fe15e)
 // ---------------------------------------------------------------------------
 
 // capturingPrefixEmbedder records every text handed to EmbedBatch/Embed, across calls,
@@ -4526,7 +4544,7 @@ func longCyrillicText(repeats int) string {
 }
 
 // TestEmbedChunked_NonASCIIContent_ByteOffsetsMatchContentSlices is AC2 of the B2 fix
-// chunk_start/chunk_end must remain BYTE offsets into content alone
+// (task e11fe15e): chunk_start/chunk_end must remain BYTE offsets into content alone
 // (ADR-0002) and stay internally consistent — in particular the last chunk must reach
 // content's end — now that chunking runs on content alone instead of the composite
 // key+content+tags string. This is deliberately a non-ASCII fixture: on ASCII content,

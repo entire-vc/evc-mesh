@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"regexp"
 	"time"
 
@@ -270,6 +270,10 @@ func (s *ruleService) GetEffective(ctx context.Context, ruleCtx RuleContext) ([]
 
 // Evaluate runs effective rules through evaluators and returns violations.
 func (s *ruleService) Evaluate(ctx context.Context, input EvaluateInput) ([]domain.RuleViolation, error) {
+	return s.evaluate(ctx, input, false)
+}
+
+func (s *ruleService) evaluate(ctx context.Context, input EvaluateInput, failClosed bool) ([]domain.RuleViolation, error) {
 	ruleCtx := RuleContext{
 		WorkspaceID: input.WorkspaceID,
 		ActorID:     input.ActorID,
@@ -303,13 +307,19 @@ func (s *ruleService) Evaluate(ctx context.Context, input EvaluateInput) ([]doma
 
 		evaluator, ok := evaluatorRegistry[rule.RuleType]
 		if !ok {
+			if failClosed {
+				return nil, fmt.Errorf("unknown evaluator for rule %s", rule.RuleType)
+			}
 			// Unknown rule type — skip silently (forward compat).
 			continue
 		}
 
 		violation, err := evaluator(ctx, rule, input, deps)
 		if err != nil {
-			log.Printf("[rules] WARNING: evaluator %s failed for rule %s: %v", rule.RuleType, rule.ID, err)
+			if failClosed {
+				return nil, fmt.Errorf("evaluate rule %s: %w", rule.ID, err)
+			}
+			slog.Warn("rules: evaluator failed", "rule_type", rule.RuleType, "rule_id", rule.ID, "error", err)
 			continue
 		}
 		if violation != nil {
@@ -447,6 +457,6 @@ func (s *ruleService) logActivity(ctx context.Context, workspaceID, entityID uui
 		CreatedAt:   time.Now(),
 	}
 	if err := s.activityRepo.Create(ctx, entry); err != nil {
-		log.Printf("[activity] WARNING: failed to log %s for rule %s: %v", action, entityID, err)
+		slog.Warn("activity log failed", "entity_type", "rule", "action", action, "rule_id", entityID, "error", err)
 	}
 }

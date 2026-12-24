@@ -212,6 +212,7 @@ services:
       MESH_TRUSTED_PROXIES: ${MESH_TRUSTED_PROXIES:-}
       MESH_SPARK_ENABLED: ${MESH_SPARK_ENABLED:-false}
       MESH_SPARK_URL: ${MESH_SPARK_URL:-}
+      MESH_RUNNER_CATALOG_SYNC_AGENT_ID: ${MESH_RUNNER_CATALOG_SYNC_AGENT_ID:-}
       # Web Push. An empty public or private key disables browser push —
       # NewPushService logs it once and every send becomes a no-op. SUBJECT is
       # the VAPID JWT "sub" claim; push services reject a token without one.

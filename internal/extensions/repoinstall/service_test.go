@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
+	"github.com/entire-vc/evc-mesh/internal/extensions"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
@@ -435,10 +436,27 @@ func TestBranchHeadUpdate(t *testing.T) {
 	assert.Equal(t, "bbb333", row.CommitSHA, "branch head commit picked up")
 }
 
+// This Mesh provides extension API 1.1: ranges written before the minor
+// existed keep matching, ">=1.1 <2" matches, a higher minor or major does not.
 func TestMeshAPICompatible(t *testing.T) {
-	for expr, want := range map[string]bool{">=1": true, "1": true, "=1": true, ">=2": false, ">=1 <2": true, ">1": false, "<=1": true, "x": false, "": false} {
-		assert.Equal(t, want, MeshAPICompatible(expr, 1), expr)
+	require.Equal(t, "1.1", extensions.ExtensionsAPIFull)
+	for expr, want := range map[string]bool{
+		">=1": true, "1": true, "=1": true, ">=2": false, ">=1 <2": true, ">1": false, "<=1": true, "x": false, "": false,
+		">=1.1 <2": true, ">=1.1": true, "=1.1": true, ">=1.2": false, "<1.1": false, "=1.0": false,
+	} {
+		assert.Equal(t, want, MeshAPICompatibleHere(expr), expr)
 	}
+}
+
+// A repo manifest that needs mesh_api >=1.1 installs on 1.1; one that needs
+// 1.2 is refused as incompatible, naming the version this Mesh provides.
+func TestValidateManifest_MeshAPIMinor(t *testing.T) {
+	_, err := ValidateManifest([]byte(manifestJSON(t, func(m map[string]any) { m["mesh_api"] = ">=1.1 <2" })))
+	require.NoError(t, err)
+	_, err = ValidateManifest([]byte(manifestJSON(t, func(m map[string]any) { m["mesh_api"] = ">=1.2 <2" })))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "incompatible")
+	assert.Contains(t, err.Error(), "provides 1.1")
 }
 
 func TestParseURL(t *testing.T) {
@@ -450,7 +468,7 @@ func TestParseURL(t *testing.T) {
 	s, err := c.ParseURL("https://github.com/o/r.git")
 	require.NoError(t, err)
 	assert.Equal(t, ProviderGitHub, s.Provider)
-	s, err = c.ParseURL("https://gitlab.example.invalid/entire-vc/sub/hello/")
+	s, err = c.ParseURL("https://git.example.invalid/entire-vc/sub/hello/")
 	require.NoError(t, err)
 	assert.Equal(t, "entire-vc/sub/hello", s.Path)
 }

@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -57,17 +57,17 @@ func startRecurringScheduler(deps *apiDeps) {
 				count, err := recurringService.RunDue(ctx)
 				cancel()
 				if err != nil {
-					log.Printf("[scheduler] ERROR running due schedules: %v", err)
+					slog.Error("[scheduler] error running due schedules", "error", err)
 				} else if count > 0 {
-					log.Printf("[scheduler] Created %d recurring task instances", count)
+					slog.Info("[scheduler] created recurring task instances", "count", count)
 				}
 			case <-schedulerShutdownCh:
-				log.Println("[scheduler] Shutting down")
+				slog.Info("[scheduler] shutting down")
 				return
 			}
 		}
 	}()
-	log.Println("Recurring task scheduler started (60s interval)")
+	slog.Info("Recurring task scheduler started", "interval", "60s")
 
 	deps.schedulerShutdownCh = schedulerShutdownCh
 	deps.cancelOutbox = cancelOutbox

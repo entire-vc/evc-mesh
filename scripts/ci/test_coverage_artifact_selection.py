@@ -69,7 +69,16 @@ class SelectionManifest(unittest.TestCase):
         (cls.repo / 'a/a.go').write_text('package a\n\nfunc Double(n int) int { return n + n }\n', encoding='utf-8')
         subprocess.run(['git', 'commit', '-qam', 'change a'], cwd=cls.repo, check=True, capture_output=True)
         cls.head = sh(cls.repo, 'git', 'rev-parse', 'HEAD').stdout.strip()
-        cls.env = {**os.environ, 'CI_COMMIT_SHA': cls.head, 'CI_PIPELINE_ID': '7', 'PYTHONDONTWRITEBYTECODE': '1'}
+        # These tiny synthetic packages finish much faster than the production
+        # watchdog's ten-second polling interval. Keep the same real watchdog
+        # and a one-second interval for the integration fixture only.
+        cls.env = {
+            **os.environ,
+            'CI_COMMIT_SHA': cls.head,
+            'CI_PIPELINE_ID': '7',
+            'PYTHONDONTWRITEBYTECODE': '1',
+            'POLL_SECONDS': '1',
+        }
 
     @classmethod
     def tearDownClass(cls):

@@ -1,10 +1,11 @@
-# Extensions API
+# Extensions API (W1.11)
 
-This document defines the extension API contract; availability depends on the deployed version.
-
-This document describes the JSON contract for instance, workspace, and project
-extension routes. Keep clients compatible with the documented response schemas
-and stable error codes when these routes evolve.
+Contract for the extensions routes. **Status: implemented** — every route below
+is registered in `cmd/api/main.go` and covered by a contract test in `cmd/api`
+(`extension_routes_test.go`, `extension_instance_routes_test.go`,
+`extension_workspace_routes_test.go`, `extension_project_routes_test.go`). The
+response schemas are the shape the UI (W2.1, W2.3) builds against. A change to a
+schema is announced to the UI owner before it ships.
 
 Building your own extension? Start with the
 [Extension Developer Guide](developer-guide.md): manifest, permissions, events,
@@ -170,14 +171,15 @@ still govern: see `status.source`).
 | `GET /extensions` | any authenticated | – | `200 { "extensions": [ExtensionSummary] }` — installed and builtin, ordered by id |
 | `GET /extensions/catalog` | any authenticated | – | `200 { "extensions": [ExtensionSummary], "catalog": { available, fetched_at?, error? } }` — the signed Spark catalog joined with what is installed, one row per id. A catalog record with `runtime: "builtin"` is the code shipped with Mesh under the same id: it never adds a second row, and a record this build does not carry is left out. An installed row carries `page_url` of its catalog record; a repo install whose id the catalog lists carries `id_conflict: "catalog"` |
 | `GET /extensions/manifest-schema` | any authenticated | – | `200` JSON Schema (`application/schema+json`), the current manifest schema |
-| `GET /extensions/{id}/instance-settings` | instance admin | – | `200` settings object; secret values are masked |
-| `PUT /extensions/{id}/instance-settings` | instance admin | settings object | `200` settings object; a masked secret value preserves the stored secret |
+| `GET /extensions/{id}/instance-settings` | instance admin | – | owned by W1.3, not defined here |
+| `PUT /extensions/{id}/instance-settings` | instance admin | – | owned by W1.3, not defined here |
 | `POST /extensions/install` | instance admin | `{ "source": "repo", "repo_url", "ref", "auth_token"? }` | `201 { extension_id, version, source, trust_level: "custom", repo_url, repo_ref, commit_sha }`. `400` `extension_builtin_runtime` / `extension_incompatible` / `extension_manifest_invalid`, `409` `extension_id_conflict` (the id is installed, listed in the Spark catalog or shipped with Mesh: one extension, one id), `403`/`404`/`502` `extension_repo_unavailable`. The token is stored encrypted and never returned |
 | `POST /extensions/install` (catalog) | instance admin | `{ "source": "catalog", "id", "version"? }` | `201 { extension_id, version, source: "catalog", trust_level, commit_sha, artifact_sha256, catalog_scope }`. Without `version`: the default catalogue's latest (`catalog_scope: "default"`). With `version`: exactly that release from Spark's exact receipt, also for an id the default catalogue does not list (`catalog_scope: "scoped"`, pinned). See [Installing an exact version](#installing-and-updating-an-exact-version-scoped-releases) |
 | `POST /extensions/repo/refs` | instance admin | `{ repo_url, auth_token? }` | `200 { tags: [{name, sha}], branches: [{name, sha}] }` |
 | `POST /extensions/repo/preview` | instance admin | as install | `200` manifest, `capabilities`, `compatible`, `commit_sha`, `trust_level: "custom"`, `warning`; installs nothing |
-| `GET /extensions/updates` | instance admin | – | `200 { updates: [{extension_id, current_*, latest_*, update_available, new_capabilities, needs_consent, pending, can_rollback, catalog_scope?, error?}] }`. A row with `catalog_scope: "scoped"` is pinned: it is never offered the default catalogue's latest |
+| `GET /extensions/updates` | instance admin | Optional `extension`, `target_version`, `expected_target_commit_sha` together | `200 { updates: [{extension_id, current_*, latest_*, update_available, new_capabilities, needs_consent, pending, can_rollback, catalog_scope?, error?}] }` for the latest releases. A row with `catalog_scope: "scoped"` is pinned to its release. An exact selection returns `200 { selected_target: {...} }` |
 | `POST /extensions/{id}/update` | instance admin | `{ consent_commit_sha?, target_version?, expected_target_commit_sha?, target_scope? }` | `200 { outcome: updated \| up_to_date \| pending_consent \| adopted, ... }`. An update that adds permissions stays `pending_consent` until `consent_commit_sha` names that commit. `target_version` + `expected_target_commit_sha` choose a release: from the default catalogue (`target_scope` absent or `"default"`; a pinned install becomes unpinned) or from Spark's exact receipt (`target_scope: "scoped"`; the install stays or becomes pinned). `agent-runner` only: a default-catalogue `target_version` no newer than the Runner its controllers run is `409 extension_runner_ahead`, except when every controller reports exactly that version: then the row adopts it (`adopted`, moved and journaled as an update, the runtime is not touched) |
+| `POST /extensions/agent-runner/adopt` | instance admin | Exact predecessor and target from `selected_target` | `200 { outcome: adopted, version, commit_sha, artifact_sha256, previous_snapshot, ... }`. See [Adopting the running Agent Runner](#adopting-the-running-agent-runner) |
 | `POST /extensions/update-all` | instance admin | – | `200 { results: [...] }`, same shape per extension |
 | `POST /extensions/{id}/rollback` | instance admin | – | `200` the version before the last update; `409` when there is none |
 | `DELETE /extensions/{id}` | instance admin | – | `200 { extension_id, version, source, connections_disabled, tokens_revoked, data_kept: true }`. `404` not installed, `409` built-in (switch it off instead) or theme (`DELETE /instance/themes/{id}`). See [Uninstalling an extension](#uninstalling-an-extension) |
@@ -190,6 +192,64 @@ For a tag `ref` the updates check also offers a newer semver tag; for a branch i
 compares the head with the installed `commit_sha`. With the instance auto-update
 flag on, a background pass every 30 minutes applies updates that add no
 permissions; the others wait for consent.
+
+### Checking a pinned catalog update
+
+`GET /api/v1/extensions/updates?extension=<id>&target_version=<x.y.z>&expected_target_commit_sha=<sha>`
+checks one default-catalogue release for an instance administrator, including
+an eligible release older than Latest. Supply each parameter once. Use an
+exact `x.y.z` version and a 40-character lowercase hexadecimal commit SHA.
+Partial, repeated or invalid selections return `400`. Omitting all three
+parameters returns the usual `updates` list.
+
+The `selected_target` object contains these fields.
+
+| Fields | Meaning |
+|---|---|
+| `extension_id`, `current_version`, `current_commit`, `pending` | Canonical installed row. `pending` describes its private admission transition state. |
+| `version`, `commit_sha`, `artifact_sha256` | The selected release identity and digest from the verified default catalogue, matched against Spark's fresh signed receipt. |
+| `metadata_step` | `post` means the target passes pinned POST admission, including the Runner version floor and adoption rules. `already` means the installed row matches the verified version, commit and digest. |
+| `needs_consent`, `new_capabilities` | The permissions added by this target. For `post`, send the selected `commit_sha` as `consent_commit_sha` in the update POST when consent is required. For `already`, these fields are `false` and `[]`. |
+
+Admission errors use the update POST's status and error codes, including
+`409` for a commit mismatch, `422 manifest_invalid` for a release Spark no
+longer offers, and `502 extension_catalog_receipt_invalid` for a receipt that fails
+verification. This read-only GET reads the current row, the verified catalogue
+copy and the signed receipt. A later POST checks admission again and verifies
+the artifact before saving the update.
+
+### Adopting the running Agent Runner
+
+Use `POST /api/v1/extensions/agent-runner/adopt` when the installed default-catalog
+row trails the version already running on its controllers. Copy these values
+from the `selected_target` preview.
+
+| POST field | Preview field |
+|---|---|
+| `expected_current_version` | `current_version` |
+| `expected_current_commit_sha` | `current_commit` |
+| `target_version` | `version` |
+| `expected_target_commit_sha` | `commit_sha` |
+| `expected_target_artifact_sha256` | `artifact_sha256` |
+| `consent_commit_sha` | `commit_sha` when approving added capabilities |
+
+The server checks the signed default catalog, signed exact receipt and
+downloaded artifact. At the metadata write it compares the expected predecessor
+and requires a fresh report of the exact target from every enabled controller
+in the latest enabled runtime catalogs. Each report must be `applied`, with
+no emergency pause, and come from the configured active reporter grant with its
+current fingerprint. It must match the runtime revision and digest and be
+within the controller's heartbeat window. An invalid or concurrently changing
+report or reporter grant, mixed versions or a changed predecessor returns
+`409`. Added capabilities without exact commit consent return
+`409 consent_required`. An artifact digest mismatch returns
+`422 extension_artifact_digest_mismatch`. These refusals leave the metadata,
+rollback snapshot and journal intact.
+
+On `200`, `previous_snapshot` contains the `version`, `commit_sha`,
+`artifact_sha256` and sealed `digest` of the saved predecessor. The new row,
+snapshot and adoption journal entry commit together. The standard rollback
+endpoint restores the snapshot when its existing admission checks pass.
 
 ### Uninstalling an extension
 
@@ -375,7 +435,7 @@ with the from/to version, commit, source and token change; read it with
 `GET /extensions/instance/journal`. A repository token never appears in an
 answer, the journal or the log.
 
-`GET /extensions/events` (event catalog) is unchanged.
+`GET /extensions/events` (event catalog, W1.10a) is unchanged.
 
 ## Workspace routes
 
@@ -548,7 +608,7 @@ into with the one its binding names (`repo_path` for GitLab, `repo` for GitHub;
 bind and unbind stay `PUT`/`DELETE /projects/{p}/extensions/{id}`).
 
 ```json
-{ "repos": [{ "repo": "entire-vc/evc-mesh", "host": "gitlab.example.invalid", "links": 1234,
+{ "repos": [{ "repo": "entire-vc/evc-mesh", "host": "git.example.invalid", "links": 1234,
               "last_event_at": "2026-10-26T10:00:00Z", "bound": true, "source": "both" }] }
 ```
 
@@ -570,11 +630,11 @@ project level. The old `GET /tr/search`, `GET /projects/{p}/tr/search` and
 
 Events reach an extension's webhook with a signed request. The manifest field `external.signature_version` selects the scheme: absent or `1` is the `{timestamp}.{body}` HMAC, `2` also authenticates `X-Mesh-Delivery` and `X-Mesh-Event`. Version negotiation, canonical bytes, a verification example, migration and rollback are in [docs/webhooks.md](../webhooks.md#extension-signature-v2).
 
-## Deprecated aliases
+## Aliases (one release)
 
-The legacy routes remain available during migration and answer with
-`Deprecation: true` and `Link: <new path>; rel="successor-version"`. Clients
-should move to the corresponding extension routes.
+The old routes keep working and answer with `Deprecation: true` and
+`Link: <new path>; rel="successor-version"`. They are removed one release after
+the interface (W2) stops using them.
 
 | Old | New |
 |---|---|
@@ -586,7 +646,7 @@ should move to the corresponding extension routes.
 
 Alias response bodies are unchanged from today.
 
-## Instance settings
+## Instance settings (W1.3)
 
 - `GET/PUT /api/v1/extensions/{id}/instance-settings`: human instance administrator only; secrets are masked on GET, a masked value on PUT keeps the stored secret.
 - `PUT /api/v1/extensions/keep/instance-settings` with `{"enabled": true, "settings": {"secret_provider": "builtin"|"keep"}}` chooses where new x-secret values are stored (default `builtin`). With `keep`, saving a secret fails while Keep is not configured or unreachable; values stored earlier keep resolving through their own provider. The change takes effect within 30 seconds and is journaled by key only.

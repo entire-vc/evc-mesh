@@ -9,7 +9,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"github.com/entire-vc/evc-mesh/internal/middleware"
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
@@ -17,10 +17,10 @@ import (
 // (runner protocol §8, §9). The caller is the agent key of the runner; a user or
 // anything else gets 403 chat_runner_forbidden.
 type ChatRunnerHandler struct {
-	repo *postgres.ChatRunnerRepo
+	repo repository.ChatRunnerRepository
 }
 
-func NewChatRunnerHandler(repo *postgres.ChatRunnerRepo) *ChatRunnerHandler {
+func NewChatRunnerHandler(repo repository.ChatRunnerRepository) *ChatRunnerHandler {
 	return &ChatRunnerHandler{repo: repo}
 }
 

@@ -13,7 +13,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	mw "github.com/entire-vc/evc-mesh/internal/middleware"
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
@@ -21,11 +21,11 @@ import (
 // (contract runner-existing-session-metadata-v1): receiver routes under
 // /runner/existing-session and sender routes under /existing-session.
 type ExistingSessionHandler struct {
-	repo    *postgres.ExistingSessionRepo
-	runners *postgres.ChatRunnerRepo
+	repo    repository.ExistingSessionRepository
+	runners repository.ChatRunnerAuthenticator
 }
 
-func NewExistingSessionHandler(repo *postgres.ExistingSessionRepo, runners *postgres.ChatRunnerRepo) *ExistingSessionHandler {
+func NewExistingSessionHandler(repo repository.ExistingSessionRepository, runners repository.ChatRunnerAuthenticator) *ExistingSessionHandler {
 	return &ExistingSessionHandler{repo: repo, runners: runners}
 }
 
@@ -105,10 +105,10 @@ func (h *ExistingSessionHandler) RegisterReceiver(c echo.Context) error {
 	if !boundedText(req.HostID, 128) || !boundedText(req.Hostname, 255) || !boundedText(req.SessionID, 128) {
 		return handleError(c, apierror.BadRequest("host_id, hostname and session_id are required and bounded"))
 	}
-	if req.Capability != postgres.ExistingSessionCapability {
+	if req.Capability != repository.ExistingSessionCapability {
 		return handleError(c, apierror.BadRequest("capability must be readonly_metadata"))
 	}
-	if len(req.AllowedSenders) > postgres.ExistingSessionMaxSenders {
+	if len(req.AllowedSenders) > repository.ExistingSessionMaxSenders {
 		return handleError(c, apierror.BadRequest("allowed_sender_agent_ids takes at most 32 agents"))
 	}
 	for _, id := range req.AllowedSenders {
@@ -186,7 +186,7 @@ func (h *ExistingSessionHandler) AckDelivery(c echo.Context) error {
 		return handleError(c, apierror.BadRequest("host_id, session_id and admission_revision are required"))
 	}
 	switch req.State {
-	case postgres.ExistingSessionReceived, postgres.ExistingSessionAcknowledged, postgres.ExistingSessionFailed:
+	case repository.ExistingSessionReceived, repository.ExistingSessionAcknowledged, repository.ExistingSessionFailed:
 	default:
 		return handleError(c, apierror.BadRequest("state must be received, acknowledged or failed"))
 	}
@@ -199,10 +199,10 @@ func (h *ExistingSessionHandler) AckDelivery(c echo.Context) error {
 	if req.ErrorCode != "" && !existingSessionErrorCode.MatchString(req.ErrorCode) {
 		return handleError(c, apierror.BadRequest("error_code must be lowercase letters, digits and underscores"))
 	}
-	if (req.State == postgres.ExistingSessionFailed) != (req.ErrorCode != "") {
+	if (req.State == repository.ExistingSessionFailed) != (req.ErrorCode != "") {
 		return handleError(c, apierror.BadRequest("error_code is required for failed and only for failed"))
 	}
-	rec, err := h.repo.Ack(c.Request().Context(), ws, agent, runner, id, postgres.ExistingSessionAck{
+	rec, err := h.repo.Ack(c.Request().Context(), ws, agent, runner, id, repository.ExistingSessionAck{
 		HostID: req.HostID, SessionID: req.SessionID, Revision: req.AdmissionRev, State: req.State,
 		ResultCommentURL: req.ResultCommentURL, ErrorCode: req.ErrorCode})
 	if err != nil {
@@ -249,19 +249,19 @@ func (h *ExistingSessionHandler) SendDelivery(c echo.Context) error {
 	if req.ExpectedRevision <= 0 {
 		return handleError(c, apierror.BadRequest("expected_admission_revision is required"))
 	}
-	if req.Capability != postgres.ExistingSessionCapability {
+	if req.Capability != repository.ExistingSessionCapability {
 		return handleError(c, apierror.BadRequest("capability must be readonly_metadata"))
 	}
-	if req.Text == "" || len(req.Text) > postgres.ExistingSessionMaxText || !utf8.ValidString(req.Text) {
+	if req.Text == "" || len(req.Text) > repository.ExistingSessionMaxText || !utf8.ValidString(req.Text) {
 		return handleError(c, apierror.BadRequest("text must be non-empty UTF-8 up to 16 KiB"))
 	}
 	sum := sha256.Sum256([]byte(req.Text))
 	if !existingSessionSHA256.MatchString(req.TextSHA256) || req.TextSHA256 != hex.EncodeToString(sum[:]) {
 		return handleError(c, apierror.BadRequest("text_sha256 does not match the text"))
 	}
-	rec, created, err := h.repo.Enqueue(c.Request().Context(), ws, sender, postgres.ExistingSessionRequest{
+	rec, created, err := h.repo.Enqueue(c.Request().Context(), ws, sender, repository.ExistingSessionRequest{
 		RequestID: rid, Expected: req.ExpectedRevision, Text: req.Text, TextSHA256: req.TextSHA256,
-		Target: postgres.ExistingSessionTarget{WorkspaceID: t.WorkspaceID, AgentID: t.AgentID, RunnerID: t.RunnerID,
+		Target: repository.ExistingSessionTarget{WorkspaceID: t.WorkspaceID, AgentID: t.AgentID, RunnerID: t.RunnerID,
 			HostID: t.HostID, Hostname: t.Hostname, SessionID: t.SessionID}})
 	if err != nil {
 		return handleError(c, err)

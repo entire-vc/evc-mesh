@@ -272,6 +272,82 @@ func TestDependencyConditionState_ReaperAndEvidenceStillRelease(t *testing.T) {
 	assert.False(t, open, "only the evidence-released edge remains")
 }
 
+func TestTaskDependencyDB_MergeDeployEvidenceReleasesBoundEdge(t *testing.T) {
+	f := newGraphDBFixture(t, 3)
+	ids := f.ids(t)
+	blocker, waiting, otherWaiting := ids[0], ids[1], ids[2]
+	ctx := context.Background()
+	const merge = "bbbb222222222222222222222222222222222222"
+	meta := `{"head_sha":"aaaa111111111111111111111111111111111111","merged_sha":"` + merge + `","deployed":{"sha":"` + merge + `","environment":"prod","at":"2026-11-13T07:30:57Z"}}`
+	link, agent := uuid.New(), uuid.New()
+	f.exec(t, `INSERT INTO vcs_links(id,task_id,provider,link_type,external_id,url,status,metadata)
+		VALUES($1,$2,'gitlab','pr','1','https://git.example/mr/1','merged',$3::jsonb)`, link, blocker, meta)
+	f.exec(t, `INSERT INTO vcs_links(task_id,provider,link_type,external_id,url,status)
+		VALUES($1,'gitlab','pr','2','https://git.example/mr/2','open')`, blocker)
+	f.exec(t, `INSERT INTO agents(id,workspace_id,name,slug,api_key_hash,api_key_prefix)
+		VALUES($1,$2,'receipt',$3,'receipt','receipt')`, agent, f.ws, agent.String())
+	addWait := func(task uuid.UUID) (uuid.UUID, uuid.UUID) {
+		edge, wait := uuid.New(), uuid.New()
+		f.exec(t, `INSERT INTO task_dependencies(id,task_id,depends_on_task_id,dependency_type,condition,wait_agent_id)
+			VALUES($1,$2,$3,'blocks','deployed',$4)`, edge, task, blocker, agent)
+		f.exec(t, `INSERT INTO task_waits(id,task_id,agent_id,kind,target_task_id,target_condition,server_observed)
+			VALUES($1,$2,$3,'card',$4,'deployed',true)`, wait, task, agent, blocker)
+		return edge, wait
+	}
+	edge, wait := addWait(waiting)
+	otherEdge, otherWait := addWait(otherWaiting)
+	repo := postgres.NewTaskDependencyRepo(f.db)
+	read := func(edgeID uuid.UUID) *domain.TaskDependency {
+		t.Helper()
+		got, err := repo.GetByID(ctx, edgeID)
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		return got
+	}
+	woken := func(waitID uuid.UUID) bool {
+		t.Helper()
+		var met bool
+		require.NoError(t, f.db.Get(&met, `SELECT resolved_at IS NOT NULL AND resolution='met' FROM task_waits WHERE id=$1`, waitID))
+		return met
+	}
+	dep := read(edge)
+	require.False(t, dep.ConditionSatisfied, "the open sibling still gates both ordinary waits")
+	require.False(t, woken(wait))
+	links, err := postgres.NewVCSLinkRepo(f.db).ListByTask(ctx, blocker)
+	require.NoError(t, err)
+	ev := domain.VerifyDependencyEvidence(*dep, domain.EvidenceClaim{
+		URL: "https://example.com/receipt", Criterion: "deployed", HeadSHA: merge, Environment: "production",
+	}, links, true)
+	require.Equal(t, domain.EvidenceTrusted, ev.Status, ev.Reason)
+	now := time.Now()
+	ev.MetAt = &now
+	store := func(cur *domain.TaskDependency) *domain.TaskDependency {
+		t.Helper()
+		got, err := repo.UpdateCondition(ctx, cur.ID, domain.DependencyConditionUpdate{
+			Condition: cur.Condition, Criterion: cur.Criterion, Evidence: &ev, ExpectedGeneration: &cur.Generation,
+		})
+		require.NoError(t, err)
+		return got
+	}
+	require.Equal(t, domain.EvidenceTrusted, store(dep).EvidenceStatus)
+	got := read(edge)
+	assert.Equal(t, domain.EvidenceTrusted, got.EvidenceStatus)
+	assert.Equal(t, &link, got.EvidenceLinkID)
+	assert.True(t, got.ConditionSatisfied)
+	assert.Equal(t, domain.ReleasedByEvidence, got.ReleasedBy)
+	assert.True(t, woken(wait))
+	assert.False(t, read(otherEdge).ConditionSatisfied)
+	assert.False(t, woken(otherWait))
+
+	f.exec(t, `UPDATE vcs_links SET metadata=metadata || '{"pipeline_sha":"ci"}'::jsonb WHERE id=$1`, link)
+	assert.Equal(t, domain.EvidenceTrusted, read(edge).EvidenceStatus, "routine metadata sync preserves the receipt")
+	f.exec(t, `UPDATE vcs_links SET status='open' WHERE id=$1`, link)
+	assert.Equal(t, domain.EvidenceRevoked, read(edge).EvidenceStatus, "the merge SHA stops applying when the link is no longer merged")
+	assert.False(t, read(edge).ConditionSatisfied)
+	assert.Equal(t, domain.EvidenceRevoked, store(read(otherEdge)).EvidenceStatus, "a deploy claim verified before the link changed is stale")
+	assert.False(t, woken(otherWait), "a stale write must never wake the waiting card")
+}
+
 // Trusted evidence is revoked when the receipt it was bound to stops holding:
 // the pr link moves to another HEAD, loses its SHIP, or its acceptance turns
 // negative while the HEAD stays the same.

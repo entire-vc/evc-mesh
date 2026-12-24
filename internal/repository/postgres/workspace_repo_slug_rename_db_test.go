@@ -134,7 +134,7 @@ func TestWorkspaceRepo_PreFixBehavior_DuplicateSlugAcrossLiveAndDead_StillReject
 
 	// Simulate the OLD schema inline: a second, table-wide unique constraint
 	// that ignores deleted_at, layered on top of today's partial one. This
-	// reproduces exactly the failure Pavel hit without requiring
+	// reproduces exactly the failure the operator hit without requiring
 	// a second DB pointed at a pre-migration schema.
 	_, err := db.ExecContext(ctx, `ALTER TABLE workspaces ADD CONSTRAINT chk_slug_rename_test_old_style_unique UNIQUE (slug)`)
 	require.NoError(t, err)

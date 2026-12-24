@@ -949,7 +949,7 @@ export function BoardPage() {
   const openTaskById = useCallback(
     (taskId: string, opts?: { newTab?: boolean }) => {
       // Full-screen task page on every viewport. Was gated to isMobile in #70,
-      // leaving desktop on the slide-over (Alex 2026-07-07 — fullscreen only).
+      // leaving desktop on the slide-over (2026-07-07 — fullscreen only).
       if (wsSlug && currentProject) {
         if (opts?.newTab) window.open(taskPath(wsSlug, currentProject.slug, taskId), "_blank", "noopener");
         else coreOpenTask(taskId);

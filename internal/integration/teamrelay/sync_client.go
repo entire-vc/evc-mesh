@@ -9,14 +9,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/entire-vc/evc-mesh/internal/netutil"
 )
 
 // Sync-protocol client (GET/POST /v1/shares/...), NOT the web-publish family
-// (/v1/web/shares/...). Alex's 2026-08-20 decision excludes web-publish from
+// (/v1/web/shares/...). The 2026-08-20 decision excludes web-publish from
 // the Docs↔Team-Relay reintegration entirely — it never carries sha256, and
 // this package's other file, content.go, exists to serve a different, older
 // feature (the relay:// preview) that this file does not touch or replace.
@@ -92,20 +94,20 @@ type relayErrorEnvelope struct {
 func classifySyncError(op, shareID string, statusCode int, body []byte) error {
 	switch statusCode {
 	case http.StatusUnauthorized:
-		log.Printf("teamrelay: %s rejected — agent key missing or unrecognized (share %s, status 401): %s", op, shareID, body)
+		slog.Warn("teamrelay sync request rejected: agent key missing or unrecognized", "op", op, "share_id", shareID, "status", http.StatusUnauthorized, "body", string(body))
 		return ErrKeyRejected
 	case http.StatusForbidden:
 		var envelope relayErrorEnvelope
 		if jsonErr := json.Unmarshal(body, &envelope); jsonErr == nil && envelope.Error.Message == keyExpiredMessage {
-			log.Printf("teamrelay: %s rejected — agent key expired (share %s, status 403)", op, shareID)
+			slog.Warn("teamrelay sync request rejected: agent key expired", "op", op, "share_id", shareID, "status", http.StatusForbidden)
 			return ErrKeyExpired
 		}
-		log.Printf("teamrelay: %s rejected — agent key not valid for share %s (status 403): %s", op, shareID, body)
+		slog.Warn("teamrelay sync request rejected: agent key not valid for share", "op", op, "share_id", shareID, "status", http.StatusForbidden, "body", string(body))
 		return ErrForeignShare
 	case http.StatusNotFound:
 		return ErrNotFound
 	default:
-		log.Printf("teamrelay: %s unexpected status %d for share %s: %s", op, statusCode, shareID, body)
+		slog.Error("teamrelay sync request unexpected status", "op", op, "share_id", shareID, "status", statusCode, "body", string(body))
 		return fmt.Errorf("teamrelay: %s: unexpected status %d", op, statusCode)
 	}
 }
@@ -138,11 +140,12 @@ type SyncIndexEntry struct {
 // share's sync-artifact rows. shareID is the share UUID (shares.id), not a
 // slug.
 func SyncFilesIndex(ctx context.Context, relayURL, shareID, agentKey string) ([]SyncIndexEntry, error) {
-	if relayURL == "" {
-		return nil, fmt.Errorf("teamrelay: relay URL not configured")
+	baseURL, err := validateRelayBaseURL(relayURL)
+	if err != nil {
+		return nil, err
 	}
 
-	endpoint := fmt.Sprintf("%s/v1/shares/%s/files-index", strings.TrimRight(relayURL, "/"), url.PathEscape(shareID))
+	endpoint := fmt.Sprintf("%s/v1/shares/%s/files-index", baseURL, url.PathEscape(shareID))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
 	if err != nil {
 		return nil, fmt.Errorf("teamrelay: build files-index request: %w", err)
@@ -189,12 +192,13 @@ type SyncDocument struct {
 // has the body from this one call never needs files-index just to learn its
 // hash.
 func SyncDownload(ctx context.Context, relayURL, shareID, path, agentKey string) (*SyncDocument, error) {
-	if relayURL == "" {
-		return nil, fmt.Errorf("teamrelay: relay URL not configured")
+	baseURL, err := validateRelayBaseURL(relayURL)
+	if err != nil {
+		return nil, err
 	}
 
 	endpoint := fmt.Sprintf("%s/v1/shares/%s/download?path=%s",
-		strings.TrimRight(relayURL, "/"), url.PathEscape(shareID), url.QueryEscape(path))
+		baseURL, url.PathEscape(shareID), url.QueryEscape(path))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
 	if err != nil {
 		return nil, fmt.Errorf("teamrelay: build download request: %w", err)
@@ -305,8 +309,9 @@ const syncWriteContentType = "text/markdown"
 // differently for at least some of !'()* and space), and reconstructing it
 // would silently diverge for the inputs where it matters.
 func RequestFileToken(ctx context.Context, relayURL, shareID, path, agentKey, sha256Hint string, contentLength int64) (token, baseURL string, err error) {
-	if relayURL == "" {
-		return "", "", fmt.Errorf("teamrelay: relay URL not configured")
+	cleanRelayURL, err := validateRelayBaseURL(relayURL)
+	if err != nil {
+		return "", "", err
 	}
 	if sha256Hint == "" {
 		sha256Hint = unverifiedPlaceholderSHA256
@@ -322,7 +327,7 @@ func RequestFileToken(ctx context.Context, relayURL, shareID, path, agentKey, sh
 		return "", "", fmt.Errorf("teamrelay: encode file-token request: %w", err)
 	}
 
-	endpoint := fmt.Sprintf("%s/v1/shares/%s/file-token", strings.TrimRight(relayURL, "/"), url.PathEscape(shareID))
+	endpoint := fmt.Sprintf("%s/v1/shares/%s/file-token", cleanRelayURL, url.PathEscape(shareID))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(string(reqBody)))
 	if err != nil {
 		return "", "", fmt.Errorf("teamrelay: build file-token request: %w", err)
@@ -358,7 +363,11 @@ func RequestFileToken(ctx context.Context, relayURL, shareID, path, agentKey, sh
 // credential, and attaching X-Agent-Key to it would be sending our key to
 // whatever host it happens to point at.
 func FetchAttachment(ctx context.Context, baseURL, fileToken string) ([]byte, error) {
-	endpoint := strings.TrimRight(baseURL, "/") + "/download-url"
+	cleanBase, err := validateHTTPBaseURL(baseURL, "teamrelay: attachment base_url not configured", "teamrelay: invalid base_url")
+	if err != nil {
+		return nil, err
+	}
+	endpoint := cleanBase + "/download-url"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
 	if err != nil {
 		return nil, fmt.Errorf("teamrelay: build download-url request: %w", err)
@@ -384,6 +393,9 @@ func FetchAttachment(ctx context.Context, baseURL, fileToken string) ([]byte, er
 	}
 	if parsed.DownloadURL == "" {
 		return nil, fmt.Errorf("teamrelay: download-url response missing downloadUrl")
+	}
+	if _, verr := netutil.ValidateHTTPURL(parsed.DownloadURL); verr != nil {
+		return nil, fmt.Errorf("teamrelay: invalid downloadUrl: %w", verr)
 	}
 
 	presignedReq, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.DownloadURL, http.NoBody)
@@ -457,8 +469,9 @@ type SyncWriteResult struct {
 // The relay requires the `write` scope on the agent key; keys minted as
 // read-only get 403 (ErrForeignShare's sibling — classifySyncError maps it).
 func SyncWrite(ctx context.Context, relayURL, shareID, path, agentKey, ifMatchSHA256 string, body []byte) (*SyncWriteResult, error) {
-	if relayURL == "" {
-		return nil, fmt.Errorf("teamrelay: relay URL not configured")
+	baseURL, err := validateRelayBaseURL(relayURL)
+	if err != nil {
+		return nil, err
 	}
 	if ifMatchSHA256 == "" {
 		// Refused here rather than sent: an empty If-Match is exactly the blind
@@ -468,7 +481,7 @@ func SyncWrite(ctx context.Context, relayURL, shareID, path, agentKey, ifMatchSH
 	}
 
 	endpoint := fmt.Sprintf("%s/v1/shares/%s/sync-write?path=%s",
-		strings.TrimRight(relayURL, "/"), url.PathEscape(shareID), url.QueryEscape(path))
+		baseURL, url.PathEscape(shareID), url.QueryEscape(path))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("teamrelay: build sync-write request: %w", err)
@@ -491,10 +504,10 @@ func SyncWrite(ctx context.Context, relayURL, shareID, path, agentKey, ifMatchSH
 	case http.StatusOK:
 		// fall through to parse
 	case http.StatusPreconditionFailed:
-		log.Printf("teamrelay: sync-write refused — original changed since read (share %s, path %s, sent If-Match %s)", shareID, path, ifMatchSHA256)
+		slog.Warn("teamrelay sync-write refused: original changed since read", "share_id", shareID, "path", path, "if_match_sha256", ifMatchSHA256)
 		return nil, ErrSyncConflict
 	case http.StatusPreconditionRequired:
-		log.Printf("teamrelay: sync-write refused — precondition missing or wildcard (share %s, path %s): %s", shareID, path, respBody)
+		slog.Warn("teamrelay sync-write refused: precondition missing or wildcard", "share_id", shareID, "path", path, "body", string(respBody))
 		return nil, ErrSyncPreconditionMissing
 	default:
 		return nil, classifySyncError("sync-write", shareID, resp.StatusCode, respBody)

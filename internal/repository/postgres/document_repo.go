@@ -101,12 +101,23 @@ func (r *documentRow) toDomain() domain.Document {
 
 // DocumentRepo implements repository.DocumentRepository with PostgreSQL.
 type DocumentRepo struct {
-	db *sqlx.DB
+	db       *sqlx.DB
+	tenantDB *sqlx.DB
 }
 
 // NewDocumentRepo creates a new DocumentRepo.
 func NewDocumentRepo(db *sqlx.DB) *DocumentRepo {
 	return &DocumentRepo{db: db}
+}
+
+// WithTenantDB configures the non-owner tenant database pool for workspace-scoped
+// queries. When nil or equal to the primary pool, queries execute on db.
+func (r *DocumentRepo) WithTenantDB(tenantDB *sqlx.DB) *DocumentRepo {
+	if r == nil {
+		return nil
+	}
+	r.tenantDB = tenantDB
+	return r
 }
 
 func (r *DocumentRepo) Create(ctx context.Context, doc *domain.Document) error {
@@ -132,10 +143,10 @@ func (r *DocumentRepo) Create(ctx context.Context, doc *domain.Document) error {
 	return err
 }
 
-func (r *DocumentRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Document, error) {
+func getDocumentByID(ctx context.Context, qRunner dbQueryer, id uuid.UUID) (*domain.Document, error) {
 	q := documentEnrichedSelect + ` FROM documents d WHERE d.id = $1 AND d.deleted_at IS NULL`
 	var row documentRow
-	if err := r.db.GetContext(ctx, &row, q, id); err != nil {
+	if err := qRunner.GetContext(ctx, &row, q, id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
@@ -143,6 +154,18 @@ func (r *DocumentRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Docum
 	}
 	d := row.toDomain()
 	return &d, nil
+}
+
+func (r *DocumentRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Document, error) {
+	var doc *domain.Document
+	if err := runTenantQuery(ctx, r.db, r.tenantDB, func(qCtx context.Context, qRunner dbQueryer) error {
+		var getErr error
+		doc, getErr = getDocumentByID(qCtx, qRunner, id)
+		return getErr
+	}); err != nil {
+		return nil, err
+	}
+	return doc, nil
 }
 
 // GetByIDInWorkspace returns the document only when its project belongs to
@@ -156,11 +179,21 @@ func (r *DocumentRepo) GetByIDInWorkspace(ctx context.Context, id, workspaceID u
 		   AND d.deleted_at IS NULL
 		   AND p.workspace_id = $2`
 	var row documentRow
-	if err := r.db.GetContext(ctx, &row, q, id, workspaceID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
+	var notFound bool
+	if err := runExplicitWorkspaceQuery(ctx, r.db, r.tenantDB, workspaceID, func(qCtx context.Context, qRunner dbQueryer) error {
+		if getErr := qRunner.GetContext(qCtx, &row, q, id, workspaceID); getErr != nil {
+			if errors.Is(getErr, sql.ErrNoRows) {
+				notFound = true
+				return nil
+			}
+			return getErr
 		}
+		return nil
+	}); err != nil {
 		return nil, err
+	}
+	if notFound {
+		return nil, nil
 	}
 	d := row.toDomain()
 	return &d, nil
@@ -359,11 +392,6 @@ func (r *DocumentRepo) ListByProject(ctx context.Context, projectID uuid.UUID, p
 	pg.Normalize()
 
 	const countQ = `SELECT COUNT(*) FROM documents WHERE project_id = $1 AND deleted_at IS NULL`
-	var totalCount int
-	if err := r.db.GetContext(ctx, &totalCount, countQ, projectID); err != nil {
-		return nil, err
-	}
-
 	// Ordered by the sibling order the tree renders in, with created_at as the
 	// tiebreak so a page boundary cannot repeat or skip a row when several
 	// documents share a position.
@@ -379,8 +407,14 @@ func (r *DocumentRepo) ListByProject(ctx context.Context, projectID uuid.UUID, p
 		  ORDER BY d.position ASC, d.created_at ASC, d.id ASC %s`,
 		paginationClause(pg),
 	)
+	var totalCount int
 	var rows []documentRow
-	if err := r.db.SelectContext(ctx, &rows, dataQ, projectID); err != nil {
+	if err := runTenantQuery(ctx, r.db, r.tenantDB, func(qCtx context.Context, qRunner dbQueryer) error {
+		if getErr := qRunner.GetContext(qCtx, &totalCount, countQ, projectID); getErr != nil {
+			return getErr
+		}
+		return qRunner.SelectContext(qCtx, &rows, dataQ, projectID)
+	}); err != nil {
 		return nil, err
 	}
 
@@ -437,23 +471,34 @@ func (r *DocumentRepo) GetByPathInProject(ctx context.Context, projectID uuid.UU
 		ID    uuid.UUID `db:"id"`
 		Depth int       `db:"depth"`
 	}
-	if err := r.db.GetContext(ctx, &found, walkQ, projectID, pq.Array(segments)); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			// Not even the first segment matched.
-			return nil, 0, nil
+	var walkMiss bool
+	var doc *domain.Document
+	if err := runTenantQuery(ctx, r.db, r.tenantDB, func(qCtx context.Context, qRunner dbQueryer) error {
+		if getErr := qRunner.GetContext(qCtx, &found, walkQ, projectID, pq.Array(segments)); getErr != nil {
+			if errors.Is(getErr, sql.ErrNoRows) {
+				// Not even the first segment matched.
+				walkMiss = true
+				return nil
+			}
+			return getErr
 		}
+		if found.Depth < len(segments) {
+			return nil
+		}
+		// Resolved in full. Re-select the leaf through the enriched projection: the
+		// walk carries ids only, and every read of a document is expected to carry its
+		// bylines.
+		var docErr error
+		doc, docErr = getDocumentByID(qCtx, qRunner, found.ID)
+		return docErr
+	}); err != nil {
 		return nil, 0, err
+	}
+	if walkMiss {
+		return nil, 0, nil
 	}
 	if found.Depth < len(segments) {
 		return nil, found.Depth, nil
-	}
-
-	// Resolved in full. Re-select the leaf through the enriched projection: the
-	// walk carries ids only, and every read of a document is expected to carry its
-	// bylines.
-	doc, err := r.GetByID(ctx, found.ID)
-	if err != nil {
-		return nil, 0, err
 	}
 	if doc == nil {
 		// Deleted between the two queries. A plain miss, at the last segment.
@@ -473,11 +518,21 @@ func (r *DocumentRepo) GetByPathAlias(ctx context.Context, projectID uuid.UUID, 
 		 WHERE a.project_id = $1 AND a.path = $2
 		   AND d.project_id = a.project_id AND d.deleted_at IS NULL`
 	var row documentRow
-	if err := r.db.GetContext(ctx, &row, q, projectID, path); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
+	var notFound bool
+	if err := runTenantQuery(ctx, r.db, r.tenantDB, func(qCtx context.Context, qRunner dbQueryer) error {
+		if getErr := qRunner.GetContext(qCtx, &row, q, projectID, path); getErr != nil {
+			if errors.Is(getErr, sql.ErrNoRows) {
+				notFound = true
+				return nil
+			}
+			return getErr
 		}
+		return nil
+	}); err != nil {
 		return nil, err
+	}
+	if notFound {
+		return nil, nil
 	}
 	d := row.toDomain()
 	return &d, nil
@@ -505,7 +560,9 @@ func (r *DocumentRepo) FindLiveBySlug(ctx context.Context, projectID uuid.UUID, 
 		SELECT doc_id AS id, path FROM up WHERE parent_id IS NULL
 		 ORDER BY path LIMIT $3`
 	var hits []repository.DocumentPathHit
-	if err := r.db.SelectContext(ctx, &hits, q, projectID, slug, limit); err != nil {
+	if err := runTenantQuery(ctx, r.db, r.tenantDB, func(qCtx context.Context, qRunner dbQueryer) error {
+		return qRunner.SelectContext(qCtx, &hits, q, projectID, slug, limit)
+	}); err != nil {
 		return nil, err
 	}
 	return hits, nil
@@ -519,11 +576,21 @@ func (r *DocumentRepo) PathOf(ctx context.Context, id uuid.UUID) (string, error)
 		), ` + documentPathUpSQL + `
 		SELECT path FROM up WHERE parent_id IS NULL`
 	var path string
-	if err := r.db.GetContext(ctx, &path, q, id); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", nil
+	var notFound bool
+	if err := runTenantQuery(ctx, r.db, r.tenantDB, func(qCtx context.Context, qRunner dbQueryer) error {
+		if getErr := qRunner.GetContext(qCtx, &path, q, id); getErr != nil {
+			if errors.Is(getErr, sql.ErrNoRows) {
+				notFound = true
+				return nil
+			}
+			return getErr
 		}
+		return nil
+	}); err != nil {
 		return "", err
+	}
+	if notFound {
+		return "", nil
 	}
 	return path, nil
 }
@@ -537,7 +604,9 @@ func (r *DocumentRepo) HasAncestor(ctx context.Context, docID, ancestorID uuid.U
 		)
 		SELECT EXISTS (SELECT 1 FROM ancestors WHERE parent_id = $2)`
 	var found bool
-	if err := r.db.GetContext(ctx, &found, q, docID, ancestorID); err != nil {
+	if err := runTenantQuery(ctx, r.db, r.tenantDB, func(qCtx context.Context, qRunner dbQueryer) error {
+		return qRunner.GetContext(qCtx, &found, q, docID, ancestorID)
+	}); err != nil {
 		return false, err
 	}
 	return found, nil
@@ -586,7 +655,9 @@ func (r *DocumentRepo) SubtreeInProject(ctx context.Context, rootID, projectID u
 		 ORDER BY s.sort_path`
 
 	var rows []documentRow
-	if err := r.db.SelectContext(ctx, &rows, q, rootID, projectID); err != nil {
+	if err := runTenantQuery(ctx, r.db, r.tenantDB, func(qCtx context.Context, qRunner dbQueryer) error {
+		return qRunner.SelectContext(qCtx, &rows, q, rootID, projectID)
+	}); err != nil {
 		return nil, err
 	}
 	if len(rows) == 0 {
@@ -608,11 +679,21 @@ func (r *DocumentRepo) GetBySourceInProject(ctx context.Context, projectID uuid.
 		  FROM documents d
 		 WHERE d.project_id = $1 AND d.source_share = $2 AND d.source_path = $3 AND d.deleted_at IS NULL`
 	var row documentRow
-	if err := r.db.GetContext(ctx, &row, q, projectID, sourceShare, sourcePath); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
+	var notFound bool
+	if err := runTenantQuery(ctx, r.db, r.tenantDB, func(qCtx context.Context, qRunner dbQueryer) error {
+		if getErr := qRunner.GetContext(qCtx, &row, q, projectID, sourceShare, sourcePath); getErr != nil {
+			if errors.Is(getErr, sql.ErrNoRows) {
+				notFound = true
+				return nil
+			}
+			return getErr
 		}
+		return nil
+	}); err != nil {
 		return nil, err
+	}
+	if notFound {
+		return nil, nil
 	}
 	d := row.toDomain()
 	return &d, nil
@@ -628,7 +709,9 @@ func (r *DocumentRepo) ListLiveCopiesByShare(ctx context.Context, projectID uuid
 		 WHERE d.project_id = $1 AND d.source_share = $2 AND d.deleted_at IS NULL
 		 ORDER BY d.source_path`
 	var rows []documentRow
-	if err := r.db.SelectContext(ctx, &rows, q, projectID, sourceShare); err != nil {
+	if err := runTenantQuery(ctx, r.db, r.tenantDB, func(qCtx context.Context, qRunner dbQueryer) error {
+		return qRunner.SelectContext(qCtx, &rows, q, projectID, sourceShare)
+	}); err != nil {
 		return nil, err
 	}
 	out := make([]domain.Document, 0, len(rows))
@@ -767,10 +850,12 @@ func (r *DocumentRepo) SearchInProject(
 		domain.DocumentSearchHit
 		Snippet string `db:"snippet"`
 	}
-	if err := r.db.SelectContext(ctx, &rows, q,
-		projectID, workspaceID, query, limit,
-		searchHeadlineWindow, searchMarkStart, searchMarkEnd,
-	); err != nil {
+	if err := runExplicitWorkspaceQuery(ctx, r.db, r.tenantDB, workspaceID, func(qCtx context.Context, qRunner dbQueryer) error {
+		return qRunner.SelectContext(qCtx, &rows, q,
+			projectID, workspaceID, query, limit,
+			searchHeadlineWindow, searchMarkStart, searchMarkEnd,
+		)
+	}); err != nil {
 		return nil, err
 	}
 

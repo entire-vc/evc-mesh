@@ -7,9 +7,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The manifest of the reference external extension is what partners copy: it
-// must stay valid against the published schema.
-func TestManifestV1_ReferenceExtensionValid(t *testing.T) {
+func TestManifestV1_ConsumerManifests(t *testing.T) {
 	sch := compileSchema(t)
-	require.NoError(t, validate(t, sch, filepath.Join("..", "..", "..", "examples", "external-extension", "mesh-extension.json")))
+	root := filepath.Join("..", "..", "..")
+	for _, consumer := range []struct {
+		name string
+		path string
+	}{
+		{"reference extension", "examples/external-extension/mesh-extension.json"},
+		{"builtin extensions", "internal/extensions/*/mesh-extension.json"},
+		{"themes", "packages/mesh-theme-*/mesh-extension.json"},
+	} {
+		t.Run(consumer.name, func(t *testing.T) {
+			files, err := filepath.Glob(filepath.Join(root, consumer.path))
+			require.NoError(t, err)
+			require.NotEmpty(t, files, "no manifests match %s", consumer.path)
+			for _, file := range files {
+				t.Run(filepath.Base(filepath.Dir(file)), func(t *testing.T) {
+					require.NoError(t, validate(t, sch, file), file)
+				})
+			}
+		})
+	}
 }

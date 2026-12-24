@@ -2,7 +2,7 @@ package service
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"regexp"
 	"strings"
 	"time"
@@ -97,7 +97,7 @@ func (s *workspaceService) Create(ctx context.Context, workspace *domain.Workspa
 			UpdatedAt:   now,
 		}
 		if err := s.workspaceMemberRepo.Create(ctx, member); err != nil {
-			log.Printf("[workspace] WARNING: failed to add creator as member: %v", err)
+			slog.Warn("workspace: failed to add creator as member", "workspace_id", workspace.ID, "error", err)
 			// Non-fatal: workspace is created, membership can be added manually.
 		}
 	}

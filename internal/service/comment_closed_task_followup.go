@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"strings"
 	"time"
@@ -147,7 +147,7 @@ func commentMetadataSource(raw json.RawMessage) string {
 // card (class B1, 2026-09-07) named the exact reason: this fleet's other
 // text-shape guard for the same kind of question — hasNegatorInScope on a
 // human_gate withdrawal — has misfired on real bodies at least five times
-// ("Отзываю запрос." clears the gate; "Отзываю запрос — решение Павла." does
+// ("Отзываю запрос." clears the gate; "Отзываю запрос — решение владельца." does
 // not), and a second phrase heuristic here would reproduce that defect inside
 // the very fix meant to remove noise. A structural, self-declared flag cannot
 // misparse a sentence it never reads.
@@ -265,7 +265,7 @@ func findingIdentityFromMetadata(raw json.RawMessage) (ns, id string, ok bool) {
 	// Whitespace-only carries no identity (fall back to the text key), but a
 	// surrounding-space value is NOT normalized away: the contract defines the
 	// identity by the metadata values as written, and " x" vs "x" are
-	// different findings (code review P1, a review, round 9) — trimming here
+	// different findings (codex-review P1, MR !1078, round 9) — trimming here
 	// would merge them exactly the way the raw-':' join merged (ns, id) pairs
 	// in round 7.
 	if strings.TrimSpace(id) == "" || len([]rune(id)) > findingIdentityMaxRunes {
@@ -287,7 +287,7 @@ func normalizeFindingText(body string) string {
 // escapeFindingKeyComponent keeps the "id:<ns>:<id>" join injective: ':' is
 // the join's delimiter, so a raw colon inside a component would let two
 // DIFFERENT (ns, id) pairs serialize to one key and merge distinct findings
-// (code review P1, a review, round 7) — the exact "only ever merges comments
+// (codex-review P1, MR !1078, round 7) — the exact "only ever merges comments
 // carrying the SAME id" promise findingIdentityFromMetadata's doc makes.
 // Backslash escapes itself first, so the mapping stays one-to-one;
 // components without ':' or '\' serialize byte-identically to the plain
@@ -332,7 +332,7 @@ const (
 // This window is the whole precision of the guard, and it was measured, not
 // guessed. `move_task` with a comment is two separate API calls from the client
 // (MoveTaskInput carries no comment field), so the pairing this window has to
-// span is one client round-trip. Measured: the move landed at
+// span is one client round-trip. Measured on prod: the move landed at
 // 17:44:13.735 and its own closing note at 17:44:13.875 — **139 milliseconds**.
 //
 // It was 60s for one deploy, on the reasoning that a minute is "the same
@@ -470,7 +470,7 @@ func (s *commentService) createClosedTaskFollowUp(
 	}
 	// Branch: the author marked this comment metadata.informational — a pure
 	// acknowledgement, nothing to act on. Overridden by a live
-	// "❓ Blocking @alex" marker in the SAME body: a gate marker means a human
+	// "❓ Blocking @owner" marker in the SAME body: a gate marker means a human
 	// still needs to see this, and no self-declared flag is allowed to make a
 	// real ask disappear. Checked with hasBlockingMarker, not by re-deriving
 	// whether the gate actually armed — the marker's presence is the thing that
@@ -492,8 +492,7 @@ func (s *commentService) createClosedTaskFollowUp(
 	// skipped — never re-routed to the agent reviewer.
 	ownerID, ownerType := closedTaskOwner(task)
 	if ownerType != domain.AssigneeTypeAgent || ownerID == nil {
-		log.Printf("[closed-followup] skip task=%s comment=%s — closed card has no agent owner to route to",
-			task.ID, comment.ID)
+		slog.Info("closed followup: skip, closed card has no agent owner", "task_id", task.ID, "comment_id", comment.ID)
 		return
 	}
 	// Branch: the owner's own comment on their own closed card. A
@@ -604,8 +603,7 @@ func (s *commentService) deliverClosedFollowUpWithRetry(
 		if lastErr == nil {
 			return nil
 		}
-		log.Printf("[closed-followup] delivery attempt %d/%d for task=%s comment=%s failed: %v",
-			attempt, attempts, task.ID, comment.ID, lastErr)
+		slog.Warn("closed followup: delivery attempt failed", "attempt", attempt, "attempts", attempts, "task_id", task.ID, "comment_id", comment.ID, "error", lastErr)
 	}
 	return lastErr
 }
@@ -627,14 +625,19 @@ func (s *commentService) enqueueClosedFollowUpPending(
 	// The requester may be GONE — a cancelled request context is one of the
 	// ways the ladder ends — but the comment is already saved, so the park
 	// must complete without them: the queue write runs detached from the
-	// request's cancellation while keeping its values (code review P2).
+	// request's cancellation while keeping its values (codex-review P2).
 	// Without this, a healthy pending store would reject the row on the dead
 	// context and the finding would ride on the source comment alone.
 	ctx = context.WithoutCancel(ctx)
 	op := followUpOp(deliveryErr)
 	metrics.RecordClosedFollowUpError("inline", op)
-	log.Printf("[closed-followup] closed_followup_error op=%s task=%s comment=%s: delivery unconfirmed after %d inline attempts, parking for reconcile: %v",
-		op, task.ID, comment.ID, 1+len(followUpDeliveryRetryBackoff), deliveryErr)
+	slog.Warn("closed followup: closed_followup_error delivery unconfirmed, parking for reconcile",
+		"op", op,
+		"task_id", task.ID,
+		"comment_id", comment.ID,
+		"attempts", 1+len(followUpDeliveryRetryBackoff),
+		"error", deliveryErr,
+	)
 	if s.followUpPending == nil {
 		// Non-server build (no queue wired): P1's logged-return behavior is
 		// the floor; the signal above has already fired.
@@ -650,8 +653,12 @@ func (s *commentService) enqueueClosedFollowUpPending(
 	}
 	if err := s.followUpPending.Enqueue(ctx, row); err != nil {
 		metrics.RecordClosedFollowUpError("enqueue", "enqueue_pending")
-		log.Printf("[closed-followup] closed_followup_error ERROR op=enqueue_pending task=%s comment=%s: pending row not written either (residual case, database wholly down): %v",
-			task.ID, comment.ID, err)
+		slog.Error("closed followup: closed_followup_error pending row not written",
+			"op", "enqueue_pending",
+			"task_id", task.ID,
+			"comment_id", comment.ID,
+			"error", err,
+		)
 		return
 	}
 	metrics.RecordClosedFollowUpPending("enqueued")
@@ -663,24 +670,22 @@ func (s *commentService) enqueueClosedFollowUpPending(
 // notice write is not swallowed into a log line — the row keeps noticed_at
 // NULL and every reconcile pass that works it retries the notice, the same
 // durability the escalation notice got in round 3. A queued finding its own
-// commenter cannot see is a queue, not a delivery (code review P1, round 4).
+// commenter cannot see is a queue, not a delivery (codex-review P1, round 4).
 //
 // Reports whether the notice is UP — posted by this call, or already on the
 // card with only the stamp write lagging. The caller needs the answer because
 // its row copy predates the stamp: a pass that lands the notice mid-loop must
-// not go on reading the copy's NULL (code review P1, round 6).
+// not go on reading the copy's NULL (codex-review P1, round 6).
 func (s *commentService) ensurePendingNotice(ctx context.Context, stage string, sourceTaskID, commentID uuid.UUID) bool {
 	if err := s.postPendingNotice(ctx, sourceTaskID, commentID); err != nil {
 		metrics.RecordClosedFollowUpError(stage, "pending_notice")
-		log.Printf("[closed-followup] WARNING: pending notice task=%s comment=%s not posted (a reconcile pass retries it): %v",
-			sourceTaskID, commentID, err)
+		slog.Warn("closed followup: pending notice not posted", "task_id", sourceTaskID, "comment_id", commentID, "error", err)
 		return false
 	}
 	if err := s.followUpPending.MarkNoticed(ctx, commentID, timeNow()); err != nil {
 		// The notice is up but the stamp is not: one duplicate notice may
 		// follow on a later pass — noise, never silence. First stamp wins.
-		log.Printf("[closed-followup] WARNING: pending notice task=%s comment=%s landed but noticed_at not written (one duplicate may follow): %v",
-			sourceTaskID, commentID, err)
+		slog.Warn("closed followup: pending notice landed but noticed_at not written", "task_id", sourceTaskID, "comment_id", commentID, "error", err)
 	}
 	return true
 }
@@ -763,7 +768,7 @@ const (
 // work on it, so a second pass over the same row — another replica's, or an
 // overlapping inline delivery of the same comment — reads the lease and
 // skips. The lease covers the whole row unit (no progress write releases it
-// mid-row — a review); the loop hands it back at the
+// mid-row — codex-review round 2 on !1085); the loop hands it back at the
 // unit's end, which keeps a surviving row's retry cadence at the pass
 // interval, and only a pass that dies mid-row holds its rows to the TTL.
 func (s *commentService) ReconcileClosedFollowUpPending(ctx context.Context) (delivered, retried, escalated int, err error) {
@@ -777,7 +782,7 @@ func (s *commentService) ReconcileClosedFollowUpPending(ctx context.Context) (de
 	due, err := s.followUpPending.ListDue(ctx, ClosedFollowUpReconcileMaxAttempts, closedFollowUpReconcileBatch)
 	if err != nil {
 		metrics.RecordClosedFollowUpError("reconcile", "list_pending")
-		log.Printf("[closed-followup-reconcile] ERROR listing pending: %v", err)
+		slog.Error("closed followup reconcile: listing pending failed", "error", err)
 		return 0, 0, 0, err
 	}
 	for i := range due {
@@ -794,8 +799,7 @@ func (s *commentService) ReconcileClosedFollowUpPending(ctx context.Context) (de
 		claimed, cerr := s.followUpPending.ClaimForReconcile(ctx, row.CommentID, timeNow().Add(ClosedFollowUpClaimTTL))
 		if cerr != nil {
 			metrics.RecordClosedFollowUpError("reconcile", "claim_lease")
-			log.Printf("[closed-followup-reconcile] WARNING: lease comment=%s not taken (row left to the next pass): %v",
-				row.CommentID, cerr)
+			slog.Warn("closed followup reconcile: lease not taken", "comment_id", row.CommentID, "error", cerr)
 			continue
 		}
 		if !claimed {
@@ -822,7 +826,7 @@ func (s *commentService) ReconcileClosedFollowUpPending(ctx context.Context) (de
 			// not a resurrection — but visibility is TWO stamps, and the row
 			// leaves the due set only when both have landed: retiring it on the
 			// escalation alone would strand a park notice that never landed
-			// (code review P1, round 5 — round 3 made the escalation durable,
+			// (codex-review P1, round 5 — round 3 made the escalation durable,
 			// round 4 the park notice; this is their intersection).
 			if row.Attempts >= ClosedFollowUpReconcileMaxAttempts {
 				if row.NoticedAt == nil {
@@ -874,7 +878,7 @@ func (s *commentService) ReconcileClosedFollowUpPending(ctx context.Context) (de
 			// The park must be visible to its commenter before more delivery
 			// work: a notice that failed to write at enqueue time is retried
 			// here, on every pass that works the row, until it lands — a queued
-			// finding nobody can see is a queue, not a delivery (code review
+			// finding nobody can see is a queue, not a delivery (codex-review
 			// P1, round 4). noticed_at makes it once-ever per row. The answer is
 			// carried in a local, not re-read from row: the copy predates the
 			// stamp this call may write (round 6).
@@ -893,7 +897,7 @@ func (s *commentService) ReconcileClosedFollowUpPending(ctx context.Context) (de
 			// Delivered: the finding has its root (or its permanent terminal
 			// outcome — wedged winner, no todo column — which is equally done).
 			// But the delete must not discard an unlanded park notice
-			// (code review P1, round 6): postFollowUpNotice inside the
+			// (codex-review P1, round 6): postFollowUpNotice inside the
 			// delivery is best-effort, so a row whose «не подтверждена» write
 			// failed at enqueue AND this pass keeps its retry path — it stays
 			// due, the next pass re-posts the notice and re-delivers
@@ -901,20 +905,17 @@ func (s *commentService) ReconcileClosedFollowUpPending(ctx context.Context) (de
 			// is the pass-local truth: the stamp this same pass may have
 			// written lives in the store, not in the stale row copy.
 			if !noticed {
-				log.Printf("[closed-followup-reconcile] WARNING: delivered comment=%s but its park notice has not landed — row kept, notice retried next pass",
-					row.CommentID)
+				slog.Warn("closed followup reconcile: delivered but park notice not landed, row kept", "comment_id", row.CommentID)
 				metrics.RecordClosedFollowUpPending("delivered")
 				delivered++
 				return
 			}
 			if derr := s.followUpPending.Delete(ctx, row.CommentID); derr != nil {
-				log.Printf("[closed-followup-reconcile] WARNING: delivered comment=%s but pending row not deleted (it will re-deliver idempotently next pass): %v",
-					row.CommentID, derr)
+				slog.Warn("closed followup reconcile: delivered but pending row not deleted", "comment_id", row.CommentID, "error", derr)
 			}
 			metrics.RecordClosedFollowUpPending("delivered")
 			delivered++
-			log.Printf("[closed-followup-reconcile] delivered comment=%s key=%q after %d attempt(s)",
-				row.CommentID, row.FindingKey, row.Attempts+1)
+			slog.Info("closed followup reconcile: delivered", "comment_id", row.CommentID, "key", row.FindingKey, "attempts", row.Attempts+1)
 		}()
 		s.releaseReconcileClaim(ctx, row.CommentID)
 	}
@@ -927,8 +928,7 @@ func (s *commentService) ReconcileClosedFollowUpPending(ctx context.Context) (de
 // its own — and on a deleted row the UPDATE is a harmless no-op.
 func (s *commentService) releaseReconcileClaim(ctx context.Context, commentID uuid.UUID) {
 	if err := s.followUpPending.ReleaseClaim(ctx, commentID); err != nil {
-		log.Printf("[closed-followup-reconcile] WARNING: lease release comment=%s failed (row waits out the TTL): %v",
-			commentID, err)
+		slog.Warn("closed followup reconcile: lease release failed", "comment_id", commentID, "error", err)
 	}
 }
 
@@ -951,13 +951,17 @@ func (s *commentService) markPendingAttempt(
 		// count we cannot advance is re-listed next pass with its old count,
 		// and the delivery retries anyway. The budget's only job is deciding
 		// WHEN to escalate, not WHETHER to retry.
-		log.Printf("[closed-followup-reconcile] WARNING: mark attempt comment=%s failed (counter unwritten): %v",
-			row.CommentID, err)
+		slog.Warn("closed followup reconcile: mark attempt failed", "comment_id", row.CommentID, "error", err)
 		return false
 	}
 	if attempts < ClosedFollowUpReconcileMaxAttempts {
-		log.Printf("[closed-followup-reconcile] attempt %d/%d comment=%s op=%s: %v",
-			attempts, ClosedFollowUpReconcileMaxAttempts, row.CommentID, op, cause)
+		slog.Warn("closed followup reconcile: attempt failed",
+			"attempt", attempts,
+			"max_attempts", ClosedFollowUpReconcileMaxAttempts,
+			"comment_id", row.CommentID,
+			"op", op,
+			"error", cause,
+		)
 		return false
 	}
 	if attempts > ClosedFollowUpReconcileMaxAttempts {
@@ -965,14 +969,12 @@ func (s *commentService) markPendingAttempt(
 		// — atomic — handed each a unique post-increment value, 10 and 11.
 		// Only the pass that drew exactly the limit is the transition to
 		// "needs a human"; the one going past it must not post a second
-		// «нужен человек» notice (code review P2). The row is not re-listed
+		// «нужен человек» notice (codex-review P2). The row is not re-listed
 		// past the limit either way, so nothing is lost by the refusal.
-		log.Printf("[closed-followup-reconcile] comment=%s already past the budget (attempts=%d) — escalation already posted, not repeating",
-			row.CommentID, attempts)
+		slog.Info("closed followup reconcile: already past budget, escalation already posted", "comment_id", row.CommentID, "attempts", attempts)
 		return false
 	}
-	log.Printf("[closed-followup-reconcile] escalated comment=%s after %d attempts (op=%s): %v",
-		row.CommentID, attempts, op, cause)
+	slog.Warn("closed followup reconcile: escalated comment", "comment_id", row.CommentID, "attempts", attempts, "op", op, "error", cause)
 	// The transition counted; the notice's own landing is
 	// deliverEscalationNotice's job — and a failed write leaves escalated_at
 	// unset, which is exactly what keeps the row listed for the retry above.
@@ -985,7 +987,7 @@ func (s *commentService) markPendingAttempt(
 // Called from the budget's transition and again by every later pass while
 // the notice has not landed — the escalation's delivery is as durable as the
 // finding's was, because a decision a human never reads is the silent loss
-// this whole mechanism exists to remove (code review P1, round 3).
+// this whole mechanism exists to remove (codex-review P1, round 3).
 func (s *commentService) deliverEscalationNotice(
 	ctx context.Context,
 	row *domain.ClosedFollowUpPending,
@@ -993,8 +995,7 @@ func (s *commentService) deliverEscalationNotice(
 ) bool {
 	if err := s.postEscalationNotice(ctx, row, cause); err != nil {
 		metrics.RecordClosedFollowUpError("reconcile", "escalation_notice")
-		log.Printf("[closed-followup-reconcile] WARNING: escalation notice comment=%s not posted (a later pass retries it): %v",
-			row.CommentID, err)
+		slog.Warn("closed followup reconcile: escalation notice not posted", "comment_id", row.CommentID, "error", err)
 		return false
 	}
 	if err := s.followUpPending.MarkEscalated(ctx, row.CommentID, timeNow()); err != nil {
@@ -1002,8 +1003,7 @@ func (s *commentService) deliverEscalationNotice(
 		// the due set and one later pass posts a single duplicate before the
 		// stamp lands. Accepted noise — retiring the row here instead would
 		// be the silent loss again, on the write that exists to end them.
-		log.Printf("[closed-followup-reconcile] WARNING: escalation notice landed comment=%s but escalated_at not written (one duplicate may follow): %v",
-			row.CommentID, err)
+		slog.Warn("closed followup reconcile: escalation notice landed but escalated_at not written", "comment_id", row.CommentID, "error", err)
 	}
 	return true
 }
@@ -1094,8 +1094,7 @@ func (s *commentService) claimAndCreateRoot(
 		// The statuses could not be READ — transient, retryable. The claim is
 		// released first: a retry re-claims cleanly, and a held claim would
 		// point at a card that may never exist.
-		log.Printf("[closed-followup] skip task=%s — todo status read failed (err=%v)",
-			task.ID, err)
+		slog.Warn("closed followup: skip, todo status read failed", "task_id", task.ID, "error", err)
 		s.releaseClaim(ctx, task.ID, findingKey)
 		return &followUpRetryError{op: "todo_status_read", err: err}
 	}
@@ -1107,8 +1106,7 @@ func (s *commentService) claimAndCreateRoot(
 		// held claim would point at a card that never exists and send every
 		// later repeat of this finding into the repeat branch with no root
 		// behind it. Not retryable — retrying cannot add a todo column.
-		log.Printf("[closed-followup] skip task=%s — project %s has no todo-category status",
-			task.ID, task.ProjectID)
+		slog.Warn("closed followup: skip, project has no todo-category status", "task_id", task.ID, "project_id", task.ProjectID)
 		s.releaseClaim(ctx, task.ID, findingKey)
 		return nil
 	}
@@ -1145,8 +1143,7 @@ func (s *commentService) claimAndCreateRoot(
 		DelegationLevel: domain.DelegationLevelAuto,
 	}
 	if err := s.taskSvc.Create(ctx, followUp); err != nil {
-		log.Printf("[closed-followup] WARNING: create follow-up for task=%s comment=%s failed: %v",
-			task.ID, comment.ID, err)
+		slog.Warn("closed followup: create follow-up failed", "task_id", task.ID, "comment_id", comment.ID, "error", err)
 		// Compensation: the claim already points at candidateID, which now will
 		// never be a card. Release it so the next repeat of this finding claims
 		// cleanly instead of being routed to a root that does not exist —
@@ -1157,7 +1154,7 @@ func (s *commentService) claimAndCreateRoot(
 	}
 
 	// relates_to, deliberately NOT blocks. A blocks edge onto a still-open
-	// blocker freezes the feed (the team workflow guide §ROUTE-gate) — which is the
+	// blocker freezes the feed (CLAUDE-workflow.md §ROUTE-gate) — which is the
 	// exact opposite of what this card is for. The edge is here so the two
 	// cards are navigable from each other, not to gate anything.
 	if s.depRepo != nil {
@@ -1169,15 +1166,20 @@ func (s *commentService) claimAndCreateRoot(
 			CreatedAt:       timeNow(),
 		}
 		if err := s.depRepo.Create(ctx, dep); err != nil {
-			log.Printf("[closed-followup] WARNING: relates_to edge %s→%s failed: %v",
-				followUp.ID, task.ID, err)
+			slog.Warn("closed followup: relates_to edge failed", "follow_up_id", followUp.ID, "task_id", task.ID, "error", err)
 		}
 	}
 
 	s.postFollowUpNotice(ctx, task, followUp, comment, followUpCreated)
 
-	log.Printf("[closed-followup] task=%s comment=%s author=%s/%s → follow-up=%s assignee=%s",
-		task.ID, comment.ID, comment.AuthorType, comment.AuthorID, followUp.ID, assignee)
+	slog.Info("closed followup: created follow-up",
+		"task_id", task.ID,
+		"comment_id", comment.ID,
+		"author_type", comment.AuthorType,
+		"author_id", comment.AuthorID,
+		"follow_up_id", followUp.ID,
+		"assignee_id", assignee,
+	)
 	return nil
 }
 
@@ -1273,8 +1275,7 @@ func (s *commentService) postFollowUpNotice(
 		UpdatedAt:    now,
 	}
 	if err := s.commentRepo.Create(ctx, sys); err != nil {
-		log.Printf("[closed-followup] WARNING: notice comment on task=%s (follow-up=%s) failed: %v",
-			task.ID, followUp.ID, err)
+		slog.Warn("closed followup: notice comment failed", "task_id", task.ID, "follow_up_id", followUp.ID, "error", err)
 		return
 	}
 	if s.ctxCacheInv != nil {
@@ -1330,22 +1331,26 @@ func (s *commentService) deliverRepeatFinding(
 		// The root card could not be READ (or the caller went away): reads
 		// never succeeded, so this is not the wedged-winner branch below —
 		// it is a transient outage, and the honest route is the ladder and,
-		// failing that, the pending queue (code review P1 on this MR).
+		// failing that, the pending queue (codex-review P1 on this MR).
 		return &followUpRetryError{op: "root_card_read", err: err}
 	}
 	if root == nil {
 		rowNow, errNow := s.followUpRoots.Get(ctx, task.ID, findingKey)
 		if errNow == nil && rowNow == nil && allowTakeover {
-			log.Printf("[closed-followup] task=%s key=%q: claim vanished while waiting for root=%s — taking over creation",
-				task.ID, findingKey, row.RootTaskID)
+			slog.Info("closed followup: claim vanished while waiting for root, taking over creation", "task_id", task.ID, "key", findingKey, "root_id", row.RootTaskID)
 			return s.claimAndCreateRoot(ctx, task, comment, false)
 		}
 		// Wedged winner: the claim persists with no card behind it. Reads
 		// SUCCEEDED — this is not an outage the ladder can wait out, so it
 		// stays P1's terminal deferral (visible notice, next repeat retries)
 		// rather than ten reconciles of the same unfixable wedge.
-		log.Printf("[closed-followup] WARNING: root %s for task=%s key=%q not visible after %d attempts (claim present=%v) — repeat deferred",
-			row.RootTaskID, task.ID, findingKey, len(followUpRootRetryBackoff), rowNow != nil)
+		slog.Warn("closed followup: root not visible after attempts, repeat deferred",
+			"root_id", row.RootTaskID,
+			"task_id", task.ID,
+			"key", findingKey,
+			"attempts", len(followUpRootRetryBackoff),
+			"claim_present", rowNow != nil,
+		)
 		s.postDeferredRepeatNotice(ctx, task, comment)
 		return nil
 	}
@@ -1357,8 +1362,7 @@ func (s *commentService) deliverRepeatFinding(
 		// The root points at a status row that does not resolve — broken
 		// referential state, not an outage. Permanent for this attempt:
 		// deliver as storm-limited-style comment so the remark is not lost.
-		log.Printf("[closed-followup] WARNING: status %s of root %s resolves to nothing",
-			root.StatusID, root.ID)
+		slog.Warn("closed followup: root status resolves to nothing", "status_id", root.StatusID, "root_id", root.ID)
 		s.postRepeatOnRoot(ctx, task, root, comment, false)
 		return nil
 	}
@@ -1375,12 +1379,12 @@ func (s *commentService) deliverRepeatFinding(
 	// first, and ATOMICALLY with the count it reads: a read-check-record
 	// split let N concurrent repeats of this finding all pass the check and
 	// all record a reopen — a count above the number of repeats actually
-	// delivered, suppressing a later one prematurely (code review P1, MR
-	// a review). TryReopen refuses the limit+1-th increment in the same UPDATE
+	// delivered, suppressing a later one prematurely (codex-review P1, MR
+	// !1078). TryReopen refuses the limit+1-th increment in the same UPDATE
 	// that records the reopen, so the count can never exceed the limit
 	// inside a window. The slot is held BEFORE the steps below that can
 	// fail; every failure exit returns it (compensateFailedReopen) — the
-	// budget counts delivered reopens, never attempts (code review P2).
+	// budget counts delivered reopens, never attempts (codex-review P2).
 	reopenAt := timeNow()
 	reopened, claim, err := s.followUpRoots.TryReopen(ctx, task.ID, findingKey, reopenAt)
 	if err != nil {
@@ -1407,8 +1411,7 @@ func (s *commentService) deliverRepeatFinding(
 		// Permanent: the project has no todo column to move the root to.
 		s.compensateFailedReopen(ctx, task, findingKey, root.ID, claim)
 		s.postRepeatOnRoot(ctx, task, root, comment, false)
-		log.Printf("[closed-followup] WARNING: cannot reopen root=%s — project %s has no todo-category status",
-			root.ID, root.ProjectID)
+		slog.Warn("closed followup: cannot reopen root, project has no todo-category status", "root_id", root.ID, "project_id", root.ProjectID)
 		return nil
 	}
 	// A shipped root cannot MoveTask to todo — TaskShippedError is the guard,
@@ -1428,8 +1431,7 @@ func (s *commentService) deliverRepeatFinding(
 		// did not happen must not cost it. Best-effort, like the slot return.
 		if wasShipped {
 			if rerr := s.taskSvc.ShipTask(ctx, root.ID, true); rerr != nil {
-				log.Printf("[closed-followup] WARNING: restore shipped on root=%s after failed move failed: %v",
-					root.ID, rerr)
+				slog.Warn("closed followup: restore shipped on root after failed move failed", "root_id", root.ID, "error", rerr)
 			}
 		}
 		s.compensateFailedReopen(ctx, task, findingKey, root.ID, claim)
@@ -1437,8 +1439,7 @@ func (s *commentService) deliverRepeatFinding(
 	}
 	s.postRepeatOnRoot(ctx, task, root, comment, true)
 	s.postFollowUpNotice(ctx, task, root, comment, followUpReopened)
-	log.Printf("[closed-followup] task=%s comment=%s key=%q → reopened root=%s",
-		task.ID, comment.ID, findingKey, root.ID)
+	slog.Info("closed followup: reopened root", "task_id", task.ID, "comment_id", comment.ID, "key", findingKey, "root_id", root.ID)
 	return nil
 }
 
@@ -1446,7 +1447,7 @@ func (s *commentService) deliverRepeatFinding(
 // never delivered: TryReopen holds it atomically, but the todo lookup, the
 // shipped-flag clear and the move can still fail after the slot is taken,
 // and slots burned by failures would let the window exhaust on attempts
-// rather than reopens (code review P2, a review). The restore puts back the
+// rather than reopens (codex-review P2, MR !1078). The restore puts back the
 // claim's whole pre-claim state — count and window anchor both: a count-only
 // return leaves the window stretched over a reopen that never happened and
 // storm-limits the next healthy one (round 5). The repeat body still lands
@@ -1456,8 +1457,7 @@ func (s *commentService) deliverRepeatFinding(
 // comment path this mechanism serves.
 func (s *commentService) compensateFailedReopen(ctx context.Context, task *domain.Task, findingKey string, rootID uuid.UUID, claim repository.ReopenClaim) {
 	if err := s.followUpRoots.CompensateReopen(ctx, task.ID, findingKey, claim); err != nil {
-		log.Printf("[closed-followup] WARNING: reopen compensation task=%s key=%q root=%s failed: %v",
-			task.ID, findingKey, rootID, err)
+		slog.Warn("closed followup: reopen compensation failed", "task_id", task.ID, "key", findingKey, "root_id", rootID, "error", err)
 	}
 }
 
@@ -1495,8 +1495,7 @@ func (s *commentService) waitForRootCard(ctx context.Context, rootTaskID uuid.UU
 		}
 		lastErr = err // nil on a successful read that found nothing
 		if err != nil {
-			log.Printf("[closed-followup] WARNING: root lookup %s attempt %d/%d: %v",
-				rootTaskID, i+1, len(followUpRootRetryBackoff), err)
+			slog.Warn("closed followup: root lookup failed", "root_id", rootTaskID, "attempt", i+1, "max_attempts", len(followUpRootRetryBackoff), "error", err)
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -1536,7 +1535,7 @@ func (s *commentService) postDeferredRepeatNotice(ctx context.Context, task *dom
 		UpdatedAt: now,
 	}
 	if err := s.commentRepo.Create(ctx, sys); err != nil {
-		log.Printf("[closed-followup] WARNING: deferred-repeat notice on task=%s failed: %v", task.ID, err)
+		slog.Warn("closed followup: deferred-repeat notice failed", "task_id", task.ID, "error", err)
 		return
 	}
 	if s.ctxCacheInv != nil {
@@ -1579,7 +1578,7 @@ func (s *commentService) postRepeatOnRoot(
 		UpdatedAt: now,
 	}
 	if err := s.commentRepo.Create(ctx, sys); err != nil {
-		log.Printf("[closed-followup] WARNING: repeat comment on root=%s failed: %v", root.ID, err)
+		slog.Warn("closed followup: repeat comment on root failed", "root_id", root.ID, "error", err)
 		return
 	}
 	if s.ctxCacheInv != nil {
@@ -1594,8 +1593,7 @@ func (s *commentService) postRepeatOnRoot(
 // future repeat of the finding.
 func (s *commentService) releaseClaim(ctx context.Context, sourceID uuid.UUID, findingKey string) {
 	if err := s.followUpRoots.Delete(ctx, sourceID, findingKey); err != nil {
-		log.Printf("[closed-followup] WARNING: claim release failed for task=%s key=%q: %v",
-			sourceID, findingKey, err)
+		slog.Warn("closed followup: claim release failed", "task_id", sourceID, "key", findingKey, "error", err)
 	}
 }
 

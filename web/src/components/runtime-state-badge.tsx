@@ -25,6 +25,7 @@ interface Props {
   state: RuntimeState;
   /** `badge` is the dense board form; `line` is the card-header row. */
   variant?: "badge" | "line" | "kind";
+  gitlabBaseUrl?: string | null;
   className?: string;
 }
 
@@ -33,17 +34,17 @@ interface Props {
  * Mesh status. A stale value is muted and says so: a dead publisher must not
  * paint a confident "working" on the board.
  */
-export function RuntimeStateBadge({ state, variant = "badge", className }: Props) {
+export function RuntimeStateBadge({ state, variant = "badge", gitlabBaseUrl, className }: Props) {
   useTranslation("board"); // re-render on language change; the texts come from runtime-state.ts
   const Icon = icons[state.kind];
   const compact = variant === "kind";
-  // A waiting card with a structured target gets a brief ("Waiting for MR !12"); no target → the neutral wording.
-  const brief = variant === "badge" ? null : waitBrief(state);
+  // A waiting card with a structured target gets a brief ("Waiting for MR !1774"); no target → the neutral wording.
+  const brief = variant === "badge" ? null : waitBrief(state, gitlabBaseUrl);
   // Detail line of a waiting card: neutral wording + a SHORT reason when no target is known; the full reason lives in technical details.
   const plainWait = variant === "line" && !brief && state.kind === "waiting" && !isUnverifiedDiagnostic(state);
   const briefReasonText = (brief && !compact) || plainWait ? briefReason(state) : null;
   // Without a recognised target the detail/tile show no ref at all; only the dense badge keeps one, and it is sanitised.
-  const ref = brief ? brief.ref : variant === "badge" ? safeRef(state.ref) : null;
+  const ref = brief ? brief.ref : variant === "badge" ? safeRef(state.ref, gitlabBaseUrl) : null;
   const refText = brief ? brief.short : ref?.label;
   const text = brief
     ? waitingBoardText(state, brief)

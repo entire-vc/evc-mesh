@@ -8,6 +8,11 @@ const MaxPageSize = 200
 
 // Params holds pagination parameters extracted from an API request.
 type Params struct {
+	// Snapshot starts a durable, consistent task-list walk on page 1.
+	Snapshot bool `query:"snapshot"`
+	// Cursor continues the snapshot identified by a previous next_cursor.
+	Cursor string `query:"cursor"`
+
 	Page     int    `query:"page"`
 	PageSize int    `query:"page_size"`
 	SortBy   string `query:"sort_by"`
@@ -95,6 +100,11 @@ func (p Params) Limit() int {
 
 // Page represents a single page of paginated results.
 type Page[T any] struct {
+	NextCursor string `json:"next_cursor,omitempty"`
+	// SnapshotCursor identifies this page's starting row. A client that renders
+	// only part of a page can continue from the first row it did not show.
+	SnapshotCursor string `json:"snapshot_cursor,omitempty"`
+
 	Items      []T  `json:"items"`
 	TotalCount int  `json:"total_count"`
 	Page       int  `json:"page"`

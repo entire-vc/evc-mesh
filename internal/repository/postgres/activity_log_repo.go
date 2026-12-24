@@ -47,6 +47,10 @@ func NewActivityLogRepo(db *sqlx.DB) *ActivityLogRepo {
 }
 
 func (r *ActivityLogRepo) Create(ctx context.Context, entry *domain.ActivityLog) error {
+	return insertActivityLog(ctx, r.db, entry)
+}
+
+func insertActivityLog(ctx context.Context, exec sqlx.ExecerContext, entry *domain.ActivityLog) error {
 	const q = `
 		INSERT INTO activity_log (id, workspace_id, entity_type, entity_id, action, actor_id, actor_type, changes, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -62,7 +66,7 @@ func (r *ActivityLogRepo) Create(ctx context.Context, entry *domain.ActivityLog)
 	}
 	// "Agent X on behalf of Y (chat)": the verified chat attribution rides in changes.
 	changes = actorctx.AnnotateRawChanges(ctx, changes)
-	_, err := r.db.ExecContext(ctx, q,
+	_, err := exec.ExecContext(ctx, q,
 		entry.ID, entry.WorkspaceID, entry.EntityType, entry.EntityID,
 		entry.Action, entry.ActorID, entry.ActorType, changes, entry.CreatedAt,
 	)

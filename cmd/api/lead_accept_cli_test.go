@@ -78,9 +78,8 @@ func TestLeadAcceptWiring(t *testing.T) {
 	assert.Less(t, sub, mods1, "the subcommand must run before any module (no second server)")
 }
 
-// The fixture request of Spark!1235 (contract LA5); its request_sha256 is the
-// one ch-dev-2 computed on the client side.
-const leadAcceptFixtureRequest = `{"project":"entire-vc/evc-spark","mr_iid":1235,` +
+// The fixture request for lead-accept contract tests and its SHA256.
+const leadAcceptFixtureRequest = `{"project":"acme/app","mr_iid":1235,` +
 	`"head_sha":"350b837f334daa6b2bbd3f3f5b520e142449a2bc","lead_gitlab_id":6,"review_note_id":50651,` +
 	`"lead_accept_note_id":50661,"approval_id":"9835e466-1560-46b7-9fbe-0f80631e0b81","approval_version":5,` +
 	`"payload_sha256":"64788c002a6d68c2e50ee600b6c781f3a771ff678ff30d0104360841dc4b0813",` +
@@ -88,6 +87,7 @@ const leadAcceptFixtureRequest = `{"project":"entire-vc/evc-spark","mr_iid":1235
 	`"artifact:4a3ace64-dc01-4537-8416-b3b23068b800/76b67513-81f2-47c8-944f-931ad4002fde"]}`
 
 func TestLeadAcceptCLI_DB(t *testing.T) {
+	t.Setenv("MESH_LEAD_ACCEPT_PROJECT", "acme/app")
 	db := gateIntakeCLIDB(t)
 	ctx := context.Background()
 	suffix := uuid.NewString()[:8]
@@ -183,7 +183,7 @@ func TestLeadAcceptCLI_DB(t *testing.T) {
 		"invalid json":     {"--request-file", writeReq("bad.json", `{"project":`)},
 		"unknown field":    {"--request-file", writeReq("extra.json", strings.Replace(fixture, `{`, `{"x":1,`, 1))},
 		"short head":       {"--request-file", writeReq("short.json", strings.Replace(fixture, "350b837f334daa6b2bbd3f3f5b520e142449a2bc", "350b837f", 1))},
-		"other project":    {"--request-file", writeReq("proj.json", strings.Replace(fixture, "entire-vc/evc-spark", "entire-vc/evc-mesh", 1))},
+		"other project":    {"--request-file", writeReq("proj.json", strings.Replace(fixture, "acme/app", "acme/other", 1))},
 		"evidence outside": {"--request-file", writeReq("out.json", strings.Replace(fixture, artifactTask.String(), foreignTask.String(), 1))},
 		"evidence missing": {"--request-file", writeReq("gone.json", strings.Replace(fixture, artifactTask.String(), uuid.NewString(), 1))},
 		"missing file":     {"--request-file", filepath.Join(dir, "nope.json")},
@@ -227,8 +227,8 @@ func TestLeadAcceptCLI_DB(t *testing.T) {
 	req, bad := domain.ParseLeadAcceptRequestJSON([]byte(fixture))
 	require.Nil(t, bad)
 	assert.Equal(t, req.SHA256(), issued.BindingSHA256)
-	assert.Equal(t, "61a6ec8206a3beddf9f8fa2829beb7cbfc06109dabf0307110015481841c5205", issued.BindingSHA256,
-		"the client's request_sha256 for Spark!1235")
+	assert.Equal(t, "803de5c4a928653efd893c18747894c1be936b60845aa4bbea81913c33596594", issued.BindingSHA256,
+		"the client's request_sha256 for the test fixture")
 	p, err := repo.PrincipalByTokenHash(ctx, domain.LeadAcceptKindReader, domain.HashGateIntakeToken(tok1), now)
 	require.NoError(t, err)
 	require.NotNil(t, p)

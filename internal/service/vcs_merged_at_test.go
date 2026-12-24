@@ -17,10 +17,10 @@ import (
 )
 
 // The GitLab Merge Request Hook carries no merge time: on a merge the service
-// reads GitLab's own merged_at for the link. A GitLab that reports
+// reads GitLab's own merged_at for the link (#83d34190). A GitLab that reports
 // no time, or cannot be read, leaves merged_at nil — never the delivery time.
 func TestHandleGitLabMergeRequestEvent_StoresGitLabMergedAt(t *testing.T) {
-	const mrURL = "https://gitlab.example.invalid/throwaway/repo/-/merge_requests/42"
+	const mrURL = "https://git.example.invalid/throwaway/repo/-/merge_requests/42"
 	cases := []struct {
 		name string
 		ev   *gitlabapi.MergeRequestEvidence // nil: GitLab answers an error
@@ -122,7 +122,7 @@ func (s *cancellingMRSource) GetMergeRequestEvidence(ctx context.Context, projec
 	}
 	at := time.Date(2026, 11, 20, 18, 0, iid, 0, time.UTC)
 	return gitlabapi.MergeRequestEvidence{State: "merged", MergedAt: &at,
-		WebURL: fmt.Sprintf("https://gitlab.example.invalid/%s/-/merge_requests/%d", projectPath, iid)}, nil
+		WebURL: fmt.Sprintf("https://git.example.invalid/%s/-/merge_requests/%d", projectPath, iid)}, nil
 }
 
 // A final, partial page cut short — mid-way or on its very last link — is not
@@ -137,7 +137,7 @@ func TestBackfillMergedAt_InterruptedFinalPageResumes(t *testing.T) {
 			}
 			for iid := 1; iid <= 3; iid++ {
 				l := &domain.VCSLink{ID: uuid.New(), TaskID: h.taskA.ID, Provider: domain.VCSProviderGitLab, LinkType: domain.VCSLinkTypePR,
-					ExternalID: fmt.Sprint(iid), URL: fmt.Sprintf("https://gitlab.example.invalid/throwaway/repo/-/merge_requests/%d", iid),
+					ExternalID: fmt.Sprint(iid), URL: fmt.Sprintf("https://git.example.invalid/throwaway/repo/-/merge_requests/%d", iid),
 					Status: domain.VCSLinkStatusMerged, Metadata: []byte("{}")}
 				h.repo.links[l.ID] = l
 			}
@@ -179,7 +179,7 @@ func TestBackfillMergedAt_InterruptedFinalPageResumes(t *testing.T) {
 // link it can resolve; every other case is nil with no invented time.
 func TestProviderMergedAt_Cases(t *testing.T) {
 	at := time.Date(2026, 11, 20, 15, 3, 4, 0, time.UTC)
-	const glURL = "https://gitlab.example.invalid/throwaway/repo/-/merge_requests/42"
+	const glURL = "https://git.example.invalid/throwaway/repo/-/merge_requests/42"
 	const ghURL = "https://github.com/o/r/pull/81"
 	h := newWorkspaceScopeHarness(t)
 	mk := func(p domain.VCSProvider, url string) domain.VCSLink {
@@ -215,7 +215,7 @@ func TestProviderMergedAt_Cases(t *testing.T) {
 	_, err = svc.providerMergedAt(ctx, mk(domain.VCSProviderGitLab, glURL))
 	require.Error(t, err)
 	gl.err = nil
-	got, err = svc.providerMergedAt(ctx, mk(domain.VCSProviderGitLab, "https://gitlab.example.invalid/throwaway/repo"))
+	got, err = svc.providerMergedAt(ctx, mk(domain.VCSProviderGitLab, "https://git.example.invalid/throwaway/repo"))
 	require.NoError(t, err)
 	assert.Nil(t, got)
 
@@ -308,7 +308,7 @@ func TestEvidenceSync_StoresProviderMergedAt(t *testing.T) {
 	})
 
 	t.Run("gitlab", func(t *testing.T) {
-		const url = "https://gitlab.example.invalid/throwaway/repo/-/merge_requests/42"
+		const url = "https://git.example.invalid/throwaway/repo/-/merge_requests/42"
 		h := newWorkspaceScopeHarness(t)
 		l := &domain.VCSLink{ID: uuid.New(), TaskID: h.taskA.ID, Provider: domain.VCSProviderGitLab, LinkType: domain.VCSLinkTypePR,
 			ExternalID: "42", URL: url, Status: domain.VCSLinkStatusMerged, Metadata: []byte("{}")}
@@ -342,7 +342,7 @@ func TestEvidenceSync_StoresProviderMergedAt(t *testing.T) {
 			delete(h.repo.links, k)
 		}
 		l := &domain.VCSLink{ID: uuid.New(), TaskID: h.taskA.ID, Provider: domain.VCSProviderGitLab, LinkType: domain.VCSLinkTypePR,
-			URL: "https://gitlab.example.invalid/throwaway/repo/-/merge_requests/42", Status: domain.VCSLinkStatusMerged, Metadata: []byte("{}")}
+			URL: "https://git.example.invalid/throwaway/repo/-/merge_requests/42", Status: domain.VCSLinkStatusMerged, Metadata: []byte("{}")}
 		h.repo.links[l.ID] = l
 		src := &fakeMREvidence{err: errors.New("502")}
 		svc := NewVCSLinkService(h.repo, WithVCSTaskRepo(h.taskRepo), WithVCSProjectRepo(h.projectRepo),

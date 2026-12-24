@@ -10,6 +10,7 @@ import { useAuthStore } from "@/stores/auth";
 import { Widget } from "../slots";
 import { WIDGETS } from "../registry";
 import { widgetTitle } from "../config";
+import { RunnerQuotaAccess } from "../runner-quota-access";
 
 vi.mock("@/lib/api", () => ({ api: vi.fn(), getAccessToken: () => null }));
 import { api } from "@/lib/api";
@@ -23,7 +24,11 @@ function mount(type: string, settings: Record<string, unknown>) {
   return render(
     <MemoryRouter initialEntries={["/w/acme/dashboard"]}>
       <Routes>
-        <Route path="/w/:wsSlug/dashboard" element={<Widget instance={{ id: `i-${type}`, type, x: 0, y: 0, w: 6, h: 4, settings } as never} />} />
+        <Route path="/w/:wsSlug/dashboard" element={
+          <RunnerQuotaAccess.Provider value={{ allowed: true, deny: vi.fn() }}>
+            <Widget instance={{ id: `i-${type}`, type, x: 0, y: 0, w: 6, h: 4, settings } as never} />
+          </RunnerQuotaAccess.Provider>
+        } />
       </Routes>
     </MemoryRouter>,
   );

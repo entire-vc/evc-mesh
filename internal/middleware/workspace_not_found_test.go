@@ -105,9 +105,6 @@ func TestRequireWorkspaceMemberScoped_TaskID_Live_Returns200(t *testing.T) {
 	mock.ExpectQuery("FROM tasks t JOIN projects p").
 		WithArgs(taskID).
 		WillReturnRows(sqlmock.NewRows([]string{"workspace_id"}).AddRow(wsID))
-	mock.ExpectQuery("set_config").
-		WithArgs(wsID.String()).
-		WillReturnRows(sqlmock.NewRows([]string{"set_config"}).AddRow(wsID.String()))
 	// RequireWorkspaceMember's agent branch is now an in-memory equality check
 	// against ContextKeyAgentAuthWorkspaceID (set below) — no DB query.
 
@@ -146,9 +143,6 @@ func TestRequireWorkspaceMemberScoped_TaskID_ForeignWorkspace_Not200(t *testing.
 	mock.ExpectQuery("FROM tasks t JOIN projects p").
 		WithArgs(taskID).
 		WillReturnRows(sqlmock.NewRows([]string{"workspace_id"}).AddRow(foreignWS))
-	mock.ExpectQuery("set_config").
-		WithArgs(foreignWS.String()).
-		WillReturnRows(sqlmock.NewRows([]string{"set_config"}).AddRow(foreignWS.String()))
 	// The agent's presented key authenticated into its OWN workspace, not
 	// foreignWS — the equality check refuses regardless of what other grants
 	// the agent might separately hold.
@@ -224,14 +218,11 @@ func TestRequireWorkspaceMemberScoped_CompositeRoute_TaskIDNotFoundWithArtifactI
 		WithArgs(sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows([]string{"workspace_id"}))
 	// artifact_id resolves fine, to the agent's own workspace — WorkspaceRLS
-	// still sets the RLS session to it (mismatch is a downstream guard
-	// decision, not something WorkspaceRLS itself skips set_config for).
+	// sets the Echo context to it (mismatch is a downstream guard
+	// decision, not something WorkspaceRLS itself suppresses).
 	mock.ExpectQuery("FROM artifacts a").
 		WithArgs(artifactID).
 		WillReturnRows(sqlmock.NewRows([]string{"workspace_id"}).AddRow(ownWS))
-	mock.ExpectQuery("set_config").
-		WithArgs(ownWS.String()).
-		WillReturnRows(sqlmock.NewRows([]string{"set_config"}).AddRow(ownWS.String()))
 
 	e := echo.New()
 	c := e.NewContext(httptest.NewRequest(http.MethodGet, "/", http.NoBody), httptest.NewRecorder())

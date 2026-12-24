@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
@@ -365,7 +365,7 @@ func (s *ExtensionWorkspaceService) List(ctx context.Context, ws uuid.UUID) ([]W
 			// whole list (Keep 502 turned GET /extensions into 500).
 			// Provider and secret store errors carry no credential-free
 			// guarantee, so only a fixed class goes to the log.
-			log.Printf("WARN extensions list: workspace %s: extension %q: %s", ws, m.ID, statusErrorClass(err))
+			slog.Warn(fmt.Sprintf("extensions list: extension %q: %s", m.ID, statusErrorClass(err)), "workspace_id", ws, "extension", m.ID, "error_class", statusErrorClass(err))
 			sv = degradedStatusView(m.Version)
 		}
 		v, err := s.viewOf(ctx, ws, p, sv)

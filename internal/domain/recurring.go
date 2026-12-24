@@ -60,7 +60,7 @@ type RecurringSchedule struct {
 
 	// URL is the canonical deep-link opening the project settings Recurring
 	// tab anchored on this schedule, e.g.
-	// https://mesh.entire.host/w/<wsSlug>/p/<projSlug>/settings?tab=recurring&schedule=<id>.
+	// https://mesh.example.invalid/w/<wsSlug>/p/<projSlug>/settings?tab=recurring&schedule=<id>.
 	// Unlike Task.URL/Project.URL (short /t/<id>, /p/<id> resolver links), a
 	// schedule's target lives on the canonical /w/<wsSlug>/p/<slug>/settings
 	// path — the /p/<id> resolver forwards the query but lands on the project

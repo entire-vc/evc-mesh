@@ -8,7 +8,7 @@ import { useWorkspaceStore } from "@/stores/workspace";
 import type { Async } from "@/core/dashboard/types";
 import { pickHome, normalizeList, saveWidgets, normalizeDoc } from "@/core/dashboard/page/data";
 import type { DashboardDoc } from "@/core/dashboard/page/model";
-import { isUserUsage, quotaQuery, stateToSettings, usageQuery, type StatsState } from "./state";
+import { DEFAULT_STATE, isUserUsage, quotaQuery, stateToSettings, usageQuery, type StatsState } from "./state";
 import type { QuotaResponse, UsageResponse } from "./types";
 
 export const CACHE_MS = 30_000;
@@ -51,7 +51,7 @@ function cached<T>(key: string, load: () => Promise<T>, now = Date.now()): Promi
 /** `path?query`: the API helper takes single-valued params only, and filters repeat their key. */
 const withQuery = (path: string, q: URLSearchParams) => `${path}?${q.toString()}`;
 
-function useRead<T>(path: string | null, userScope = false): Async<T> {
+export function useAnalyticsRead<T>(path: string | null, userScope = false, autoRefresh = false): Async<T> {
   const wsId = useWorkspaceStore((s) => s.currentWorkspace?.id);
   const viewerId = useAuthStore((s) => s.user?.id);
   const scope = userScope ? "me" : wsId;
@@ -62,15 +62,23 @@ function useRead<T>(path: string | null, userScope = false): Async<T> {
     if (!key || !scope || !path) return;
     let live = true;
     const root = userScope ? "/api/v1/me/analytics" : base(scope);
-    cached(key, () => api<T>(`${root}${path}`))
+    const run = () => cached(key, () => api<T>(`${root}${path}`))
       .then((value) => live && setLoaded({ key, value }))
       .catch((e) => live && setLoaded({ key, error: e instanceof Error ? e : new Error(String(e)) }));
+    const refresh = () => {
+      if (!document.hidden) void run();
+    };
+    void run();
+    const timer = autoRefresh ? window.setInterval(refresh, CACHE_MS) : undefined;
+    if (autoRefresh) document.addEventListener("visibilitychange", refresh);
     return () => {
       live = false;
+      window.clearInterval(timer);
+      if (autoRefresh) document.removeEventListener("visibilitychange", refresh);
     };
     // scope and path are part of key; attempt re-runs a failed read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, attempt]);
+  }, [key, attempt, autoRefresh]);
   return useMemo<Async<T>>(() => {
     if (!loaded || loaded.key !== key) return { state: "loading" };
     if ("error" in loaded) return { state: "error", error: loaded.error, retry: () => setAttempt((n) => n + 1) };
@@ -78,14 +86,21 @@ function useRead<T>(path: string | null, userScope = false): Async<T> {
   }, [loaded, key]);
 }
 
+/** Discover quota access with the same cached workspace usage read as the statistics view. */
+export async function readWorkspaceQuotaCapability(wsId: string, viewerId: string): Promise<boolean> {
+  const path = withQuery("/usage", usageQuery({ ...DEFAULT_STATE, m: "tokens", p: "1d", n: 1 }));
+  const usage = await cached(`${viewerId}@${wsId}${path}`, () => api<UsageResponse>(`${base(wsId)}${path}`));
+  return usage.capabilities?.quota === true;
+}
+
 /** Usage of the state (§3.1); `null` state: not asked (the quota view is open). */
 export function useUsage(st: StatsState | null): Async<UsageResponse> {
-  return useRead<UsageResponse>(st ? withQuery("/usage", usageQuery(st)) : null, Boolean(st && isUserUsage(st)));
+  return useAnalyticsRead<UsageResponse>(st ? withQuery("/usage", usageQuery(st)) : null, Boolean(st && isUserUsage(st)));
 }
 
 /** Subscription limits of the state (§3.2); `null`: not asked. */
 export function useQuota(st: StatsState | null): Async<QuotaResponse> {
-  return useRead<QuotaResponse>(st ? withQuery("/quota", quotaQuery(st)) : null);
+  return useAnalyticsRead<QuotaResponse>(st ? withQuery("/quota", quotaQuery(st)) : null);
 }
 
 /** Downloads the CSV of what is on screen: the same query with `format=csv`. */

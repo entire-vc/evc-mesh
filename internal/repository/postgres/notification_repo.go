@@ -11,12 +11,15 @@ import (
 	"github.com/lib/pq"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 )
 
 // NotificationRepo implements repository.NotificationRepository with PostgreSQL.
 type NotificationRepo struct {
 	db *sqlx.DB
 }
+
+var _ repository.NotificationRepository = (*NotificationRepo)(nil)
 
 // NewNotificationRepo creates a new NotificationRepo.
 func NewNotificationRepo(db *sqlx.DB) *NotificationRepo {

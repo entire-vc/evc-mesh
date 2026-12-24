@@ -3,7 +3,7 @@ package eventbus
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -16,7 +16,7 @@ import (
 // PostgreSQL. This ensures all events are persisted even if the inline
 // write in PublishEvent failed.
 func (eb *EventBus) runPGWriter(ctx context.Context) {
-	log.Println("[eventbus/pgwriter] Starting PG writer worker")
+	slog.Info("eventbus pgwriter worker starting")
 
 	// Create (or attach to) the pg-writer durable consumer.
 	consumer, err := eb.js.CreateOrUpdateConsumer(ctx, StreamName, jetstream.ConsumerConfig{
@@ -28,7 +28,7 @@ func (eb *EventBus) runPGWriter(ctx context.Context) {
 		MaxDeliver:    10,
 	})
 	if err != nil {
-		log.Printf("[eventbus/pgwriter] ERROR: failed to create consumer: %v", err)
+		slog.Error("eventbus pgwriter failed to create consumer", "error", err)
 		return
 	}
 
@@ -38,7 +38,7 @@ func (eb *EventBus) runPGWriter(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			log.Println("[eventbus/pgwriter] Shutting down")
+			slog.Info("eventbus pgwriter worker shutting down")
 			return
 		default:
 		}
@@ -52,7 +52,7 @@ func (eb *EventBus) runPGWriter(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			log.Printf("[eventbus/pgwriter] Fetch error: %v", err)
+			slog.Warn("eventbus pgwriter fetch error", "error", err)
 			time.Sleep(1 * time.Second)
 			continue
 		}
@@ -66,7 +66,7 @@ func (eb *EventBus) runPGWriter(ctx context.Context) {
 				return
 			}
 			// Log non-timeout errors. Timeouts are normal when no messages are available.
-			log.Printf("[eventbus/pgwriter] Batch error: %v", fetchErr)
+			slog.Warn("eventbus pgwriter batch error", "error", fetchErr)
 		}
 	}
 }
@@ -76,17 +76,17 @@ func (eb *EventBus) runPGWriter(ctx context.Context) {
 func (eb *EventBus) processPGWriterMessage(ctx context.Context, natsMsg jetstream.Msg) {
 	var msg domain.EventBusMessage
 	if err := json.Unmarshal(natsMsg.Data(), &msg); err != nil {
-		log.Printf("[eventbus/pgwriter] ERROR: failed to unmarshal message: %v", err)
+		slog.Error("eventbus pgwriter failed to unmarshal message", "error", err)
 		// Ack the message to avoid redelivery of malformed data.
 		_ = natsMsg.Ack()
 		return
 	}
 
 	if err := eb.repo.Upsert(ctx, &msg); err != nil {
-		log.Printf("[eventbus/pgwriter] Event %s persist error: %v", msg.ID, err)
+		slog.Error("eventbus pgwriter event persist error", "event_id", msg.ID, "error", err)
 	}
 
 	if err := natsMsg.Ack(); err != nil {
-		log.Printf("[eventbus/pgwriter] ERROR: failed to ack message: %v", err)
+		slog.Error("eventbus pgwriter failed to ack message", "error", err)
 	}
 }

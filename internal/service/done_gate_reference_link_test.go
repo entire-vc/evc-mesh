@@ -29,7 +29,7 @@ func TestMoveTask_Done_ReferenceLinkOnOpenMR(t *testing.T) {
 			statusRepo.items[statusID] = &domain.TaskStatus{ID: statusID, ProjectID: projectID, Category: domain.StatusCategoryDone}
 			vcsRepo.items = append(vcsRepo.items, domain.VCSLink{
 				ID: uuid.New(), TaskID: taskID, Provider: domain.VCSProviderGitLab, LinkType: tc.linkType,
-				Status: domain.VCSLinkStatusOpen, URL: "https://gitlab.example.invalid/entire-vc/other/-/merge_requests/90", ExternalID: "90",
+				Status: domain.VCSLinkStatusOpen, URL: "https://git.example.invalid/entire-vc/other/-/merge_requests/90", ExternalID: "90",
 			})
 
 			err := svc.MoveTask(context.Background(), taskID, MoveTaskInput{StatusID: &statusID})

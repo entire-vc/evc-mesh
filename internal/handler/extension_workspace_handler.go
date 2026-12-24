@@ -10,7 +10,6 @@ import (
 	"github.com/entire-vc/evc-mesh/internal/extensions"
 	mw "github.com/entire-vc/evc-mesh/internal/middleware"
 	"github.com/entire-vc/evc-mesh/internal/repository"
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
 	"github.com/entire-vc/evc-mesh/internal/service"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
@@ -157,7 +156,7 @@ func (h *ExtensionWorkspaceHandler) setEnabled(c echo.Context, enabled bool) err
 	// Switching the Runner appends a catalog revision authored by this user.
 	ctx := c.Request().Context()
 	if user, err := mw.GetUserID(c); err == nil {
-		ctx = postgres.WithRuntimeAuthor(ctx, user)
+		ctx = repository.WithRuntimeAuthor(ctx, user)
 	}
 	v, err := h.svc.SetEnabled(ctx, ws, c.Param("ext_id"), enabled, req.Confirm)
 	if err != nil {

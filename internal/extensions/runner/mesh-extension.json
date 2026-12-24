@@ -632,6 +632,89 @@
           "uniqueItems": true,
           "default": []
         },
+        "reservation_limits": {
+          "type": "object",
+          "title": "Reservation limits",
+          "title_i18n": {
+            "ru": "Лимиты резерваций"
+          },
+          "x-help": "Per-profile reservation limits configured through the Runtime API. These reservations also count toward the shared pool.",
+          "x-help_i18n": {
+            "ru": "Лимиты резерваций по профилям задаются через API Runtime. Эти резервации также занимают слоты общего пула."
+          },
+          "x-key-ref": "permitted_profiles",
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$"
+          },
+          "maxProperties": 256,
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "max_concurrency": {
+                "type": "integer",
+                "title": "Maximum concurrent reservations",
+                "title_i18n": {
+                  "ru": "Максимум одновременных резерваций"
+                },
+                "x-help": "The number of reservations this agent can hold at once on this profile.",
+                "x-help_i18n": {
+                  "ru": "Сколько резерваций агент может одновременно держать на этом профиле."
+                },
+                "minimum": 1,
+                "maximum": 10000
+              }
+            },
+            "required": ["max_concurrency"]
+          }
+        },
+        "w3_inference": {
+          "type": "object",
+          "title": "W3 inference",
+          "title_i18n": {
+            "ru": "Инференс W3"
+          },
+          "x-help": "Limits this binding to inference for one task under its active writer.",
+          "x-help_i18n": {
+            "ru": "Ограничивает привязку инференсом для одной задачи с активным агентом-писателем."
+          },
+          "additionalProperties": false,
+          "properties": {
+            "task_id": {
+              "type": "string",
+              "title": "Eval task ID",
+              "title_i18n": {
+                "ru": "ID задачи оценки"
+              },
+              "x-help": "The task whose live checkout the worker uses.",
+              "x-help_i18n": {
+                "ru": "Задача, чей активный checkout использует воркер."
+              },
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            },
+            "writer_agent_id": {
+              "type": "string",
+              "title": "Writer agent ID",
+              "title_i18n": {
+                "ru": "ID агента-писателя"
+              },
+              "x-help": "The agent holding the live checkout and writer reservation.",
+              "x-help_i18n": {
+                "ru": "Агент, который держит активный checkout и основную бронь."
+              },
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            }
+          },
+          "required": [
+            "task_id",
+            "writer_agent_id"
+          ]
+        },
         "policy": {
           "type": "object",
           "title": "Routing",

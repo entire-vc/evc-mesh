@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -16,8 +17,8 @@ import (
 
 func TestRepoFromVCSURL(t *testing.T) {
 	cases := []struct{ in, want string }{
-		{"https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/12", "entire-vc/evc-mesh"},
-		{"https://gitlab.example.invalid/a/b/c/-/merge_requests/3", "a/b/c"},
+		{"https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/12", "entire-vc/evc-mesh"},
+		{"https://git.example.invalid/a/b/c/-/merge_requests/3", "a/b/c"},
 		{"https://github.com/Entire-VC/Repo/pull/7", "entire-vc/repo"},
 		{"https://example.com/nothing", ""},
 	}
@@ -350,4 +351,38 @@ func TestCloseOnMergeShadow_JournaledURLCarriesNoCredentials(t *testing.T) {
 			t.Errorf("journal entry leaks %q: %s", leak, body)
 		}
 	}
+}
+
+type failingShadowActivity struct {
+	repository.ActivityLogRepository
+}
+
+func (failingShadowActivity) Create(context.Context, *domain.ActivityLog) error {
+	return errors.New("activity write failed")
+}
+
+type panicRulesConfigSvc struct{ RulesService }
+
+func (panicRulesConfigSvc) GetProjectWorkflowRules(context.Context, uuid.UUID, *uuid.UUID) (*domain.WorkflowRulesResponse, error) {
+	panic("boom")
+}
+
+func TestCloseOnMergeShadowSweep_LogsActivityError(t *testing.T) {
+	on := uuid.New()
+	rows := []repository.MergedPROpenTask{{TaskID: uuid.New(), ProjectID: on, LinkURL: "https://github.com/a/b/pull/1"}}
+	svc := NewCloseOnMergeShadowService(shadowLinks{rows: rows}, failingShadowActivity{}, shadowProjects{ws: uuid.New()}, shadowRules{on: map[uuid.UUID]bool{on: true}})
+	n, err := svc.Sweep(context.Background())
+	require.NoError(t, err)
+	if n != 0 {
+		t.Fatalf("expected 0 written on activity error, got %d", n)
+	}
+}
+
+func TestShadowReviewRoute_RecoversFromPanic(t *testing.T) {
+	ts := &taskService{
+		rulesConfigSvc: panicRulesConfigSvc{},
+		agentRepo:      NewMockAgentRepository(),
+		projectRepo:    NewMockProjectRepository(),
+	}
+	ts.shadowRecordReviewRoute(context.Background(), &domain.Task{ID: uuid.New(), ProjectID: uuid.New()}, nil, domain.AssigneeTypeUnassigned, &domain.TaskStatus{Name: "review"})
 }

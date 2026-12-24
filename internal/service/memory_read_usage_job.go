@@ -2,23 +2,23 @@ package service
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"time"
 
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 )
 
 // MemoryReadUsageJob attributes recall answers to their use
 // (memory_read_usage, U3) off the request path: every interval it runs one
-// MemoryReadUsageRepo.ProcessOnce. It runs only with MEMORY_READ_LOG on.
+// MemoryReadUsageRepository.ProcessOnce. It runs only with MEMORY_READ_LOG on.
 type MemoryReadUsageJob struct {
-	repo     *postgres.MemoryReadUsageRepo
+	repo     repository.MemoryReadUsageRepository
 	interval time.Duration
 	now      func() time.Time
 }
 
 // NewMemoryReadUsageJob creates the job; interval <= 0 means 5 minutes.
-func NewMemoryReadUsageJob(repo *postgres.MemoryReadUsageRepo, interval time.Duration) *MemoryReadUsageJob {
+func NewMemoryReadUsageJob(repo repository.MemoryReadUsageRepository, interval time.Duration) *MemoryReadUsageJob {
 	if interval <= 0 {
 		interval = 5 * time.Minute
 	}
@@ -30,11 +30,10 @@ func NewMemoryReadUsageJob(repo *postgres.MemoryReadUsageRepo, interval time.Dur
 func (j *MemoryReadUsageJob) RunOnce(ctx context.Context) {
 	res, err := j.repo.ProcessOnce(ctx, j.now())
 	if err != nil {
-		log.Printf("memory read usage: %v", err)
+		slog.Warn("memory read usage: process failed", "error", err)
 	}
 	if res.Inserted > 0 || res.Finalized > 0 {
-		log.Printf("memory read usage: %d read(s) evaluated, %d usage row(s) added, %d read(s) finalized",
-			res.Reads, res.Inserted, res.Finalized)
+		slog.Info("memory read usage: processed batch", "reads", res.Reads, "inserted", res.Inserted, "finalized", res.Finalized)
 	}
 }
 

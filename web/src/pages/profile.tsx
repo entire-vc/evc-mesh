@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { LanguageSelect } from "@/components/language-select";
+import { ApiTokensSection } from "@/pages/api-tokens";
 import { AppAccessSection } from "@/pages/connected-apps";
 import { apiErrorMessage } from "@/lib/api-error";
 import { cn } from "@/lib/cn";
@@ -301,6 +302,7 @@ export function ProfilePage() {
       <AppearanceCard />
       <LanguageCard />
       <MyAgentsCard />
+      <ApiTokensSection />
       <AppAccessSection />
     </div>
   );

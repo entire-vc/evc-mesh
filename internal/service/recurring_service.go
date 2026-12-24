@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"sync"
 	"text/template"
@@ -538,13 +538,13 @@ func (s *recurringService) TriggerNow(ctx context.Context, id uuid.UUID) (*domai
 
 	// Increment instance count without changing next_run_at (don't disrupt the regular schedule).
 	if err := s.recurringRepo.IncrementInstance(ctx, schedule.ID, schedule.NextRunAt); err != nil {
-		log.Printf("[recurring] WARNING: TriggerNow IncrementInstance failed for schedule %s: %v", schedule.ID, err)
+		slog.Warn("recurring: TriggerNow IncrementInstance failed", "schedule_id", schedule.ID, "error", err)
 	}
 
 	// Supersede any open instances from the same schedule (same as runOneSchedule).
 	workedCount, missedCount, superErr := s.taskSvc.SupersedeRecurringInstances(ctx, schedule.ID, task.ID)
 	if superErr != nil {
-		log.Printf("[recurring] WARNING: TriggerNow SupersedeRecurringInstances for schedule %s: %v", schedule.ID, superErr)
+		slog.Warn("recurring: TriggerNow SupersedeRecurringInstances failed", "schedule_id", schedule.ID, "error", superErr)
 	}
 	s.recordMissedOutcome(ctx, schedule, task.ID, workedCount, missedCount)
 
@@ -594,7 +594,7 @@ func (s *recurringService) RunDue(ctx context.Context) (int, error) {
 	created := 0
 	for r := range results {
 		if r.err != nil {
-			log.Printf("[recurring] ERROR processing schedule: %v", r.err)
+			slog.Error("recurring: failed processing schedule", "error", r.err)
 		} else if r.created {
 			created++
 		}
@@ -615,12 +615,12 @@ func (s *recurringService) RunDue(ctx context.Context) (int, error) {
 func (s *recurringService) runOneSchedule(ctx context.Context, schedule *domain.RecurringSchedule) (bool, error) {
 	// Check ends_at.
 	if schedule.EndsAt != nil && time.Now().After(*schedule.EndsAt) {
-		log.Printf("[recurring] schedule %s past ends_at, skipping", schedule.ID)
+		slog.Info("recurring: schedule past ends_at, skipping", "schedule_id", schedule.ID)
 		return false, nil
 	}
 	// Check max_instances.
 	if schedule.MaxInstances != nil && schedule.InstanceCount >= *schedule.MaxInstances {
-		log.Printf("[recurring] schedule %s reached max_instances %d, skipping", schedule.ID, *schedule.MaxInstances)
+		slog.Info("recurring: schedule reached max_instances, skipping", "schedule_id", schedule.ID, "max_instances", *schedule.MaxInstances)
 		return false, nil
 	}
 
@@ -643,8 +643,12 @@ func (s *recurringService) runOneSchedule(ctx context.Context, schedule *domain.
 				missed++
 				cur = *next
 			}
-			log.Printf("[recurring] WARN schedule %s recovered: skipped %d missed occurrence(s) (%s → %s), creating 1 catch-up instance",
-				schedule.ID, missed, schedule.NextRunAt.Format(time.RFC3339), now.Format(time.RFC3339))
+			slog.Warn("recurring: schedule recovered, skipped missed occurrences",
+				"schedule_id", schedule.ID,
+				"missed", missed,
+				"from", schedule.NextRunAt.Format(time.RFC3339),
+				"to", now.Format(time.RFC3339),
+			)
 		}
 	}
 
@@ -657,7 +661,7 @@ func (s *recurringService) runOneSchedule(ctx context.Context, schedule *domain.
 	// prev+interval — so catch-up never produces a burst of back-dated instances.
 	nextRun, nextRunErr := computeNextRun(schedule.CronExpr, schedule.Timezone, now)
 	if nextRunErr != nil {
-		log.Printf("[recurring] WARNING: computeNextRun for schedule %s failed: %v", schedule.ID, nextRunErr)
+		slog.Warn("recurring: computeNextRun failed", "schedule_id", schedule.ID, "error", nextRunErr)
 		nextRun = nil
 	}
 
@@ -666,10 +670,10 @@ func (s *recurringService) runOneSchedule(ctx context.Context, schedule *domain.
 	// as ONE card instead of a fresh #id every tick, each asking the same still-open
 	// question separately (the shape of the recurring-duplicate class this fixes).
 	if openTask, findErr := s.taskSvc.FindOpenRecurringInstance(ctx, schedule.ID); findErr != nil {
-		log.Printf("[recurring] WARNING: FindOpenRecurringInstance for schedule %s failed: %v — proceeding to create a new instance", schedule.ID, findErr)
+		slog.Warn("recurring: FindOpenRecurringInstance failed, creating new instance", "schedule_id", schedule.ID, "error", findErr)
 	} else if openTask != nil {
 		if repeatErr := s.taskSvc.RepeatOpenInstance(ctx, openTask.ID); repeatErr != nil {
-			log.Printf("[recurring] ERROR: RepeatOpenInstance for schedule %s task %s failed: %v", schedule.ID, openTask.ID, repeatErr)
+			slog.Error("recurring: RepeatOpenInstance failed", "schedule_id", schedule.ID, "task_id", openTask.ID, "error", repeatErr)
 			return false, fmt.Errorf("runOneSchedule RepeatOpenInstance for schedule %s: %w", schedule.ID, repeatErr)
 		}
 		// No new instance was created, so advance next_run_at only — instance_count,
@@ -692,16 +696,16 @@ func (s *recurringService) runOneSchedule(ctx context.Context, schedule *domain.
 		// Always advance next_run_at and record the failure in the DB so the same
 		// poisoned INSERT is not retried on every 60 s scheduler tick, even across restarts.
 		if rfErr := s.recurringRepo.RecordFailure(ctx, schedule.ID, nextRun, err.Error()); rfErr != nil {
-			log.Printf("[recurring] ERROR recording failure for schedule %s: %v", schedule.ID, rfErr)
+			slog.Error("recurring: recording failure failed", "schedule_id", schedule.ID, "error", rfErr)
 		}
 
 		// consecutive_failures in the DB is now priorFailures+1. Compare against threshold.
 		newFails := priorFailures + 1
 		if newFails >= maxConsecutiveFailures {
 			if qErr := s.recurringRepo.Quarantine(ctx, schedule.ID); qErr != nil {
-				log.Printf("[recurring] ERROR quarantining schedule %s: %v", schedule.ID, qErr)
+				slog.Error("recurring: quarantining schedule failed", "schedule_id", schedule.ID, "error", qErr)
 			} else {
-				log.Printf("[recurring] ERROR schedule %s quarantined after %d consecutive failures: %v", schedule.ID, newFails, err)
+				slog.Error("recurring: schedule quarantined after consecutive failures", "schedule_id", schedule.ID, "failures", newFails, "error", err)
 				if s.alertFunc != nil {
 					s.alertFunc(schedule.ID, err)
 				}
@@ -714,7 +718,7 @@ func (s *recurringService) runOneSchedule(ctx context.Context, schedule *domain.
 	// Success: reset DB failure counter so a future failure starts fresh from 0.
 	if schedule.ConsecutiveFailures > 0 {
 		if rfErr := s.recurringRepo.ResetConsecutiveFailures(ctx, schedule.ID); rfErr != nil {
-			log.Printf("[recurring] WARNING: ResetConsecutiveFailures for schedule %s: %v", schedule.ID, rfErr)
+			slog.Warn("recurring: ResetConsecutiveFailures failed", "schedule_id", schedule.ID, "error", rfErr)
 		}
 	}
 
@@ -722,7 +726,7 @@ func (s *recurringService) runOneSchedule(ctx context.Context, schedule *domain.
 	// in review/in-progress waiting for an agent that will never pick them up again.
 	workedCount, missedCount, superErr := s.taskSvc.SupersedeRecurringInstances(ctx, schedule.ID, newTask.ID)
 	if superErr != nil {
-		log.Printf("[recurring] WARNING: SupersedeRecurringInstances for schedule %s: %v", schedule.ID, superErr)
+		slog.Warn("recurring: SupersedeRecurringInstances failed", "schedule_id", schedule.ID, "error", superErr)
 	}
 	s.recordMissedOutcome(ctx, schedule, newTask.ID, workedCount, missedCount)
 
@@ -749,7 +753,7 @@ func (s *recurringService) recordMissedOutcome(ctx context.Context, schedule *do
 	if workedCount > 0 {
 		if schedule.ConsecutiveMissedOutcomes > 0 {
 			if err := s.recurringRepo.ResetConsecutiveMissedOutcomes(ctx, schedule.ID); err != nil {
-				log.Printf("[recurring] WARNING: ResetConsecutiveMissedOutcomes for schedule %s: %v", schedule.ID, err)
+				slog.Warn("recurring: ResetConsecutiveMissedOutcomes failed", "schedule_id", schedule.ID, "error", err)
 			}
 		}
 		return
@@ -759,13 +763,13 @@ func (s *recurringService) recordMissedOutcome(ctx context.Context, schedule *do
 	}
 	count, err := s.recurringRepo.RecordMissedOutcome(ctx, schedule.ID)
 	if err != nil {
-		log.Printf("[recurring] WARNING: RecordMissedOutcome for schedule %s: %v", schedule.ID, err)
+		slog.Warn("recurring: RecordMissedOutcome failed", "schedule_id", schedule.ID, "error", err)
 		return
 	}
 	if count < maxConsecutiveMissed {
 		return
 	}
-	log.Printf("[recurring] WARNING: schedule %s missed %d consecutive instance(s) (no real work before rollover)", schedule.ID, count)
+	slog.Warn("recurring: schedule missed consecutive instances", "schedule_id", schedule.ID, "missed_count", count)
 	if s.commentRepo == nil {
 		return
 	}
@@ -786,7 +790,7 @@ func (s *recurringService) recordMissedOutcome(ctx context.Context, schedule *do
 		UpdatedAt:    now,
 	}
 	if err := s.commentRepo.Create(ctx, comment); err != nil {
-		log.Printf("[recurring] WARNING: failed to post consecutive-miss alert comment on task %s: %v", newTaskID, err)
+		slog.Warn("recurring: failed to post consecutive-miss alert comment", "task_id", newTaskID, "error", err)
 	}
 }
 

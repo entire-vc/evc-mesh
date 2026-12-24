@@ -63,7 +63,7 @@ func TestSearchFilter_BothArms_EnforceScopeAndTags(t *testing.T) {
 		{scope: "agent", tags: []string{"kind:decision", "project:mesh"}},
 		{scope: "agent", tags: []string{"kind:decision"}},
 		{scope: "workspace", tags: []string{"kind:decision", "project:mesh"}},
-		{scope: "project", tags: []string{"pavel-decision"}},
+		{scope: "project", tags: []string{"owner-decision"}},
 	}
 
 	for _, s := range seeds {
@@ -116,7 +116,7 @@ func TestSearchFilter_BothArms_EnforceScopeAndTags(t *testing.T) {
 
 	t.Run("bm25 arm treats TagsAny as OR", func(t *testing.T) {
 		rows, err := repo.FullTextSearchRanked(ctx, wsID, nil, marker,
-			domain.MemorySearchFilter{TagsAny: []string{"pavel-decision", "project:mesh"}}, 50)
+			domain.MemorySearchFilter{TagsAny: []string{"owner-decision", "project:mesh"}}, 50)
 		require.NoError(t, err)
 
 		got := idsOf(rows)

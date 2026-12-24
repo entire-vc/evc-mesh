@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/url"
 	"strconv"
 	"strings"
@@ -203,7 +203,7 @@ func (s *vcsLinkService) SyncLink(ctx context.Context, taskID, linkID uuid.UUID)
 	}
 	changed, reason, err := syncGitLabLinkEvidence(ctx, s, src, *l)
 	if err != nil {
-		log.Printf("[vcs-link] sync link=%s task=%s url=%q: %v", l.ID, l.TaskID, l.URL, err)
+		slog.Warn("vcs link: gitlab sync failed", "link_id", l.ID, "task_id", l.TaskID, "url", l.URL, "error", err)
 		if !changed {
 			return nil, apierror.ServiceUnavailable("gitlab did not confirm the merge request; nothing was stored")
 		}
@@ -232,7 +232,7 @@ func (s *vcsLinkService) syncCreatedGitLabLink(ctx context.Context, link *domain
 	}
 	changed, _, err := syncGitLabLinkEvidence(ctx, s, src, *stored)
 	if err != nil {
-		log.Printf("[vcs-link] sync new link=%s task=%s url=%q: %v", link.ID, link.TaskID, link.URL, err)
+		slog.Warn("vcs link: gitlab sync for new link failed", "link_id", link.ID, "task_id", link.TaskID, "url", link.URL, "error", err)
 	}
 	if !changed {
 		return link

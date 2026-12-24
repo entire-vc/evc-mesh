@@ -33,7 +33,7 @@ import (
 //
 // A reader is bound, at issue and for good, to the exact request of
 // --request-file and to the ContentHub project of the Mesh workspace
-// (domain.LeadAcceptWorkspaceID / LeadAcceptEvidenceProjectID); stdout names
+// (MESH_LEAD_ACCEPT_WORKSPACE_ID / MESH_LEAD_ACCEPT_EVIDENCE_PROJECT_ID); stdout names
 // its id and binding_sha256. A token is written only to --token-file, created
 // new with mode 0600 (an existing file is refused), and is never printed.
 // There is no public API that issues one.
@@ -67,7 +67,7 @@ func runLeadAcceptMain(args []string) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cli := &leadAcceptCLI{repo: postgres.NewLeadAcceptRepo(db), stdout: os.Stdout, now: time.Now,
-		workspaceID: domain.LeadAcceptWorkspaceID, evidenceProjectID: domain.LeadAcceptEvidenceProjectID}
+		workspaceID: cfg.LeadAccept.WorkspaceID, evidenceProjectID: cfg.LeadAccept.EvidenceProjectID}
 	if err := cli.run(ctx, args); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		return 1
@@ -139,6 +139,9 @@ func (cli *leadAcceptCLI) run(ctx context.Context, args []string) error {
 			req, bad := domain.ParseLeadAcceptRequestJSON(raw)
 			if bad != nil {
 				return fmt.Errorf("request file is not a valid lead-accept request: %s", describeFields(bad))
+			}
+			if cli.workspaceID == uuid.Nil || cli.evidenceProjectID == uuid.Nil {
+				return errors.New("lead-accept workspace and evidence project are not configured")
 			}
 			in.Request = req
 			in.WorkspaceID = cli.workspaceID

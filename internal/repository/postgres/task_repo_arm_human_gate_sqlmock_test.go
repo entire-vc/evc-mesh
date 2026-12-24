@@ -243,7 +243,7 @@ func TestTaskRepo_ArmHumanGate_DeadlineCASE_NoDefaultMeansNoDeadline(t *testing.
 // the final branch AND that the interval is a BOUND parameter, not a literal: the one case
 // that actually produces a computed deadline is non-hard class + a real
 // recommended_default + no explicit deadline, and the window is
-// HUMAN_GATE_DEFAULT_TIMEOUT_H (default 24h, the regression —
+// HUMAN_GATE_DEFAULT_TIMEOUT_H (default 24h, an internal ticket / policy decision 2026-09-06 —
 // the original spec said 72h, changed before ship), never baked into the query text.
 func TestTaskRepo_ArmHumanGate_DeadlineCASE_SoftWithDefaultComputesFromConfiguredHours(t *testing.T) {
 	repo, mock, captured := captureTaskRepoSQL(t)

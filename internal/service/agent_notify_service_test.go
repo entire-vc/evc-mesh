@@ -2,7 +2,11 @@ package service
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -194,4 +198,69 @@ func TestAgentNotify_NilRepo_NoPanic(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("timeout")
 	}
+}
+
+type errEventsRepo struct {
+	trackingEventsRepo
+	err error
+}
+
+func (r *errEventsRepo) Create(context.Context, *domain.AgentEvent) error {
+	return r.err
+}
+
+func TestAgentNotify_DispatchAndRetryErrorPaths(t *testing.T) {
+	rdb := newSvcMiniredis(t)
+	agentID := uuid.New()
+
+	// 1. Agent lookup error.
+	svcLookupErr := NewAgentNotifyService(&notifyTestAgentSvc{err: errors.New("agent not found")}, rdb, nil).(*agentNotifyService)
+	svcLookupErr.dispatch(agentID, AgentNotification{EventType: "task.assigned", WorkspaceID: uuid.New()})
+
+	// 2. JSON marshal failure.
+	svcMarshalErr := NewAgentNotifyService(&notifyTestAgentSvc{agent: &domain.Agent{ID: agentID}}, rdb, nil).(*agentNotifyService)
+	svcMarshalErr.dispatch(agentID, AgentNotification{
+		EventType:   "task.assigned",
+		WorkspaceID: uuid.New(),
+		Payload:     map[string]any{"bad": func() {}},
+	})
+
+	// 3. Persist error triggers OnPersistErr and logs warning.
+	var gotPersistErr error
+	svcPersistErr := NewAgentNotifyService(
+		&notifyTestAgentSvc{agent: &domain.Agent{ID: agentID}},
+		rdb,
+		&errEventsRepo{err: errors.New("persist boom")},
+	).(*agentNotifyService)
+	svcPersistErr.dispatch(agentID, AgentNotification{
+		EventType:    "task.assigned",
+		WorkspaceID:  uuid.New(),
+		OnPersistErr: func(err error) { gotPersistErr = err },
+	})
+	require.Error(t, gotPersistErr)
+
+	// 4. deliverWithRetry: invalid URL, 4xx (no retry), and 5xx exhaustion.
+	var status atomic.Int32
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(int(status.Load()))
+	}))
+	t.Cleanup(srv.Close)
+
+	origBackoffs := callbackRetryBackoffs
+	callbackRetryBackoffs = []time.Duration{0, 0}
+	t.Cleanup(func() { callbackRetryBackoffs = origBackoffs })
+
+	svcRetry := &agentNotifyService{client: srv.Client()}
+	svcRetry.deliverWithRetry("://invalid-url", agentID, "task.assigned", "d1", []byte(`{}`))
+
+	status.Store(http.StatusBadRequest)
+	svcRetry.deliverWithRetry(srv.URL, agentID, "task.assigned", "d2", []byte(`{}`))
+	assert.Equal(t, int32(1), hits.Load(), "4xx must not retry")
+
+	hits.Store(0)
+	status.Store(http.StatusInternalServerError)
+	svcRetry.deliverWithRetry(srv.URL, agentID, "task.assigned", "d3", []byte(`{}`))
+	assert.Equal(t, int32(3), hits.Load(), "5xx should exhaust all attempts")
 }

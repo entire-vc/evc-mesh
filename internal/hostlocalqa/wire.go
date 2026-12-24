@@ -32,6 +32,9 @@ type Producer struct {
 // allows (workspace, agent and hostname). Runner, host and session come from the
 // authenticated receiver, not from the policy.
 func (p *Policy) Admitted(t Target) bool {
+	if p == nil {
+		return false
+	}
 	return t.WorkspaceID == p.WorkspaceID && t.AgentID == p.AgentID && t.Hostname == p.Hostname
 }
 

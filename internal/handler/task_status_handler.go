@@ -23,17 +23,20 @@ func NewTaskStatusHandler(ss service.TaskStatusService) *TaskStatusHandler {
 
 // createTaskStatusRequest represents the JSON body for creating a task status.
 type createTaskStatusRequest struct {
-	Name     string                `json:"name"`
-	Color    string                `json:"color"`
-	Category domain.StatusCategory `json:"category"`
+	Name      string                `json:"name"`
+	Slug      string                `json:"slug"`
+	IsDefault bool                  `json:"is_default"`
+	Color     string                `json:"color"`
+	Category  domain.StatusCategory `json:"category"`
 }
 
 // updateTaskStatusRequest represents the JSON body for updating a task status.
 type updateTaskStatusRequest struct {
-	Name     *string                `json:"name"`
-	Slug     *string                `json:"slug"`
-	Color    *string                `json:"color"`
-	Category *domain.StatusCategory `json:"category"`
+	Name      *string                `json:"name"`
+	IsDefault *bool                  `json:"is_default"`
+	Slug      *string                `json:"slug"`
+	Color     *string                `json:"color"`
+	Category  *domain.StatusCategory `json:"category"`
 }
 
 // reorderStatusesRequest represents the JSON body for reordering statuses.
@@ -101,6 +104,8 @@ func (h *TaskStatusHandler) Create(c echo.Context) error {
 		ID:        uuid.New(),
 		ProjectID: projID,
 		Name:      req.Name,
+		Slug:      req.Slug,
+		IsDefault: req.IsDefault,
 		Color:     req.Color,
 		Category:  req.Category,
 	}
@@ -110,6 +115,34 @@ func (h *TaskStatusHandler) Create(c echo.Context) error {
 	}
 
 	return c.JSON(http.StatusCreated, status)
+}
+
+// Delete handles DELETE /projects/:proj_id/statuses/:status_id.
+func (h *TaskStatusHandler) Delete(c echo.Context) error {
+	projectID, err := uuid.Parse(c.Param("proj_id"))
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, apierror.BadRequest("invalid project_id"))
+	}
+	statusID, err := uuid.Parse(c.Param("status_id"))
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, apierror.BadRequest("invalid status_id"))
+	}
+
+	// Resolve through the project in the URL, never delete an arbitrary status
+	// just because the caller may manage a different project.
+	statuses, err := h.statusService.ListByProject(c.Request().Context(), projectID)
+	if err != nil {
+		return handleError(c, err)
+	}
+	for _, status := range statuses {
+		if status.ID == statusID {
+			if err := h.statusService.Delete(c.Request().Context(), statusID); err != nil {
+				return handleError(c, err)
+			}
+			return c.NoContent(http.StatusNoContent)
+		}
+	}
+	return c.JSON(http.StatusNotFound, apierror.NotFound("TaskStatus"))
 }
 
 // Update handles PATCH /projects/:proj_id/statuses/:status_id
@@ -176,7 +209,11 @@ func (h *TaskStatusHandler) Update(c echo.Context) error {
 		status.Category = *req.Category
 	}
 
-	if err := h.statusService.Update(c.Request().Context(), status); err != nil {
+	var defaultChange []bool
+	if req.IsDefault != nil {
+		defaultChange = []bool{*req.IsDefault}
+	}
+	if err := h.statusService.Update(c.Request().Context(), status, defaultChange...); err != nil {
 		return handleError(c, err)
 	}
 

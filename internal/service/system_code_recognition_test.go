@@ -22,9 +22,9 @@ const (
 	// Comment 06f075ea, 2026-08-24, as stored in production.
 	legacyProdReleaseBody  = "🔓 Auto: human_gate снят — автор запроса отозвал его сам (blocker самоустранился)."
 	legacyEndpointHintBody = "🤖 Auto: human_gate поднят не маркером «❓ Blocking», а через API/кнопку — комментарий его не снимает: гейт снимается кнопкой «Снять гейт» в карточке (для агента — clear_human_gate / DELETE /tasks/{id}/human-gate). Ваш комментарий сохранён и виден исполнителю."
-	legacySoftTimeoutBody  = "⏳ Auto: human_gate снят по истечении мягкого таймаута (взведён 2026-09-01T10:00:00Z, класс: мягкий) — фиде разморожен, но вопрос НЕ отвечен: он остаётся открытым и ждёт Pavel'я в дайджесте."
+	legacySoftTimeoutBody  = "⏳ Auto: human_gate снят по истечении мягкого таймаута (взведён 2026-09-01T10:00:00Z, класс: мягкий) — фиде разморожен, но вопрос НЕ отвечен: он остаётся открытым и ждёт владельца в дайджесте."
 	legacyRepeatBody       = "🔁 Повтор 2: расписание сработало снова, но этот инстанс ещё не закрыт — новая карточка не создана."
-	legacyMovedToTriage    = "🤖 Auto: задача переведена в triage из-за «❓ Blocking @pavel» в комментарии выше (per CLAUDE-workflow.md §0b)"
+	legacyMovedToTriage    = "🤖 Auto: задача переведена в triage из-за «❓ Blocking @owner» в комментарии выше (per CLAUDE-workflow.md §0b)"
 )
 
 func sysComment(authorType domain.ActorType, code *string, body string) *domain.Comment {

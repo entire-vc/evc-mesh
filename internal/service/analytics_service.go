@@ -9,17 +9,33 @@ import (
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
+// AnalyticsOption configures optional collaborators on AnalyticsService.
+type AnalyticsOption func(*analyticsService)
+
+// WithAnalyticsQuota attaches the quota visibility check for workspace usage queries.
+func WithAnalyticsQuota(q repository.RuntimeQuotaVisibility) AnalyticsOption {
+	return func(s *analyticsService) { s.quota = q }
+}
+
 // analyticsService implements AnalyticsService using raw SQL for efficiency.
 type analyticsService struct {
-	db *sqlx.DB
+	db    *sqlx.DB
+	quota repository.RuntimeQuotaVisibility
 }
 
 // NewAnalyticsService creates a new analyticsService.
-func NewAnalyticsService(db *sqlx.DB) AnalyticsService {
-	return &analyticsService{db: db}
+func NewAnalyticsService(db *sqlx.DB, opts ...AnalyticsOption) AnalyticsService {
+	s := &analyticsService{db: db}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
 }
 
 // GetMetrics returns aggregated workspace/project metrics for the given filter,

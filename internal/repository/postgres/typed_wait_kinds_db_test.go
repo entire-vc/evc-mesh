@@ -136,12 +136,12 @@ func TestTurnCommandRepo_HumanWaitReusesQuestion_DB(t *testing.T) {
 
 	question := uuid.New()
 	_, err = f.db.Exec(`INSERT INTO comments (id, task_id, author_id, author_type, body, metadata, is_internal, created_at, updated_at)
-		VALUES ($1, $2, $3, 'agent', '❓ Blocking @alex: ship?', '{}', false, now(), now())`, question, f.task, f.agent)
+		VALUES ($1, $2, $3, 'agent', '❓ Blocking @owner: ship?', '{}', false, now(), now())`, question, f.task, f.agent)
 	require.NoError(t, err)
-	ref, who, q := "comment:"+question.String(), "alex", "ship?"
+	ref, who, q := "comment:"+question.String(), "owner", "ship?"
 	res, err := repo.CommitTurn(ctx, &domain.TurnCommand{TaskID: f.task, AgentID: f.agent, Kind: domain.TurnOutcomeWait,
-		CommentID: &question, RuntimeReason: "@alex's answer",
-		Wait: &domain.TaskWait{Kind: domain.TaskWaitHuman, HumanGateRef: &ref, Addressee: &who, Question: &q, Note: "asked @alex"}})
+		CommentID: &question, RuntimeReason: "@owner's answer",
+		Wait: &domain.TaskWait{Kind: domain.TaskWaitHuman, HumanGateRef: &ref, Addressee: &who, Question: &q, Note: "asked @owner"}})
 	require.NoError(t, err)
 	assert.Equal(t, question, res.CommentID)
 	var comments int
@@ -153,7 +153,7 @@ func TestTurnCommandRepo_HumanWaitReusesQuestion_DB(t *testing.T) {
 	require.NotNil(t, got)
 	assert.Equal(t, domain.TaskWaitHuman, got.Kind)
 	assert.Equal(t, ref, *got.HumanGateRef)
-	assert.Equal(t, "alex", *got.Addressee)
+	assert.Equal(t, "owner", *got.Addressee)
 	assert.Equal(t, "ship?", *got.Question)
 	var stateRef string
 	require.NoError(t, f.db.Get(&stateRef, `SELECT runtime_state->>'ref' FROM tasks WHERE id = $1`, f.task))

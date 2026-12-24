@@ -4,7 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -56,9 +56,8 @@ func RequireProjectMember(db *sqlx.DB) echo.MiddlewareFunc {
 				// is misconfigured. Answering 403 would send whoever debugs it hunting
 				// for a membership problem that does not exist, which is the same
 				// "error names the wrong thing" failure this guard is meant to prevent.
-				log.Printf("ERROR: RequireProjectMember is mounted on route %q which has no :proj_id parameter — "+
-					"this guard cannot check anything there and would otherwise pass every caller through; "+
-					"task-scoped routes are covered by the group-level RequireTaskProjectMember", c.Path())
+				slog.Error("RequireProjectMember mounted on route without :proj_id parameter; task-scoped routes are covered by the group-level RequireTaskProjectMember",
+					"path", c.Path())
 				return c.JSON(http.StatusInternalServerError,
 					apierror.InternalError("route misconfiguration: project guard applied to a route without a project"))
 			}

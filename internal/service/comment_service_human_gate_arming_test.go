@@ -32,11 +32,11 @@ func TestArmInputFromMarker_TakesAuthorFromCommentIdentity(t *testing.T) {
 		AuthorType: domain.ActorTypeAgent,
 		// The body NAMES a different actor. A text-grepping reader would have had to
 		// choose whom to believe; identity-based attribution has nothing to choose.
-		Body: "Отчёт готов, cc @bill.\n\n❓ **Blocking @pavel**: мёржим сейчас или ждём?",
+		Body: "Отчёт готов, cc @bill.\n\n❓ **Blocking @owner**: мёржим сейчас или ждём?",
 	}
 	task := &domain.Task{ID: taskID}
 
-	in := armInputFromMarker(comment, task, "pavel")
+	in := armInputFromMarker(comment, task, "owner")
 
 	assert.Equal(t, taskID, in.TaskID)
 	assert.Equal(t, author, in.Author, "gate_author is the comment's authenticated author")
@@ -58,21 +58,21 @@ func TestArmInputFromMarker_ExtractsStatedDefaultAndDeadline(t *testing.T) {
 	}{
 		{
 			name: "russian",
-			body: "❓ **Blocking @pavel**: мёржим?\n\n" +
+			body: "❓ **Blocking @owner**: мёржим?\n\n" +
 				"По умолчанию: мёржу — шлюз неактивен, списать никому нельзя.\n" +
 				"Дедлайн: 2026-09-09T12:00:00Z",
 			wantDefault: "мёржу — шлюз неактивен, списать никому нельзя.",
 		},
 		{
 			name: "english",
-			body: "❓ **Blocking @pavel**: ship it?\n\n" +
+			body: "❓ **Blocking @owner**: ship it?\n\n" +
 				"**Recommended default:** ship; the flag is off in prod\n" +
 				"Deadline: 2026-09-09",
 			wantDefault: "ship; the flag is off in prod",
 		},
 		{
 			name:        "no default stated at all",
-			body:        "❓ **Blocking @pavel**: какой шлюз выбираем?",
+			body:        "❓ **Blocking @owner**: какой шлюз выбираем?",
 			wantDefault: "",
 			wantNoDate:  true,
 		},
@@ -82,7 +82,7 @@ func TestArmInputFromMarker_ExtractsStatedDefaultAndDeadline(t *testing.T) {
 			// phantom gates possible (a probe that emits the token it probes
 			// for is a latch, not a gate).
 			name: "quoted example is not a real default",
-			body: "❓ **Blocking @pavel**: вопрос по существу.\n\n" +
+			body: "❓ **Blocking @owner**: вопрос по существу.\n\n" +
 				"Как писать дефолт, для справки:\n" +
 				"```\nПо умолчанию: тут ваш вариант\n```",
 			wantDefault: "",
@@ -93,7 +93,7 @@ func TestArmInputFromMarker_ExtractsStatedDefaultAndDeadline(t *testing.T) {
 			// put a wrong date on the field the timeout sweep acts on, and a wrong
 			// deadline is worse than no deadline.
 			name:        "prose deadline is not harvested",
-			body:        "❓ **Blocking @pavel**: ok?\n\nDefault: proceed\nDeadline: к пятнице",
+			body:        "❓ **Blocking @owner**: ok?\n\nDefault: proceed\nDeadline: к пятнице",
 			wantDefault: "proceed",
 			wantNoDate:  true,
 		},
@@ -116,10 +116,11 @@ func TestArmInputFromMarker_ExtractsStatedDefaultAndDeadline(t *testing.T) {
 }
 
 // TestEnforceBlockingTriage_ArmsThroughTheSinglePath is the end-to-end half: a real
-// "❓ Blocking @pavel" comment must reach ArmHumanGate — one call carrying the whole ask —
+// "❓ Blocking @owner" comment must reach ArmHumanGate — one call carrying the whole ask —
 // rather than the old SetHumanGate + SetHumanGateClass pair that recorded no author.
 func TestEnforceBlockingTriage_ArmsThroughTheSinglePath(t *testing.T) {
 	env := setupTriageEnv(t, true)
+	env.userRepo.AddUser(env.wsID, &domain.User{ID: uuid.New(), Username: "owner", Name: "Workspace Owner"})
 	taskID := env.seedTask(env.inProgressID)
 	author := uuid.New()
 
@@ -127,7 +128,7 @@ func TestEnforceBlockingTriage_ArmsThroughTheSinglePath(t *testing.T) {
 		TaskID:     taskID,
 		AuthorID:   author,
 		AuthorType: domain.ActorTypeAgent,
-		Body: "Отчёт готов.\n\n❓ **Blocking @pavel**: мёржим сейчас или ждём?\n\n" +
+		Body: "Отчёт готов.\n\n❓ **Blocking @owner**: мёржим сейчас или ждём?\n\n" +
 			"По умолчанию: жду ответа до дедлайна.\nДедлайн: 2026-09-09T12:00:00Z",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), comment))

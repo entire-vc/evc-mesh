@@ -168,7 +168,7 @@ func TestDecideDelivery_SelfMentionIsSkippedNotFailed(t *testing.T) {
 // does not exist.
 func TestDecideDelivery_UserWithoutSubscriptionIsSkippedWithNamedReason(t *testing.T) {
 	out, reason, channel, _ := decideDelivery(deliveryFacts{
-		Slug:            "pavel",
+		Slug:            "owner",
 		User:            &domain.User{ID: uuid.New()},
 		HasSubscription: false,
 	})
@@ -179,7 +179,7 @@ func TestDecideDelivery_UserWithoutSubscriptionIsSkippedWithNamedReason(t *testi
 
 func TestDecideDelivery_SubscribedUserIsDelivered(t *testing.T) {
 	out, reason, channel, _ := decideDelivery(deliveryFacts{
-		Slug:            "pavel",
+		Slug:            "owner",
 		User:            &domain.User{ID: uuid.New()},
 		HasSubscription: true,
 	})
@@ -241,7 +241,7 @@ func TestNewOutcomeRow_CarriesRecipientIdentityOrHonestlyNothing(t *testing.T) {
 	assert.Equal(t, at, agentRow.DecidedAt)
 
 	u := &domain.User{ID: uuid.New()}
-	userRow := newOutcomeRow(commentID, deliveryFacts{Slug: "pavel", User: u, HasSubscription: true}, at)
+	userRow := newOutcomeRow(commentID, deliveryFacts{Slug: "owner", User: u, HasSubscription: true}, at)
 	require.NotNil(t, userRow.RecipientID)
 	assert.Equal(t, u.ID, *userRow.RecipientID)
 	assert.Equal(t, domain.RecipientKindUser, userRow.RecipientKind)

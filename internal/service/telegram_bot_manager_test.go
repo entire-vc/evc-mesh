@@ -3,6 +3,10 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -353,4 +357,81 @@ func TestHandleStart_BindingKeepsTheSubscriptionScope(t *testing.T) {
 	upserted := repo.upsertedPrefs()
 	require.Len(t, upserted, 1)
 	assert.Equal(t, domain.NotificationScopeAll, domain.PreferenceScope(upserted[0].Config))
+}
+
+type failingIntegrationSource struct {
+	*fakeTelegramIntegrationSource
+	listErr error
+}
+
+func (f *failingIntegrationSource) ListActiveByProvider(context.Context, domain.IntegrationProvider) ([]domain.IntegrationConfig, error) {
+	return nil, f.listErr
+}
+
+type upsertErrNotifRepo struct {
+	*fakeNotificationRepo
+	upsertErr error
+}
+
+func (u *upsertErrNotifRepo) UpsertPreference(context.Context, *domain.NotificationPreference) error {
+	return u.upsertErr
+}
+
+func TestTelegramBotManager_ErrorLoggingPaths(t *testing.T) {
+	wsID, userID, intID := uuid.New(), uuid.New(), uuid.New()
+
+	// 1. Start logs error when ListActiveByProvider fails, then exits on ctx cancel.
+	startCtx, startCancel := context.WithCancel(context.Background())
+	startCancel()
+	NewTelegramBotManager(
+		&fakeTelegramClient{},
+		&failingIntegrationSource{fakeTelegramIntegrationSource: &fakeTelegramIntegrationSource{}, listErr: errors.New("list failed")},
+		&fakeNotificationRepo{}, &fakeTelegramUserLookup{}, &fakeTelegramProjectLookup{}, &fakeWorkspaceNameLookup{},
+	).Start(startCtx)
+
+	// 2. handleStart GetPreferencesByWorkspace error.
+	mgrPrefsErr := newTestManager(&fakeNotificationRepo{prefsErr: errors.New("prefs failed")}, &fakeTelegramClient{}, &fakeTelegramUserLookup{}, &fakeTelegramProjectLookup{}, &fakeWorkspaceNameLookup{})
+	mgrPrefsErr.handleStart(context.Background(), wsID, "bot", 1, "alice", "tok")
+
+	// 3. handleStart UpsertPreference error.
+	repoUpsertErr := &upsertErrNotifRepo{
+		fakeNotificationRepo: &fakeNotificationRepo{prefs: []domain.NotificationPreference{telegramPrefWithBind(wsID, userID, "", "good", 15*time.Minute)}},
+		upsertErr:            errors.New("upsert failed"),
+	}
+	newTestManager(repoUpsertErr, &fakeTelegramClient{}, &fakeTelegramUserLookup{}, &fakeTelegramProjectLookup{}, &fakeWorkspaceNameLookup{}).
+		handleStart(context.Background(), wsID, "bot", 1, "alice", "good")
+
+	// 4. replyNeutral & sendWelcome send errors.
+	errClient := &fakeTelegramClient{sendErr: errors.New("telegram send failed")}
+	mgrSendErr := newTestManager(&fakeNotificationRepo{}, errClient, &fakeTelegramUserLookup{}, &fakeTelegramProjectLookup{}, &fakeWorkspaceNameLookup{})
+	mgrSendErr.replyNeutral(context.Background(), "bot", 1, wsID)
+	mgrSendErr.sendWelcome(context.Background(), "bot", 1, wsID, userID)
+
+	// 5. pollLoop GetUpdates error branch.
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	tgCfg, _ := json.Marshal(TelegramIntegrationConfig{BotToken: "tok", BotUsername: "bot"})
+	integ := &domain.IntegrationConfig{ID: intID, WorkspaceID: wsID, Provider: domain.IntegrationProviderTelegram, IsActive: true, Config: tgCfg}
+	mgrPoll := NewTelegramBotManager(
+		NewTelegramClientWithBaseURL(srv.URL),
+		&fakeTelegramIntegrationSource{byID: map[uuid.UUID]*domain.IntegrationConfig{intID: integ}},
+		&fakeNotificationRepo{}, &fakeTelegramUserLookup{}, &fakeTelegramProjectLookup{}, &fakeWorkspaceNameLookup{},
+	)
+	pollCtx, pollCancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		mgrPoll.pollLoop(pollCtx, intID)
+		close(done)
+	}()
+	require.Eventually(t, func() bool { return calls.Load() >= 1 }, 2*time.Second, 10*time.Millisecond)
+	pollCancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("pollLoop did not stop on cancel")
+	}
 }

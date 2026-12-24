@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"regexp"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -125,11 +127,19 @@ func (s *taskService) gatherReviewEvidence(ctx context.Context, task *domain.Tas
 // the message the caller renders cannot describe a different condition from the
 // one that actually refused, which a second read could produce if the config
 // changed in between.
-func (s *taskService) passesReviewEvidenceGate(ctx context.Context, task *domain.Task) (ok, strict bool) {
+func (s *taskService) passesReviewEvidenceGate(ctx context.Context, task *domain.Task, pending *domain.Comment) (ok, strict bool) {
 	strict = s.midPipelineConfig(ctx, task.ProjectID).ReviewStrict()
+	// The pending closing comment is persisted atomically with the transition.
+	// Apply the same URL predicate as CommentRepo.HasCommentWithURL before that
+	// write, so a refused finish_task leaves no partial comment behind.
+	if pending != nil && strings.TrimSpace(pending.Body) != "" && (!strict || reviewEvidenceURL.MatchString(pending.Body)) {
+		return true, strict
+	}
 	ev := s.gatherReviewEvidence(ctx, task, strict)
 	if strict {
 		return ev.hasStrictEvidence(), true
 	}
 	return ev.hasLooseEvidence(), false
 }
+
+var reviewEvidenceURL = regexp.MustCompile(`(?i)(^|[^a-z0-9])https?://\S`)

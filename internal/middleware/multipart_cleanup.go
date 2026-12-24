@@ -1,7 +1,7 @@
 package middleware
 
 import (
-	"log"
+	"log/slog"
 
 	"github.com/labstack/echo/v4"
 )
@@ -22,7 +22,7 @@ func MultipartCleanup() echo.MiddlewareFunc {
 			defer func() {
 				if form := c.Request().MultipartForm; form != nil {
 					if err := form.RemoveAll(); err != nil {
-						log.Printf("[multipart-cleanup] remove temp files: %v", err)
+						slog.Warn("multipart-cleanup remove temp files failed", "error", err)
 					}
 				}
 			}()

@@ -68,7 +68,7 @@ describe("ArtifactList — Open in new tab", () => {
       makeArtifact({
         name: "doc.docx",
         mime_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        metadata: { tr_public_url: "https://docs.entire.vc/contenthub/t1/report" },
+        metadata: { tr_public_url: "https://docs.example.invalid/contenthub/t1/report" },
       }),
     );
 
@@ -78,7 +78,7 @@ describe("ArtifactList — Open in new tab", () => {
 
     expect(window.open).toHaveBeenCalledWith("/a/artifact-1", "_blank");
     expect(window.open).not.toHaveBeenCalledWith(
-      "https://docs.entire.vc/contenthub/t1/report",
+      "https://docs.example.invalid/contenthub/t1/report",
       expect.anything(),
     );
     expect(vi.mocked(api).mock.calls.map((c) => c[0])).not.toContain(

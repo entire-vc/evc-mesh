@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -117,7 +117,7 @@ func (s *agentNotifyService) dispatch(agentID uuid.UUID, event AgentNotification
 	// Look up the agent to get its callback_url.
 	agent, err := s.agentSvc.GetByID(bgCtx, agentID)
 	if err != nil {
-		log.Printf("[agent-notify] failed to look up agent %s: %v", agentID, err)
+		slog.Warn("agent notify: failed to look up agent", "agent_id", agentID, "error", err)
 		return
 	}
 
@@ -128,13 +128,13 @@ func (s *agentNotifyService) dispatch(agentID uuid.UUID, event AgentNotification
 	} else {
 		// Fallback to random v4 if the clock is misconfigured — events still deliver but
 		// ordering guarantees for replay are weakened (effectively replay may skip events).
-		log.Printf("[agent-notify] uuid.NewV7 failed for agent %s: %v — falling back to v4", agentID, v7Err)
+		slog.Warn("agent notify: uuid.NewV7 failed, falling back to v4", "agent_id", agentID, "error", v7Err)
 		event.EventID = uuid.New()
 	}
 
 	payloadBytes, err := json.Marshal(event)
 	if err != nil {
-		log.Printf("[agent-notify] failed to marshal notification for agent %s: %v", agentID, err)
+		slog.Warn("agent notify: failed to marshal notification", "agent_id", agentID, "error", err)
 		return
 	}
 
@@ -154,7 +154,7 @@ func (s *agentNotifyService) dispatch(agentID uuid.UUID, event AgentNotification
 		}
 		if persistErr := s.agentEventsRepo.Create(bgCtx, agentEvent); persistErr != nil {
 			// Non-fatal: log and continue. Redis pub/sub still delivers live.
-			log.Printf("[agent-notify] failed to persist event %s for agent %s: %v", event.EventID, agentID, persistErr)
+			slog.Warn("agent notify: failed to persist event", "event_id", event.EventID, "agent_id", agentID, "error", persistErr)
 			if event.OnPersistErr != nil {
 				event.OnPersistErr(persistErr)
 			}
@@ -164,7 +164,7 @@ func (s *agentNotifyService) dispatch(agentID uuid.UUID, event AgentNotification
 	// 2. Publish to Redis pub/sub so SSE and long-poll consumers wake up.
 	channel := agentNotifyRedisChannel(agentID)
 	if pubErr := s.rdb.Publish(bgCtx, channel, string(payloadBytes)).Err(); pubErr != nil {
-		log.Printf("[agent-notify] failed to publish to Redis channel %s: %v", channel, pubErr)
+		slog.Warn("agent notify: failed to publish to Redis channel", "channel", channel, "error", pubErr)
 	}
 
 	// 3. If the agent has a callback_url, fire an HTTP POST with retry.
@@ -175,7 +175,7 @@ func (s *agentNotifyService) dispatch(agentID uuid.UUID, event AgentNotification
 	// Values stored before write-time validation existed are not trusted either:
 	// re-check here, so an old internal address is skipped instead of dialled.
 	if vErr := ValidateAgentCallbackURL(agent.CallbackURL); vErr != nil {
-		log.Printf("[agent-notify] callback_url for agent %s rejected, not delivering: %v", agentID, vErr)
+		slog.Warn("agent notify: callback_url rejected, not delivering", "agent_id", agentID, "error", vErr)
 		return
 	}
 
@@ -193,7 +193,7 @@ func (s *agentNotifyService) deliverWithRetry(callbackURL string, agentID uuid.U
 
 		req, err := http.NewRequest(http.MethodPost, callbackURL, bytes.NewReader(body))
 		if err != nil {
-			log.Printf("[agent-notify] failed to build callback request for agent %s (%s): %s", agentID, redactCallbackURL(callbackURL), redactCallbackError(err))
+			slog.Warn("agent notify: failed to build callback request", "agent_id", agentID, "host", redactCallbackURL(callbackURL), "error", redactCallbackError(err))
 			return
 		}
 		req.Header.Set("Content-Type", "application/json")
@@ -204,30 +204,30 @@ func (s *agentNotifyService) deliverWithRetry(callbackURL string, agentID uuid.U
 
 		resp, err := s.client.Do(req)
 		if err != nil && isPermanentCallbackError(err) {
-			log.Printf("[agent-notify] callback POST for agent %s refused permanently (SSRF guard or unknown host), not retrying (host: %s): %s", agentID, redactCallbackURL(callbackURL), redactCallbackError(err))
+			slog.Warn("agent notify: callback POST refused permanently, not retrying", "agent_id", agentID, "host", redactCallbackURL(callbackURL), "error", redactCallbackError(err))
 			return
 		}
 		if err != nil {
-			log.Printf("[agent-notify] callback POST failed for agent %s (attempt %d, host: %s): %s", agentID, attempt+1, redactCallbackURL(callbackURL), redactCallbackError(err))
+			slog.Warn("agent notify: callback POST failed", "agent_id", agentID, "attempt", attempt+1, "host", redactCallbackURL(callbackURL), "error", redactCallbackError(err))
 			continue // timeout or network error — retry
 		}
 		io.Copy(io.Discard, resp.Body) //nolint:errcheck // drain body to enable connection reuse
 		_ = resp.Body.Close()
 
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			log.Printf("[agent-notify] callback delivered for agent %s (attempt %d, host: %s)", agentID, attempt+1, redactCallbackURL(callbackURL))
+			slog.Info("agent notify: callback delivered", "agent_id", agentID, "attempt", attempt+1, "host", redactCallbackURL(callbackURL))
 			return // success
 		}
 
 		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
-			log.Printf("[agent-notify] callback POST for agent %s returned %d (4xx) — not retrying", agentID, resp.StatusCode)
+			slog.Warn("agent notify: callback POST returned 4xx, not retrying", "agent_id", agentID, "status_code", resp.StatusCode)
 			return // 4xx — do not retry
 		}
 
-		log.Printf("[agent-notify] callback POST for agent %s returned %d (attempt %d/%d)", agentID, resp.StatusCode, attempt+1, len(callbackRetryBackoffs)+1)
+		slog.Warn("agent notify: callback POST failed with status", "agent_id", agentID, "status_code", resp.StatusCode, "attempt", attempt+1, "max_attempts", len(callbackRetryBackoffs)+1)
 	}
 
-	log.Printf("[agent-notify] callback delivery exhausted for agent %s (delivery: %s)", agentID, deliveryID)
+	slog.Warn("agent notify: callback delivery exhausted", "agent_id", agentID, "delivery_id", deliveryID)
 }
 
 // Ensure agentNotifyService satisfies the AgentNotifyService interface.

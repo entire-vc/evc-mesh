@@ -33,6 +33,7 @@ type runtimeHTTP struct {
 	reporter, worker uuid.UUID
 	catalog          json.RawMessage
 	db               *sqlx.DB
+	runtimeRepo      *postgres.RuntimeRepo
 	capabilities     []string
 	artifact         uuid.UUID
 }
@@ -102,21 +103,37 @@ func newRuntimeHTTP(t *testing.T) *runtimeHTTP {
 
 	e := echo.New()
 	e.HTTPErrorHandler = NewHTTPErrorHandler(e.DefaultHTTPErrorHandler)
-	h := NewRuntimeHandler(postgres.NewRuntimeRepo(db))
+	f.runtimeRepo = postgres.NewRuntimeRepo(db)
+	h := NewRuntimeHandler(f.runtimeRepo)
+	agents := service.NewAgentService(postgres.NewAgentRepo(db), postgres.NewActivityLogRepo(db), postgres.NewWorkspaceRepo(db), postgres.NewUserRepo(db))
+	agents.(service.AgentServiceConfigurable).SetAgentWorkspaceGrantRepo(postgres.NewAgentWorkspaceGrantRepo(db))
+	agentKeyAuth := mw.AgentKeyAuth(agents, nil)
 	// Identity headers stand in for the auth middleware (tests only).
 	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+		withAgentKey := agentKeyAuth(next)
 		return func(c echo.Context) error {
 			// Project access is the guard's business; these tests are about the runtime.
 			mw.SetProjectAccess(c, mw.ProjectAccessCheck{
 				Task:    func(uuid.UUID) bool { return true },
 				Project: func(uuid.UUID) bool { return true },
 			})
+			if c.Request().Header.Get("X-Agent-Key") != "" {
+				return withAgentKey(c)
+			}
 			if v := c.Request().Header.Get("X-Test-User"); v != "" {
 				c.Set(mw.ContextKeyUserID, uuid.MustParse(v))
 			}
 			if v := c.Request().Header.Get("X-Test-Agent"); v != "" {
 				c.Set(mw.ContextKeyAgentID, uuid.MustParse(v))
+				c.Set(mw.ContextKeyAuthType, mw.AuthTypeAgent)
+				c.Set("authenticated_with_agent_key", true)
 				c.Set(mw.ContextKeyAgentAuthWorkspaceID, uuid.MustParse(c.Request().Header.Get("X-Test-Agent-Workspace")))
+				if grant := c.Request().Header.Get("X-Test-Agent-Grant"); grant != "" {
+					c.Set("authenticated_agent_key_grant_id", uuid.MustParse(grant))
+				}
+			}
+			if v := c.Request().Header.Get("X-Test-Connector"); v != "" {
+				c.Set(mw.ContextKeyOAuthConnectorUserID, uuid.MustParse(v))
 			}
 			return next(c)
 		}
@@ -131,19 +148,29 @@ func newRuntimeHTTP(t *testing.T) *runtimeHTTP {
 	e.POST("/workspaces/:ws_id/runtime/controllers/:controller_ref/quota-observations", h.ReportQuota)
 	e.GET("/workspaces/:ws_id/runtime/controllers/:controller_ref/quota-observations", h.QuotaObservations)
 	e.GET("/workspaces/:ws_id/analytics/quota", h.QuotaAnalytics)
+	e.GET("/workspaces/:ws_id/analytics/quota/current", h.QuotaCurrent)
 	e.POST("/workspaces/:ws_id/runtime/controllers/:controller_ref/execution-instances", h.RegisterExecutionInstance)
 	e.POST("/workspaces/:ws_id/runtime/controllers/:controller_ref/execution-reports", h.ReportExecutions)
 	e.GET("/workspaces/:ws_id/agent-executions", h.AgentExecutions)
 	e.GET("/workspaces/:ws_id/runtime/bindings/:binding_id", h.Binding)
 	e.PUT("/workspaces/:ws_id/runtime/bindings/:binding_id/admission", h.Admit)
+	e.GET("/workspaces/:ws_id/runtime/bindings/:binding_id/task-admission", h.TaskAdmission)
+	e.PUT("/workspaces/:ws_id/runtime/bindings/:binding_id/task-admission", h.SetTaskAdmission)
 	e.PUT("/workspaces/:ws_id/runtime/bindings/:binding_id/policy", h.SetPolicy)
+	e.PUT("/workspaces/:ws_id/runtime/bindings/:binding_id/reservation-limit", h.SetReservationLimit)
 	e.POST("/workspaces/:ws_id/runtime/bindings/:binding_id/preview", h.Preview)
 	e.POST("/workspaces/:ws_id/runtime/artifacts/:provenance_artifact_id/provenance", h.Provenance)
+	e.POST("/workspaces/:ws_id/runtime/bindings/:binding_id/ops-prechange-assignments", h.AssignOpsPrechange)
+	e.GET("/workspaces/:ws_id/runtime/bindings/:binding_id/reservations", h.ListReservations)
+	e.POST("/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/check-capacity", h.CheckW3Capacity)
 	e.POST("/workspaces/:ws_id/runtime/bindings/:binding_id/reservations", h.AcquireReservation)
 	e.GET("/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id", h.GetReservation)
 	e.POST("/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id/consume", h.ConsumeReservation)
 	e.POST("/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id/renew", h.RenewReservation)
 	e.POST("/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id/release", h.ReleaseReservation)
+	e.POST("/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id/ops-prechange-ship", h.PublishOpsPrechangeSHIP)
+	e.PUT("/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id/ops-prechange-completion", h.RecordOpsPrechangeCompletion)
+	e.POST("/workspaces/:ws_id/runtime/bindings/:binding_id/reservations/:reservation_id/ops-prechange-completion/verify", h.VerifyOpsPrechangeCompletion)
 	// The Runner on/off switch is the extension endpoint, over the real tables.
 	integrations := postgres.NewIntegrationRepo(db)
 	reg := extensions.NewRegistry()
@@ -179,6 +206,72 @@ func (f *runtimeHTTP) do(method, path, body string, headers map[string]string) (
 	var out map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
 	return rec.Code, out, rec.Body.String()
+}
+
+func TestRuntimeTaskAdmissionHTTPReadback(t *testing.T) {
+	ctx := context.Background()
+	f := newRuntimeHTTP(t)
+	owner := map[string]string{"X-Test-User": f.ownerUser.String()}
+	agent, grant := seedRuntimeAgent(t, f.db, f.owner)
+	worker := map[string]string{"X-Test-Agent": agent.String(), "X-Test-Agent-Workspace": f.owner.String()}
+	catalog, err := domain.ParseRuntimeCatalog(f.catalog)
+	require.NoError(t, err)
+	account := catalog.Accounts["reserve"]
+	account.QuotaPoolsByMode["api"] = account.QuotaPoolsByMode["subscription"]
+	catalog.Accounts["reserve"] = account
+	profile := catalog.Profiles["reserve"]
+	profile.ExecutionMode, profile.Model = "api", "kimi-for-coding"
+	catalog.Profiles["acme/kimi/api"] = profile
+	b := catalog.Bindings["worker-b"]
+	b.Binding = domain.RuntimeIdentity{AgentID: agent, WorkspaceID: f.owner, GrantID: grant}
+	catalog.Bindings["worker-b"] = b
+	config, err := json.Marshal(catalog)
+	require.NoError(t, err)
+	base := "/workspaces/" + f.owner.String() + "/runtime"
+	query := "?resource_owner_workspace_id=" + f.owner.String()
+	binding := base + "/bindings/worker-b"
+	code, _, raw := f.do(http.MethodPut, base, `{"if_revision":0,"config":`+string(config)+`}`, owner)
+	require.Equal(t, http.StatusOK, code, raw)
+	code, _, raw = f.do(http.MethodPut, binding+"/admission"+query, `{"if_revision":0,"enabled":true,"permitted_profiles":["preferred"]}`, owner)
+	require.Equal(t, http.StatusOK, code, raw)
+	project := &domain.Project{ID: uuid.New(), WorkspaceID: f.owner, Name: "Task admission", Slug: "rt-scope-" + uuid.NewString(), DefaultAssigneeType: domain.DefaultAssigneeNone}
+	require.NoError(t, postgres.NewProjectRepo(f.db).Create(ctx, project))
+	status := &domain.TaskStatus{ID: uuid.New(), ProjectID: project.ID, Name: "Todo", Slug: "todo", Category: domain.StatusCategoryTodo, IsDefault: true, Color: "#000000"}
+	require.NoError(t, postgres.NewTaskStatusRepo(f.db).Create(ctx, status))
+	task := &domain.Task{ID: uuid.New(), ProjectID: project.ID, StatusID: status.ID, Title: "Runtime scoped", AssigneeType: domain.AssigneeTypeUnassigned, Priority: domain.PriorityMedium, CreatedBy: f.ownerUser, CreatedByType: domain.ActorTypeUser}
+	require.NoError(t, postgres.NewTaskRepo(f.db).Create(ctx, task, nil))
+	path := binding + "/task-admission" + query
+	get := path + "&profile_id=acme%2Fkimi%2Fapi&task_id=" + task.ID.String()
+	code, baseline, raw := f.do(http.MethodGet, get, "", owner)
+	require.Equal(t, http.StatusOK, code, raw)
+	require.EqualValues(t, 0, baseline["revision"])
+	require.Equal(t, false, baseline["available"])
+	require.Equal(t, task.ID.String(), baseline["task_id"])
+	require.Equal(t, agent.String(), baseline["agent_id"])
+	require.Equal(t, "kimi-for-coding", baseline["model"])
+	require.Equal(t, "acme/kimi/api", baseline["profile_id"])
+	require.NotEmpty(t, baseline["lane"])
+	require.NotEmpty(t, baseline["host"])
+	require.NotEmpty(t, baseline["pool_set_digest"])
+	require.NotContains(t, raw, "cred:")
+
+	body := fmt.Sprintf(`{"if_revision":0,"if_catalog_revision":1,"agent_id":%q,"task_id":%q,"profile_id":"acme/kimi/api","model":"kimi-for-coding","enabled":true}`, agent, task.ID)
+	code, _, raw = f.do(http.MethodPut, path, body, worker)
+	require.Equal(t, http.StatusForbidden, code, raw)
+	code, _, raw = f.do(http.MethodPut, path, strings.Replace(body, `"if_revision":0,`, "", 1), owner)
+	require.Equal(t, http.StatusBadRequest, code, raw)
+	code, after, raw := f.do(http.MethodPut, path, body, owner)
+	require.Equal(t, http.StatusOK, code, raw)
+	require.EqualValues(t, 1, after["revision"])
+	require.Equal(t, true, after["available"])
+	code, stored, raw := f.do(http.MethodGet, get, "", worker)
+	require.Equal(t, http.StatusOK, code, raw)
+	require.Equal(t, after, stored)
+	code, ordinary, raw := f.do(http.MethodGet, binding+query, "", worker)
+	require.Equal(t, http.StatusOK, code, raw)
+	require.Equal(t, []any{"preferred"}, ordinary["admission"].(map[string]any)["permitted_profiles"])
+	code, _, raw = f.do(http.MethodPut, binding+"/admission"+query, `{"if_revision":1,"enabled":true,"permitted_profiles":["preferred","acme/kimi/api"]}`, owner)
+	require.Equal(t, http.StatusBadRequest, code, raw)
 }
 
 func TestRuntimeHTTPEndToEndWithSecretFreeResponses(t *testing.T) {
@@ -599,6 +692,161 @@ func TestRuntimeHTTPReservationLifecycle(t *testing.T) {
 	require.Contains(t, body, "reservation_released")
 }
 
+func TestRuntimeHTTPListReservationsAndRecoverReconcile(t *testing.T) {
+	f := newRuntimeHTTP(t)
+	ctx := context.Background()
+	owner := map[string]string{"X-Test-User": f.ownerUser.String()}
+	receiver := map[string]string{"X-Test-User": f.receiverUser.String()}
+	worker := map[string]string{"X-Test-Agent": f.worker.String(), "X-Test-Agent-Workspace": f.receiver.String()}
+	reporter := map[string]string{"X-Test-Agent": f.reporter.String(), "X-Test-Agent-Workspace": f.owner.String()}
+	foreignSameWS := map[string]string{"X-Test-Agent": f.reporter.String(), "X-Test-Agent-Workspace": f.receiver.String()}
+	foreignOtherWS := map[string]string{"X-Test-Agent": f.worker.String(), "X-Test-Agent-Workspace": f.owner.String()}
+	connector := map[string]string{
+		"X-Test-Agent":           f.worker.String(),
+		"X-Test-Agent-Workspace": f.receiver.String(),
+		"X-Test-Connector":       f.receiverUser.String(),
+	}
+	ownerQuery := "?resource_owner_workspace_id=" + f.owner.String()
+	binding := "/workspaces/" + f.receiver.String() + "/runtime/bindings/worker-b"
+	reservations := binding + "/reservations" + ownerQuery
+
+	catalog, err := domain.ParseRuntimeCatalog(f.catalog)
+	require.NoError(t, err)
+	for name, p := range catalog.Pools {
+		p.MaxConcurrency = 50
+		catalog.Pools[name] = p
+	}
+	roomyCatalog, err := json.Marshal(catalog)
+	require.NoError(t, err)
+
+	code, _, body := f.do(http.MethodPut, "/workspaces/"+f.owner.String()+"/runtime", `{"if_revision":0,"enabled":true,"config":`+string(roomyCatalog)+`}`, owner)
+	require.Equal(t, http.StatusOK, code, body)
+	code, _, body = f.do(http.MethodPut, binding+"/admission"+ownerQuery, `{"if_revision":0,"enabled":true,"permitted_profiles":["preferred","reserve"]}`, receiver)
+	require.Equal(t, http.StatusOK, code, body)
+	code, view, body := f.do(http.MethodGet, binding+ownerQuery, "", worker)
+	require.Equal(t, http.StatusOK, code, body)
+
+	capabilities, err := json.Marshal(f.capabilities)
+	require.NoError(t, err)
+	report := fmt.Sprintf(`{"schema_version":2,"revision":%v,"digest":%q,"status":"applied","capabilities":%s,"emergency_paused":false,"pools":{}}`, view["revision"], view["digest"], capabilities)
+	code, _, body = f.do(http.MethodPost, "/workspaces/"+f.owner.String()+"/runtime/controllers/runner-a/report", report, reporter)
+	require.Equal(t, http.StatusOK, code, body)
+	_, err = f.db.Exec(`UPDATE agents SET max_concurrent_tasks=10 WHERE id=$1`, f.worker)
+	require.NoError(t, err)
+
+	// Empty list returns {"items":[]}, never null.
+	code, empty, raw := f.do(http.MethodGet, reservations, "", worker)
+	require.Equal(t, http.StatusOK, code, raw)
+	require.Contains(t, raw, `"items":[]`)
+	require.Empty(t, empty["items"].([]any))
+
+	project := &domain.Project{ID: uuid.New(), WorkspaceID: f.receiver, Name: "Runtime List", Slug: "rt-list-" + uuid.NewString(), DefaultAssigneeType: domain.DefaultAssigneeNone}
+	require.NoError(t, postgres.NewProjectRepo(f.db).Create(ctx, project))
+	status := &domain.TaskStatus{ID: uuid.New(), ProjectID: project.ID, Name: "Todo", Slug: "todo", Category: domain.StatusCategoryTodo, IsDefault: true, Color: "#000000"}
+	require.NoError(t, postgres.NewTaskStatusRepo(f.db).Create(ctx, status))
+	pools, ok := catalog.RuntimeProfilePools(f.owner, "preferred")
+	require.True(t, ok)
+	admission := view["admission"].(map[string]any)
+	poolDigest := domain.RuntimePoolSetDigest(pools)
+
+	newTask := func() (uuid.UUID, uuid.UUID) {
+		task := &domain.Task{ID: uuid.New(), ProjectID: project.ID, StatusID: status.ID, Title: "rt-list", AssigneeType: domain.AssigneeTypeUnassigned, Priority: domain.PriorityMedium, CreatedBy: uuid.New(), CreatedByType: domain.ActorTypeUser}
+		require.NoError(t, postgres.NewTaskRepo(f.db).Create(ctx, task, nil))
+		reqID := uuid.New()
+		_, execErr := f.db.Exec(`UPDATE tasks SET checked_out_by=$2,checkout_token=$3,checkout_expires=now()+interval '1 hour',checkout_generation=1,checkout_request_id=$4 WHERE id=$1`, task.ID, f.worker, uuid.New(), reqID)
+		require.NoError(t, execErr)
+		return task.ID, reqID
+	}
+	acquire := func(key, workerRef string, taskID, reqID uuid.UUID) map[string]any {
+		payload := fmt.Sprintf(`{"idempotency_key":%q,"profile_id":"preferred","task_id":%q,"checkout_generation":1,"checkout_request_id":%q,"worker_ref":%q,"expected_catalog_revision":%v,"expected_catalog_digest":%q,"expected_admission_revision":%v,"expected_profile_revision":"rev-1","expected_pool_set_digest":%q,"ttl_seconds":60}`,
+			key, taskID, reqID, workerRef, view["revision"], view["digest"], admission["revision"], poolDigest)
+		c, got, b := f.do(http.MethodPost, reservations, payload, worker)
+		require.Equal(t, http.StatusCreated, c, b)
+		return got
+	}
+
+	// 1. Live reserved, 2. Lapsed consumed -> reconcile, 3. Released, 4. Unconsumed expired.
+	tReserved, rReserved := newTask()
+	resReserved := acquire("list-k1", "slot-1", tReserved, rReserved)
+	tReconcile, rReconcile := newTask()
+	resReconcile := acquire("list-k2", "slot-2", tReconcile, rReconcile)
+	consume := fmt.Sprintf(`{"fence":%v,"checkout_generation":1,"run_lease_seconds":600}`, resReconcile["fence"])
+	code, _, body = f.do(http.MethodPost, binding+"/reservations/"+resReconcile["reservation_id"].(string)+"/consume"+ownerQuery, consume, worker)
+	require.Equal(t, http.StatusOK, code, body)
+	_, err = f.db.Exec(`UPDATE runtime_reservations SET expires_at=now()-interval '1 minute' WHERE id=$1`, resReconcile["reservation_id"])
+	require.NoError(t, err)
+
+	tReleased, rReleased := newTask()
+	resReleased := acquire("list-k3", "slot-3", tReleased, rReleased)
+	relPayload := fmt.Sprintf(`{"fence":%v,"checkout_request_id":%q,"checkout_generation":1,"stopped":true,"proof":{"kind":"not_started","evidence_ref":""}}`, resReleased["fence"], rReleased)
+	code, _, body = f.do(http.MethodPost, binding+"/reservations/"+resReleased["reservation_id"].(string)+"/release"+ownerQuery, relPayload, worker)
+	require.Equal(t, http.StatusOK, code, body)
+
+	tExpired, rExpired := newTask()
+	resExpired := acquire("list-k4", "slot-4", tExpired, rExpired)
+	_, err = f.db.Exec(`UPDATE runtime_reservations SET expires_at=now()-interval '1 minute' WHERE id=$1`, resExpired["reservation_id"])
+	require.NoError(t, err)
+
+	// Enforce distinct created_at timestamps so ASC order is asserted unambiguously.
+	_, err = f.db.Exec(`UPDATE runtime_reservations SET created_at=now()-interval '2 minutes' WHERE id=$1`, resReserved["reservation_id"])
+	require.NoError(t, err)
+	_, err = f.db.Exec(`UPDATE runtime_reservations SET created_at=now()-interval '1 minute' WHERE id=$1`, resReconcile["reservation_id"])
+	require.NoError(t, err)
+
+	// Bound agent sees only active + reconcile in created_at ASC order, secret-free.
+	code, listed, raw := f.do(http.MethodGet, reservations, "", worker)
+	require.Equal(t, http.StatusOK, code, raw)
+	for _, forbidden := range []string{"fingerprint", "idempotency", "list-k1", "list-k2", "synthetic-", "cred:"} {
+		require.NotContains(t, raw, forbidden)
+	}
+	items := listed["items"].([]any)
+	require.Len(t, items, 2)
+	first := items[0].(map[string]any)
+	second := items[1].(map[string]any)
+	require.Equal(t, resReserved["reservation_id"], first["reservation_id"])
+	require.Equal(t, "reserved", first["state"])
+	require.Equal(t, resReconcile["reservation_id"], second["reservation_id"])
+	require.Equal(t, "reconcile", second["state"])
+
+	// Filter by task_id returns only the matching reservation; invalid task_id is 400.
+	code, filtered, raw := f.do(http.MethodGet, reservations+"&task_id="+tReconcile.String(), "", worker)
+	require.Equal(t, http.StatusOK, code, raw)
+	fItems := filtered["items"].([]any)
+	require.Len(t, fItems, 1)
+	reconcileItem := fItems[0].(map[string]any)
+	require.Equal(t, resReconcile["reservation_id"], reconcileItem["reservation_id"])
+	require.Equal(t, "reconcile", reconcileItem["state"])
+	code, _, _ = f.do(http.MethodGet, reservations+"&task_id=not-a-uuid", "", worker)
+	require.Equal(t, http.StatusBadRequest, code)
+
+	// Authorization checks: admin sees binding, connector 403, owner-only admin 403, foreign agent no leakage.
+	code, adminListed, raw := f.do(http.MethodGet, reservations, "", receiver)
+	require.Equal(t, http.StatusOK, code, raw)
+	require.Len(t, adminListed["items"].([]any), 2)
+	code, _, _ = f.do(http.MethodGet, reservations, "", connector)
+	require.Equal(t, http.StatusForbidden, code, "OAuth connector is forbidden")
+	code, _, _ = f.do(http.MethodGet, reservations, "", owner)
+	require.Equal(t, http.StatusForbidden, code, "owner-workspace admin is not receiver admin")
+	code, foreignListed, raw := f.do(http.MethodGet, reservations, "", foreignSameWS)
+	require.Equal(t, http.StatusOK, code, raw)
+	require.Empty(t, foreignListed["items"].([]any), "another agent in the same workspace sees no foreign reservations")
+	code, _, _ = f.do(http.MethodGet, reservations, "", foreignOtherWS)
+	require.Equal(t, http.StatusNotFound, code, "agent key from another workspace gets 404")
+
+	// Response carries everything needed to call POST .../release with proof_kind=no_child.
+	recoverPayload := fmt.Sprintf(`{"fence":%v,"checkout_request_id":%q,"checkout_generation":%v,"stopped":true,"proof":{"kind":"no_child","evidence_ref":""}}`,
+		reconcileItem["fence"], reconcileItem["checkout_request_id"], reconcileItem["checkout_generation"])
+	code, released, raw := f.do(http.MethodPost, binding+"/reservations/"+reconcileItem["reservation_id"].(string)+"/release"+ownerQuery, recoverPayload, worker)
+	require.Equal(t, http.StatusOK, code, raw)
+	require.Equal(t, "released", released["state"])
+
+	// Re-read after release: task_id filter now returns empty [].
+	code, afterRelease, raw := f.do(http.MethodGet, reservations+"&task_id="+tReconcile.String(), "", worker)
+	require.Equal(t, http.StatusOK, code, raw)
+	require.Contains(t, raw, `"items":[]`)
+	require.Empty(t, afterRelease["items"].([]any))
+}
+
 func TestRuntimeHTTPCapacityProjection(t *testing.T) {
 	f := newRuntimeHTTP(t)
 	worker := map[string]string{"X-Test-Agent": f.worker.String(), "X-Test-Agent-Workspace": f.receiver.String()}
@@ -720,4 +968,48 @@ func countCredentialRefs(t *testing.T, raw []byte) int {
 		}
 	}
 	return n
+}
+
+// POST /provenance accepts off_host/human authors with or without a model and
+// refuses, with 400, an unknown class, half a model, a controller lane without
+// a model and a controller-bound agent posing as off_host/human.
+func TestRuntimeHTTPProvenanceAuthorClass(t *testing.T) {
+	f := newRuntimeHTTP(t)
+	owner := map[string]string{"X-Test-User": f.ownerUser.String()}
+	reporter := map[string]string{"X-Test-Agent": f.reporter.String(), "X-Test-Agent-Workspace": f.owner.String()}
+	base := "/workspaces/" + f.owner.String() + "/runtime"
+	code, _, body := f.do(http.MethodPut, base, `{"if_revision":0,"enabled":true,"config":`+string(f.catalog)+`}`, owner)
+	require.Equal(t, http.StatusOK, code, body)
+	post := func(author string) (int, string) {
+		attest := `{"controller_ref":"runner-a","artifact_revision":"sha-1","complete":true,"authors":[` + author + `]}`
+		status, _, raw := f.do(http.MethodPost, base+"/artifacts/"+uuid.NewString()+"/provenance", attest, reporter)
+		return status, raw
+	}
+	for _, class := range []string{"off_host", "human"} {
+		for name, author := range map[string]string{
+			"without model": `{"agent_id":"` + uuid.NewString() + `","author_class":"` + class + `"}`,
+			"with model":    `{"agent_id":"` + uuid.NewString() + `","author_class":"` + class + `","model_developer":"developer-a","model_family":"family-a"}`,
+		} {
+			status, raw := post(author)
+			require.Equal(t, http.StatusOK, status, class+" "+name+": "+raw)
+		}
+		for name, author := range map[string]string{
+			"half a model":            `{"agent_id":"` + uuid.NewString() + `","author_class":"` + class + `","model_developer":"developer-a"}`,
+			"bound lane":              `{"agent_id":"` + f.worker.String() + `","author_class":"` + class + `"}`,
+			"bound lane with a model": `{"agent_id":"` + f.worker.String() + `","author_class":"` + class + `","model_developer":"developer-a","model_family":"family-a"}`,
+		} {
+			status, raw := post(author)
+			require.Equal(t, http.StatusBadRequest, status, class+" "+name+": "+raw)
+			require.Contains(t, raw, "invalid provenance attestation")
+		}
+	}
+	for name, author := range map[string]string{
+		"unknown class":             `{"agent_id":"` + uuid.NewString() + `","author_class":"robot","model_developer":"developer-a","model_family":"family-a"}`,
+		"controller lane, no model": `{"agent_id":"` + uuid.NewString() + `"}`,
+	} {
+		status, raw := post(author)
+		require.Equal(t, http.StatusBadRequest, status, name+": "+raw)
+	}
+	code, body = post(`{"agent_id":"` + f.worker.String() + `","model_developer":"developer-a","model_family":"family-a"}`)
+	require.Equal(t, http.StatusOK, code, "the bound lane attests as a controller lane: "+body)
 }

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -126,8 +125,7 @@ func TestAgentKeyRotateAPI_Contract(t *testing.T) {
 	var logs bytes.Buffer
 	prevSlog := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	log.SetOutput(&logs)
-	t.Cleanup(func() { slog.SetDefault(prevSlog); log.SetOutput(os.Stderr) })
+	t.Cleanup(func() { slog.SetDefault(prevSlog) })
 
 	f := newRotateFixture(t)
 	f.e.Logger.SetOutput(&logs)

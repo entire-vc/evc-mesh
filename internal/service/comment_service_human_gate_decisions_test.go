@@ -240,12 +240,12 @@ func strP(s string) *string { return &s }
 // via an attached decision record with no UI trip.
 func TestRecordHumanGateDecision_ReleasesLiveGate(t *testing.T) {
 	env := setupHGDEnv(t)
-	taskID, pavel := uuid.New(), uuid.New()
+	taskID, owner := uuid.New(), uuid.New()
 	env.taskSvc.seed(&domain.Task{ID: taskID, HumanGate: true})
 	ref := uuid.New()
 
 	d, err := env.svc.RecordHumanGateDecision(context.Background(), domain.RecordHumanGateDecisionInput{
-		TaskID: taskID, QuestionRef: &ref, DecidedBy: pavel,
+		TaskID: taskID, QuestionRef: &ref, DecidedBy: owner,
 		Provenance: domain.HumanGateProvenanceDirect, Channel: domain.HumanGateChannelMesh,
 	})
 	require.NoError(t, err)
@@ -269,12 +269,12 @@ func TestRecordHumanGateDecision_ReleasesLiveGate(t *testing.T) {
 // something to release (contract §3, P1).
 func TestRecordHumanGateDecision_TaskNotGated_NoOpOnGate(t *testing.T) {
 	env := setupHGDEnv(t)
-	taskID, pavel := uuid.New(), uuid.New()
+	taskID, owner := uuid.New(), uuid.New()
 	env.taskSvc.seed(&domain.Task{ID: taskID, HumanGate: false})
 	key := "canonical-decision-test"
 
 	_, err := env.svc.RecordHumanGateDecision(context.Background(), domain.RecordHumanGateDecisionInput{
-		TaskID: taskID, CanonicalKey: &key, DecidedBy: pavel,
+		TaskID: taskID, CanonicalKey: &key, DecidedBy: owner,
 		Provenance: domain.HumanGateProvenanceDirect, Channel: domain.HumanGateChannelMesh,
 	})
 	require.NoError(t, err)
@@ -286,12 +286,12 @@ func TestRecordHumanGateDecision_TaskNotGated_NoOpOnGate(t *testing.T) {
 // with a clear error rather than a raw SQL constraint violation.
 func TestRecordHumanGateDecision_RequiresQuoteForNonDirect(t *testing.T) {
 	env := setupHGDEnv(t)
-	taskID, pavel := uuid.New(), uuid.New()
+	taskID, owner := uuid.New(), uuid.New()
 	env.taskSvc.seed(&domain.Task{ID: taskID, HumanGate: true})
 	ref := uuid.New()
 
 	_, err := env.svc.RecordHumanGateDecision(context.Background(), domain.RecordHumanGateDecisionInput{
-		TaskID: taskID, QuestionRef: &ref, DecidedBy: pavel,
+		TaskID: taskID, QuestionRef: &ref, DecidedBy: owner,
 		Provenance: domain.HumanGateProvenanceAttested, Channel: domain.HumanGateChannelChat,
 	})
 	require.Error(t, err)
@@ -302,19 +302,19 @@ func TestRecordHumanGateDecision_RequiresQuoteForNonDirect(t *testing.T) {
 // decision, the task is frozen again.
 func TestRevokeHumanGateDecision_RefreezesTask(t *testing.T) {
 	env := setupHGDEnv(t)
-	taskID, pavel := uuid.New(), uuid.New()
+	taskID, owner := uuid.New(), uuid.New()
 	env.taskSvc.seed(&domain.Task{ID: taskID, HumanGate: true})
 	ref := uuid.New()
 
 	d, err := env.svc.RecordHumanGateDecision(context.Background(), domain.RecordHumanGateDecisionInput{
-		TaskID: taskID, QuestionRef: &ref, DecidedBy: pavel,
+		TaskID: taskID, QuestionRef: &ref, DecidedBy: owner,
 		Provenance: domain.HumanGateProvenanceDirect, Channel: domain.HumanGateChannelMesh,
 	})
 	require.NoError(t, err)
 	require.False(t, env.taskSvc.humanGate(taskID))
 
 	err = env.svc.RevokeHumanGateDecision(context.Background(), domain.RevokeHumanGateDecisionInput{
-		DecisionID: d.ID, RevokedBy: pavel, RevokedByType: domain.ActorTypeUser,
+		DecisionID: d.ID, RevokedBy: owner, RevokedByType: domain.ActorTypeUser,
 		Reason: "dispute — this was never confirmed",
 	})
 	require.NoError(t, err)
@@ -336,12 +336,12 @@ func TestRevokeHumanGateDecision_RefreezesTask(t *testing.T) {
 // this new endpoint).
 func TestRevokeHumanGateDecision_RejectsNonUserActor(t *testing.T) {
 	env := setupHGDEnv(t)
-	taskID, pavel, agent := uuid.New(), uuid.New(), uuid.New()
+	taskID, owner, agent := uuid.New(), uuid.New(), uuid.New()
 	env.taskSvc.seed(&domain.Task{ID: taskID, HumanGate: true})
 	ref := uuid.New()
 
 	d, err := env.svc.RecordHumanGateDecision(context.Background(), domain.RecordHumanGateDecisionInput{
-		TaskID: taskID, QuestionRef: &ref, DecidedBy: pavel,
+		TaskID: taskID, QuestionRef: &ref, DecidedBy: owner,
 		Provenance: domain.HumanGateProvenanceDirect, Channel: domain.HumanGateChannelMesh,
 	})
 	require.NoError(t, err)
@@ -357,18 +357,18 @@ func TestRevokeHumanGateDecision_RejectsNonUserActor(t *testing.T) {
 // revoked twice.
 func TestRevokeHumanGateDecision_AlreadyRevoked(t *testing.T) {
 	env := setupHGDEnv(t)
-	taskID, pavel := uuid.New(), uuid.New()
+	taskID, owner := uuid.New(), uuid.New()
 	env.taskSvc.seed(&domain.Task{ID: taskID, HumanGate: true})
 	ref := uuid.New()
 
 	d, err := env.svc.RecordHumanGateDecision(context.Background(), domain.RecordHumanGateDecisionInput{
-		TaskID: taskID, QuestionRef: &ref, DecidedBy: pavel,
+		TaskID: taskID, QuestionRef: &ref, DecidedBy: owner,
 		Provenance: domain.HumanGateProvenanceDirect, Channel: domain.HumanGateChannelMesh,
 	})
 	require.NoError(t, err)
 
 	revoke := domain.RevokeHumanGateDecisionInput{
-		DecisionID: d.ID, RevokedBy: pavel, RevokedByType: domain.ActorTypeUser, Reason: "first revoke",
+		DecisionID: d.ID, RevokedBy: owner, RevokedByType: domain.ActorTypeUser, Reason: "first revoke",
 	}
 	require.NoError(t, env.svc.RevokeHumanGateDecision(context.Background(), revoke))
 
@@ -386,36 +386,9 @@ func TestRevokeHumanGateDecision_AlreadyRevoked(t *testing.T) {
 // also attached, so the repeat-check inside enforceBlockingTriage is live.
 func setupHGDTriageEnv(t *testing.T) (triageTestEnv, *fakeHGDRepo) {
 	t.Helper()
-	commentRepo := NewMockCommentRepository()
-	taskRepo := NewMockTaskRepository()
-	activityRepo := NewMockActivityLogRepository()
-	statusRepo := NewMockTaskStatusRepository()
-	projectRepo := NewMockProjectRepository()
-	userRepo := NewMockUserRepository()
-	taskMover := &fakeTaskMover{}
 	hgdRepo := &fakeHGDRepo{}
-
-	wsID, projID := uuid.New(), uuid.New()
-	projectRepo.items[projID] = &domain.Project{ID: projID, WorkspaceID: wsID}
-	inProgressID := uuid.New()
-	statusRepo.items[inProgressID] = &domain.TaskStatus{
-		ID: inProgressID, ProjectID: projID, Category: domain.StatusCategoryInProgress, Name: "In Progress",
-	}
-	userRepo.AddUser(wsID, &domain.User{ID: uuid.New(), Username: "pavel", Name: "Pavel"})
-
-	svc := NewCommentService(commentRepo, taskRepo, activityRepo,
-		WithCommentProjectRepo(projectRepo),
-		WithCommentStatusRepo(statusRepo),
-		WithCommentUserRepo(userRepo),
-		WithCommentTaskService(taskMover),
-		WithHumanGateDecisionRepo(hgdRepo),
-	).(*commentService)
-
-	env := triageTestEnv{
-		svc: svc, commentRepo: commentRepo, taskRepo: taskRepo, statusRepo: statusRepo,
-		userRepo: userRepo, taskMover: taskMover, projID: projID, wsID: wsID,
-		inProgressID: inProgressID, activityRepo: activityRepo,
-	}
+	env := setupTriageEnvWithOptions(t, true, WithHumanGateDecisionRepo(hgdRepo))
+	env.userRepo.AddUser(env.wsID, &domain.User{ID: uuid.New(), Username: "owner", Name: "Workspace Owner"})
 	return env, hgdRepo
 }
 
@@ -428,7 +401,7 @@ func TestEnforceBlockingTriage_RepeatQuestion_DoesNotArm(t *testing.T) {
 
 	original := &domain.Comment{
 		TaskID: taskID, AuthorID: uuid.New(), AuthorType: domain.ActorTypeAgent,
-		Body: "❓ **Blocking @pavel**: original question",
+		Body: "❓ **Blocking @owner**: original question",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), original))
 	env.taskMover.mu.Lock()
@@ -443,7 +416,7 @@ func TestEnforceBlockingTriage_RepeatQuestion_DoesNotArm(t *testing.T) {
 	repeat := &domain.Comment{
 		TaskID: taskID, AuthorID: uuid.New(), AuthorType: domain.ActorTypeAgent,
 		ParentCommentID: &original.ID,
-		Body:            "❓ **Blocking @pavel**: same question, re-raised",
+		Body:            "❓ **Blocking @owner**: same question, re-raised",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), repeat))
 
@@ -466,7 +439,7 @@ func TestEnforceBlockingTriage_DifferentQuestion_DoesArm(t *testing.T) {
 
 	original := &domain.Comment{
 		ID: uuid.New(), TaskID: taskID, AuthorID: uuid.New(), AuthorType: domain.ActorTypeAgent,
-		Body: "❓ **Blocking @pavel**: original question",
+		Body: "❓ **Blocking @owner**: original question",
 	}
 	require.NoError(t, hgdRepo.Create(context.Background(), &domain.HumanGateDecision{
 		TaskID: taskID, QuestionRef: &original.ID, DecidedBy: uuid.New(),
@@ -477,7 +450,7 @@ func TestEnforceBlockingTriage_DifferentQuestion_DoesArm(t *testing.T) {
 	// genuinely unrelated question, not a reply to the answered thread.
 	newQuestion := &domain.Comment{
 		TaskID: taskID, AuthorID: uuid.New(), AuthorType: domain.ActorTypeAgent,
-		Body: "❓ **Blocking @pavel**: a completely different question",
+		Body: "❓ **Blocking @owner**: a completely different question",
 	}
 	require.NoError(t, env.svc.Create(context.Background(), newQuestion))
 
@@ -502,7 +475,7 @@ func TestEnforceBlockingTriage_CanonicalKeyCitation_DoesNotArm(t *testing.T) {
 
 	repeat := &domain.Comment{
 		TaskID: taskID, AuthorID: uuid.New(), AuthorType: domain.ActorTypeAgent,
-		Body:     "❓ **Blocking @pavel**: citing the same decision explicitly",
+		Body:     "❓ **Blocking @owner**: citing the same decision explicitly",
 		Metadata: []byte(`{"canonical_key":"canonical-decision-2026-08-21-tr-free-tier"}`),
 	}
 	require.NoError(t, env.svc.Create(context.Background(), repeat))
@@ -531,13 +504,13 @@ func TestRecordHumanGateDecision_NoTaskServiceConfigured(t *testing.T) {
 
 func TestRecordHumanGateDecision_RepoCreateError(t *testing.T) {
 	env := setupHGDEnv(t)
-	taskID, pavel := uuid.New(), uuid.New()
+	taskID, owner := uuid.New(), uuid.New()
 	env.taskSvc.seed(&domain.Task{ID: taskID, HumanGate: true})
 	ref := uuid.New()
 	env.hgdRepo.createErr = errInjectedTest
 
 	_, err := env.svc.RecordHumanGateDecision(context.Background(), domain.RecordHumanGateDecisionInput{
-		TaskID: taskID, QuestionRef: &ref, DecidedBy: pavel,
+		TaskID: taskID, QuestionRef: &ref, DecidedBy: owner,
 		Provenance: domain.HumanGateProvenanceDirect, Channel: domain.HumanGateChannelMesh,
 	})
 	require.Error(t, err)
@@ -550,13 +523,13 @@ func TestRecordHumanGateDecision_RepoCreateError(t *testing.T) {
 // best-effort.
 func TestRecordHumanGateDecision_TaskLookupError_StillReturnsTheDecision(t *testing.T) {
 	env := setupHGDEnv(t)
-	taskID, pavel := uuid.New(), uuid.New()
+	taskID, owner := uuid.New(), uuid.New()
 	env.taskSvc.seed(&domain.Task{ID: taskID, HumanGate: true})
 	env.taskSvc.getErr = errInjectedTest
 	ref := uuid.New()
 
 	d, err := env.svc.RecordHumanGateDecision(context.Background(), domain.RecordHumanGateDecisionInput{
-		TaskID: taskID, QuestionRef: &ref, DecidedBy: pavel,
+		TaskID: taskID, QuestionRef: &ref, DecidedBy: owner,
 		Provenance: domain.HumanGateProvenanceDirect, Channel: domain.HumanGateChannelMesh,
 	})
 	require.NoError(t, err)
@@ -565,13 +538,13 @@ func TestRecordHumanGateDecision_TaskLookupError_StillReturnsTheDecision(t *test
 
 func TestRecordHumanGateDecision_SetHumanGateError_StillReturnsTheDecision(t *testing.T) {
 	env := setupHGDEnv(t)
-	taskID, pavel := uuid.New(), uuid.New()
+	taskID, owner := uuid.New(), uuid.New()
 	env.taskSvc.seed(&domain.Task{ID: taskID, HumanGate: true})
 	env.taskSvc.setGateErr = errInjectedTest
 	ref := uuid.New()
 
 	d, err := env.svc.RecordHumanGateDecision(context.Background(), domain.RecordHumanGateDecisionInput{
-		TaskID: taskID, QuestionRef: &ref, DecidedBy: pavel,
+		TaskID: taskID, QuestionRef: &ref, DecidedBy: owner,
 		Provenance: domain.HumanGateProvenanceDirect, Channel: domain.HumanGateChannelMesh,
 	})
 	require.NoError(t, err)
@@ -580,13 +553,13 @@ func TestRecordHumanGateDecision_SetHumanGateError_StillReturnsTheDecision(t *te
 
 func TestRecordHumanGateDecision_SystemCommentCreateError_DoesNotFail(t *testing.T) {
 	env := setupHGDEnv(t)
-	taskID, pavel := uuid.New(), uuid.New()
+	taskID, owner := uuid.New(), uuid.New()
 	env.taskSvc.seed(&domain.Task{ID: taskID, HumanGate: true})
 	env.commentRepo.errToReturn = errInjectedTest
 	ref := uuid.New()
 
 	d, err := env.svc.RecordHumanGateDecision(context.Background(), domain.RecordHumanGateDecisionInput{
-		TaskID: taskID, QuestionRef: &ref, DecidedBy: pavel,
+		TaskID: taskID, QuestionRef: &ref, DecidedBy: owner,
 		Provenance: domain.HumanGateProvenanceDirect, Channel: domain.HumanGateChannelMesh,
 	})
 	require.NoError(t, err, "a system-comment failure must not fail the recording")
@@ -612,7 +585,7 @@ func TestRecordHumanGateDecision_NotifiesAssigneeAgent(t *testing.T) {
 		WithCommentProjectRepo(projectRepo),
 	).(*commentService)
 
-	taskID, agentID, pavel := uuid.New(), uuid.New(), uuid.New()
+	taskID, agentID, owner := uuid.New(), uuid.New(), uuid.New()
 	taskSvc.seed(&domain.Task{
 		ID: taskID, ProjectID: projID, HumanGate: true,
 		AssigneeType: domain.AssigneeTypeAgent, AssigneeID: &agentID,
@@ -620,7 +593,7 @@ func TestRecordHumanGateDecision_NotifiesAssigneeAgent(t *testing.T) {
 	ref := uuid.New()
 
 	_, err := svc.RecordHumanGateDecision(context.Background(), domain.RecordHumanGateDecisionInput{
-		TaskID: taskID, QuestionRef: &ref, DecidedBy: pavel,
+		TaskID: taskID, QuestionRef: &ref, DecidedBy: owner,
 		Provenance: domain.HumanGateProvenanceDirect, Channel: domain.HumanGateChannelMesh,
 	})
 	require.NoError(t, err)
@@ -679,17 +652,17 @@ func TestRevokeHumanGateDecision_NotFound(t *testing.T) {
 // no second-order corrections).
 func TestRevokeHumanGateDecision_CannotRevokeARevocation(t *testing.T) {
 	env := setupHGDEnv(t)
-	taskID, pavel := uuid.New(), uuid.New()
+	taskID, owner := uuid.New(), uuid.New()
 	env.taskSvc.seed(&domain.Task{ID: taskID, HumanGate: true})
 	ref := uuid.New()
 
 	d, err := env.svc.RecordHumanGateDecision(context.Background(), domain.RecordHumanGateDecisionInput{
-		TaskID: taskID, QuestionRef: &ref, DecidedBy: pavel,
+		TaskID: taskID, QuestionRef: &ref, DecidedBy: owner,
 		Provenance: domain.HumanGateProvenanceDirect, Channel: domain.HumanGateChannelMesh,
 	})
 	require.NoError(t, err)
 	require.NoError(t, env.svc.RevokeHumanGateDecision(context.Background(), domain.RevokeHumanGateDecisionInput{
-		DecisionID: d.ID, RevokedBy: pavel, RevokedByType: domain.ActorTypeUser, Reason: "first",
+		DecisionID: d.ID, RevokedBy: owner, RevokedByType: domain.ActorTypeUser, Reason: "first",
 	}))
 
 	revocations, err := env.hgdRepo.ListByTask(context.Background(), taskID)
@@ -703,79 +676,79 @@ func TestRevokeHumanGateDecision_CannotRevokeARevocation(t *testing.T) {
 	require.NotEqual(t, uuid.Nil, revocationID)
 
 	err = env.svc.RevokeHumanGateDecision(context.Background(), domain.RevokeHumanGateDecisionInput{
-		DecisionID: revocationID, RevokedBy: pavel, RevokedByType: domain.ActorTypeUser, Reason: "second",
+		DecisionID: revocationID, RevokedBy: owner, RevokedByType: domain.ActorTypeUser, Reason: "second",
 	})
 	require.ErrorIs(t, err, ErrHumanGateDecisionCannotRevokeRevocation)
 }
 
 func TestRevokeHumanGateDecision_RevocationCreateError(t *testing.T) {
 	env := setupHGDEnv(t)
-	taskID, pavel := uuid.New(), uuid.New()
+	taskID, owner := uuid.New(), uuid.New()
 	env.taskSvc.seed(&domain.Task{ID: taskID, HumanGate: true})
 	ref := uuid.New()
 	d, err := env.svc.RecordHumanGateDecision(context.Background(), domain.RecordHumanGateDecisionInput{
-		TaskID: taskID, QuestionRef: &ref, DecidedBy: pavel,
+		TaskID: taskID, QuestionRef: &ref, DecidedBy: owner,
 		Provenance: domain.HumanGateProvenanceDirect, Channel: domain.HumanGateChannelMesh,
 	})
 	require.NoError(t, err)
 
 	env.hgdRepo.createErr = errInjectedTest
 	err = env.svc.RevokeHumanGateDecision(context.Background(), domain.RevokeHumanGateDecisionInput{
-		DecisionID: d.ID, RevokedBy: pavel, RevokedByType: domain.ActorTypeUser, Reason: "x",
+		DecisionID: d.ID, RevokedBy: owner, RevokedByType: domain.ActorTypeUser, Reason: "x",
 	})
 	require.Error(t, err)
 }
 
 func TestRevokeHumanGateDecision_TaskLookupError_StillSucceeds(t *testing.T) {
 	env := setupHGDEnv(t)
-	taskID, pavel := uuid.New(), uuid.New()
+	taskID, owner := uuid.New(), uuid.New()
 	env.taskSvc.seed(&domain.Task{ID: taskID, HumanGate: true})
 	ref := uuid.New()
 	d, err := env.svc.RecordHumanGateDecision(context.Background(), domain.RecordHumanGateDecisionInput{
-		TaskID: taskID, QuestionRef: &ref, DecidedBy: pavel,
+		TaskID: taskID, QuestionRef: &ref, DecidedBy: owner,
 		Provenance: domain.HumanGateProvenanceDirect, Channel: domain.HumanGateChannelMesh,
 	})
 	require.NoError(t, err)
 
 	env.taskSvc.getErr = errInjectedTest
 	err = env.svc.RevokeHumanGateDecision(context.Background(), domain.RevokeHumanGateDecisionInput{
-		DecisionID: d.ID, RevokedBy: pavel, RevokedByType: domain.ActorTypeUser, Reason: "x",
+		DecisionID: d.ID, RevokedBy: owner, RevokedByType: domain.ActorTypeUser, Reason: "x",
 	})
 	require.NoError(t, err, "the revocation row is written regardless of the follow-up task lookup")
 }
 
 func TestRevokeHumanGateDecision_SetHumanGateError_StillSucceeds(t *testing.T) {
 	env := setupHGDEnv(t)
-	taskID, pavel := uuid.New(), uuid.New()
+	taskID, owner := uuid.New(), uuid.New()
 	env.taskSvc.seed(&domain.Task{ID: taskID, HumanGate: true})
 	ref := uuid.New()
 	d, err := env.svc.RecordHumanGateDecision(context.Background(), domain.RecordHumanGateDecisionInput{
-		TaskID: taskID, QuestionRef: &ref, DecidedBy: pavel,
+		TaskID: taskID, QuestionRef: &ref, DecidedBy: owner,
 		Provenance: domain.HumanGateProvenanceDirect, Channel: domain.HumanGateChannelMesh,
 	})
 	require.NoError(t, err)
 
 	env.taskSvc.setGateErr = errInjectedTest
 	err = env.svc.RevokeHumanGateDecision(context.Background(), domain.RevokeHumanGateDecisionInput{
-		DecisionID: d.ID, RevokedBy: pavel, RevokedByType: domain.ActorTypeUser, Reason: "x",
+		DecisionID: d.ID, RevokedBy: owner, RevokedByType: domain.ActorTypeUser, Reason: "x",
 	})
 	require.NoError(t, err)
 }
 
 func TestRevokeHumanGateDecision_SystemCommentCreateError_DoesNotFail(t *testing.T) {
 	env := setupHGDEnv(t)
-	taskID, pavel := uuid.New(), uuid.New()
+	taskID, owner := uuid.New(), uuid.New()
 	env.taskSvc.seed(&domain.Task{ID: taskID, HumanGate: true})
 	ref := uuid.New()
 	d, err := env.svc.RecordHumanGateDecision(context.Background(), domain.RecordHumanGateDecisionInput{
-		TaskID: taskID, QuestionRef: &ref, DecidedBy: pavel,
+		TaskID: taskID, QuestionRef: &ref, DecidedBy: owner,
 		Provenance: domain.HumanGateProvenanceDirect, Channel: domain.HumanGateChannelMesh,
 	})
 	require.NoError(t, err)
 
 	env.commentRepo.errToReturn = errInjectedTest
 	err = env.svc.RevokeHumanGateDecision(context.Background(), domain.RevokeHumanGateDecisionInput{
-		DecisionID: d.ID, RevokedBy: pavel, RevokedByType: domain.ActorTypeUser, Reason: "x",
+		DecisionID: d.ID, RevokedBy: owner, RevokedByType: domain.ActorTypeUser, Reason: "x",
 	})
 	require.NoError(t, err)
 }
@@ -788,11 +761,11 @@ func TestListHumanGateDecisions_NoRepoConfigured(t *testing.T) {
 
 func TestListHumanGateDecisions_ReturnsRepoResult(t *testing.T) {
 	env := setupHGDEnv(t)
-	taskID, pavel := uuid.New(), uuid.New()
+	taskID, owner := uuid.New(), uuid.New()
 	env.taskSvc.seed(&domain.Task{ID: taskID, HumanGate: false})
 	ref := uuid.New()
 	require.NoError(t, env.hgdRepo.Create(context.Background(), &domain.HumanGateDecision{
-		TaskID: taskID, QuestionRef: &ref, DecidedBy: pavel,
+		TaskID: taskID, QuestionRef: &ref, DecidedBy: owner,
 		Provenance: ptr(domain.HumanGateProvenanceDirect), Channel: ptr(domain.HumanGateChannelMesh),
 	}))
 	list, err := env.svc.ListHumanGateDecisions(context.Background(), taskID)
@@ -883,11 +856,11 @@ func TestValidateDecisionInput(t *testing.T) {
 // package).
 func TestRecordHumanGateDecision_ValidationFailure_Returns400NotAny500(t *testing.T) {
 	env := setupHGDEnv(t)
-	pavel := uuid.New()
+	owner := uuid.New()
 
 	_, err := env.svc.RecordHumanGateDecision(context.Background(), domain.RecordHumanGateDecisionInput{
 		TaskID:    uuid.New(),
-		DecidedBy: pavel,
+		DecidedBy: owner,
 		// No QuestionRef, no CanonicalKey, no Provenance, no Channel — the
 		// exact shape of the live repro.
 	})
@@ -932,8 +905,8 @@ func TestValidateDecisionInput_DefaultApplied_StillRequiresQuote(t *testing.T) {
 // TestRecordHumanGateDecision_DefaultApplied_UsesTaskSpecificWording proves the
 // comment body says exactly what an internal ticket's acceptance criterion names
 // ("дефолт применён: <recommended_default>"), not the generic "human_gate снят —
-// решение зафиксировано (..., зафиксировал Pavel напрямую)" template — which would be
-// an outright false claim here, since nobody (least of all Pavel) answered anything.
+// решение зафиксировано (..., зафиксировал workspace owner напрямую)" template — which would be
+// an outright false claim here, since nobody (least of all the workspace owner) answered anything.
 func TestRecordHumanGateDecision_DefaultApplied_UsesTaskSpecificWording(t *testing.T) {
 	env := setupHGDEnv(t)
 	taskID, gateAuthor := uuid.New(), uuid.New()
@@ -955,7 +928,7 @@ func TestRecordHumanGateDecision_DefaultApplied_UsesTaskSpecificWording(t *testi
 	assert.Contains(t, comments[0].Body, "default applied: "+quote)
 	require.NotNil(t, comments[0].SystemCode)
 	assert.Equal(t, SysCodeGateAutoDefault, *comments[0].SystemCode)
-	assert.NotContains(t, comments[0].Body, "Pavel напрямую", "no one answered — this must not read as if Pavel did")
+	assert.NotContains(t, comments[0].Body, "workspace owner directly", "no one answered — this must not read as if the workspace owner did")
 }
 
 // errInjectedTest is a plain sentinel used across this file's error-injection
@@ -987,7 +960,7 @@ func TestRecordHumanGateDecision_NoQuestionRef_BindsSingleLiveMarker(t *testing.
 	env := setupHGDEnv(t)
 	taskID := uuid.New()
 	env.taskSvc.seed(&domain.Task{ID: taskID, HumanGate: true})
-	marker := seedMarker(t, env, taskID, "❓ **Blocking @pavel**: можно?")
+	marker := seedMarker(t, env, taskID, "❓ **Blocking @owner**: можно?")
 
 	d, err := env.svc.RecordHumanGateDecision(context.Background(), attestedInput(taskID))
 	require.NoError(t, err)
@@ -1005,8 +978,8 @@ func TestRecordHumanGateDecision_NoQuestionRef_TwoLiveMarkers_Errors(t *testing.
 	env := setupHGDEnv(t)
 	taskID := uuid.New()
 	env.taskSvc.seed(&domain.Task{ID: taskID, HumanGate: true})
-	m1 := seedMarker(t, env, taskID, "❓ **Blocking @pavel**: вопрос один")
-	m2 := seedMarker(t, env, taskID, "❓ **Blocking @pavel**: вопрос два")
+	m1 := seedMarker(t, env, taskID, "❓ **Blocking @owner**: вопрос один")
+	m2 := seedMarker(t, env, taskID, "❓ **Blocking @owner**: вопрос два")
 
 	_, err := env.svc.RecordHumanGateDecision(context.Background(), attestedInput(taskID))
 	var verr *HumanGateDecisionValidationError
@@ -1053,11 +1026,11 @@ func TestLiveBlockingMarkerIDs_IgnoresHumanAnsweredAndWithdrawn(t *testing.T) {
 	agent := uuid.New()
 	t0 := time.Now().UTC().Add(-time.Hour)
 
-	seedCommentAt(t, env, taskID, domain.ActorTypeAgent, agent, "❓ **Blocking @pavel**: первый", t0)
+	seedCommentAt(t, env, taskID, domain.ActorTypeAgent, agent, "❓ **Blocking @owner**: первый", t0)
 	seedCommentAt(t, env, taskID, domain.ActorTypeUser, uuid.New(), "ответ в комментарии", t0.Add(time.Minute))
-	retracted := seedCommentAt(t, env, taskID, domain.ActorTypeAgent, agent, "❓ **Blocking @pavel**: второй", t0.Add(2*time.Minute))
+	retracted := seedCommentAt(t, env, taskID, domain.ActorTypeAgent, agent, "❓ **Blocking @owner**: второй", t0.Add(2*time.Minute))
 	seedCommentAt(t, env, taskID, domain.ActorTypeAgent, agent, "Blocking снят, не требуется", t0.Add(3*time.Minute))
-	current := seedCommentAt(t, env, taskID, domain.ActorTypeAgent, agent, "❓ **Blocking @pavel**: третий", t0.Add(4*time.Minute))
+	current := seedCommentAt(t, env, taskID, domain.ActorTypeAgent, agent, "❓ **Blocking @owner**: третий", t0.Add(4*time.Minute))
 
 	live, err := env.svc.liveBlockingMarkerIDs(context.Background(), taskID, true)
 	require.NoError(t, err)
@@ -1075,7 +1048,7 @@ func TestLiveBlockingMarkerIDs_SingleMarkerFollowedByHumanChatter_StillBound(t *
 	env := setupHGDEnv(t)
 	taskID := uuid.New()
 	t0 := time.Now().UTC().Add(-time.Hour)
-	m := seedCommentAt(t, env, taskID, domain.ActorTypeAgent, uuid.New(), "❓ **Blocking @pavel**: можно?", t0)
+	m := seedCommentAt(t, env, taskID, domain.ActorTypeAgent, uuid.New(), "❓ **Blocking @owner**: можно?", t0)
 	seedCommentAt(t, env, taskID, domain.ActorTypeUser, uuid.New(), "кстати, другая тема", t0.Add(time.Minute))
 
 	live, err := env.svc.liveBlockingMarkerIDs(context.Background(), taskID, true)
@@ -1090,7 +1063,7 @@ func TestResolveQuestionRef_GateDown_HumanAnsweredMarker_NotBound(t *testing.T) 
 	taskID := uuid.New()
 	env.taskSvc.seed(&domain.Task{ID: taskID, HumanGate: false})
 	t0 := time.Now().UTC().Add(-time.Hour)
-	seedCommentAt(t, env, taskID, domain.ActorTypeAgent, uuid.New(), "❓ **Blocking @pavel**: можно?", t0)
+	seedCommentAt(t, env, taskID, domain.ActorTypeAgent, uuid.New(), "❓ **Blocking @owner**: можно?", t0)
 	seedCommentAt(t, env, taskID, domain.ActorTypeUser, uuid.New(), "да", t0.Add(time.Minute))
 
 	d, err := env.svc.RecordHumanGateDecision(context.Background(), attestedInput(taskID))
@@ -1105,10 +1078,27 @@ func TestLiveBlockingMarkerIDs_ServiceCommentIsNotWithdrawal(t *testing.T) {
 	taskID := uuid.New()
 	agent := uuid.New()
 	t0 := time.Now().UTC().Add(-time.Hour)
-	m := seedCommentAt(t, env, taskID, domain.ActorTypeAgent, agent, "❓ **Blocking @pavel**: можно?", t0)
+	m := seedCommentAt(t, env, taskID, domain.ActorTypeAgent, agent, "❓ **Blocking @owner**: можно?", t0)
 	seedCommentAt(t, env, taskID, domain.ActorTypeAgent, agent, "🤖 auto: напоминание, вопрос не снят, не требуется отдельных действий", t0.Add(time.Minute))
 
 	live, err := env.svc.liveBlockingMarkerIDs(context.Background(), taskID, true)
 	require.NoError(t, err)
 	assert.Equal(t, []uuid.UUID{m}, live)
+}
+
+type findLiveErrHGDRepo struct {
+	*fakeHGDRepo
+	err error
+}
+
+func (f *findLiveErrHGDRepo) FindLiveByRef(context.Context, uuid.UUID, *uuid.UUID, *string) (*domain.HumanGateDecision, error) {
+	return nil, f.err
+}
+
+func TestFindLiveHumanGateDecision_LogsError(t *testing.T) {
+	env := setupHGDEnv(t)
+	env.svc.hgdRepo = &findLiveErrHGDRepo{fakeHGDRepo: env.hgdRepo, err: errors.New("find live boom")}
+	parentID := uuid.New()
+	got := env.svc.findLiveHumanGateDecision(context.Background(), uuid.New(), &domain.Comment{ParentCommentID: &parentID})
+	assert.Nil(t, got)
 }

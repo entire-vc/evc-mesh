@@ -37,19 +37,22 @@ function loadSw(fetchImpl: (...a: unknown[]) => Promise<unknown>) {
   };
   const code = readFileSync(resolve(root, "public/sw.js"), "utf8").replace("__BUILD_HASH__", "mesh-test");
   vm.runInNewContext(code, { self, caches, fetch: fetchImpl, Response: FakeResponse, URL, Promise });
+  // A browser navigation is mode:'navigate' with redirect:'manual'; anything
+  // else defaults to a cors fetch that follows redirects.
+  let respondWithCalls = 0;
   async function dispatch(url: string, mode = "cors") {
     let out: Promise<unknown> | undefined;
     const waits: Promise<unknown>[] = [];
     handlers.fetch!({
-      request: { method: "GET", url, mode },
-      respondWith: (p: Promise<unknown>) => { out = p; },
+      request: { method: "GET", url, mode, redirect: mode === "navigate" ? "manual" : "follow" },
+      respondWith: (p: Promise<unknown>) => { respondWithCalls++; out = p; },
       waitUntil: (p: Promise<unknown>) => { waits.push(p); },
     });
     const res = await out;
     await Promise.all(waits);
     return res as FakeResponse;
   }
-  return { dispatch, cache, store, FakeResponse };
+  return { dispatch, cache, store, FakeResponse, respondWithCount: () => respondWithCalls };
 }
 
 describe("service worker", () => {
@@ -105,6 +108,89 @@ describe("service worker", () => {
   });
 });
 
+// What fetch() hands a service worker for a 3xx answered to a redirect:'manual'
+// request, and what a redirect-following fetch returns after the hop.
+const opaqueRedirect = () => ({ status: 0, type: "opaqueredirect", ok: false, redirected: false, clone() { return this; } });
+const followedRedirect = () => ({ status: 200, type: "basic", ok: true, redirected: true, clone() { return this; } });
+
+describe("service worker: redirects on navigation (#08320881)", () => {
+  it.each([
+    "https://mesh.test/oauth/authorize?client_id=keep-console&response_type=code",
+    "https://mesh.test/oauth/token",
+    "https://mesh.test/.well-known/openid-configuration",
+    "https://mesh.test/mcp",
+    "https://mesh.test/mcp/sse",
+    "https://mesh.test/webhooks/gitlab",
+  ])("leaves server route %s to the network: no respondWith, no fetch", async (url) => {
+    const fetchMock = vi.fn(async () => opaqueRedirect());
+    const sw = loadSw(fetchMock);
+    const res = await sw.dispatch(url, "navigate");
+    expect(sw.respondWithCount()).toBe(0);
+    expect(res).toBeUndefined();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("still serves SPA pages whose path only starts like a server route", async () => {
+    const ok = { status: 200, type: "basic", ok: true, redirected: false, clone() { return this; } };
+    for (const url of ["https://mesh.test/mcp-servers", "https://mesh.test/connect/consent?x=1"]) {
+      const sw = loadSw(async () => ok);
+      await sw.dispatch(url, "navigate");
+      expect(sw.respondWithCount()).toBe(1);
+    }
+  });
+
+  it("a navigation answered by a redirect is one fetch and the opaqueredirect as is", async () => {
+    const answer = opaqueRedirect();
+    const calls: unknown[][] = [];
+    const sw = loadSw(async (...a) => { calls.push(a); return calls.length === 1 ? answer : followedRedirect(); });
+    // a SPA path outside the skip list that the server redirects
+    const res = await sw.dispatch("https://mesh.test/login?next=/connect/consent", "navigate");
+    expect(calls).toHaveLength(1);
+    expect(res).toBe(answer);
+    expect(sw.cache.put).not.toHaveBeenCalled();
+  });
+
+  it("a failed navigation is retried with redirect:'manual' and never answered by a followed redirect", async () => {
+    const calls: unknown[][] = [];
+    const bad = { status: 503, type: "basic", ok: false, redirected: false, clone() { return this; } };
+    const sw = loadSw(async (...a) => { calls.push(a); return calls.length === 1 ? bad : followedRedirect(); });
+    const res = await sw.dispatch("https://mesh.test/projects", "navigate");
+    expect(calls).toHaveLength(2);
+    expect((calls[1]![1] as { redirect: string }).redirect).toBe("manual");
+    expect((res as unknown as { redirected?: boolean }).redirected).not.toBe(true);
+    expect(res.status).toBe(503);
+  });
+
+  it("a rejected navigation whose retry comes back redirected never returns that response", async () => {
+    const calls: unknown[][] = [];
+    const sw = loadSw(async (...a) => { calls.push(a); if (calls.length === 1) throw new TypeError("net"); return followedRedirect(); });
+    const res = await sw.dispatch("https://mesh.test/projects", "navigate");
+    expect(calls).toHaveLength(2);
+    expect((res as unknown as { redirected?: boolean }).redirected).not.toBe(true);
+    expect(res.type).toBe("error");
+    expect(sw.cache.put).not.toHaveBeenCalled();
+  });
+
+  it("a redirect on the navigation retry is handed back as the opaqueredirect", async () => {
+    const calls: unknown[][] = [];
+    const redirect = opaqueRedirect();
+    const sw = loadSw(async (...a) => { calls.push(a); if (calls.length === 1) throw new TypeError("net"); return redirect; });
+    const res = await sw.dispatch("https://mesh.test/projects", "navigate");
+    expect(calls).toHaveLength(2);
+    expect(res).toBe(redirect);
+  });
+
+  it("an asset retry still follows redirects, and a redirected success is not cached", async () => {
+    const calls: unknown[][] = [];
+    const bad = { status: 404, type: "basic", ok: false, redirected: false, clone() { return this; } };
+    const sw = loadSw(async (...a) => { calls.push(a); return calls.length === 1 ? bad : followedRedirect(); });
+    const res = await sw.dispatch("https://mesh.test/assets/app-abc.js");
+    expect((calls[1]![1] as { redirect: string }).redirect).toBe("follow");
+    expect(res.status).toBe(200);
+    expect(sw.cache.put).not.toHaveBeenCalled();
+  });
+});
+
 describe("boot guard (index.html)", () => {
   const html = readFileSync(resolve(root, "index.html"), "utf8");
   const guard = /<script id="boot-guard">([\s\S]*?)<\/script>/.exec(html)![1]!;
@@ -157,7 +243,7 @@ describe("boot guard (index.html)", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(g.reload).not.toHaveBeenCalled();
     const texts = g.created.map((c) => c.text).join("|");
-    expect(texts).toContain("asset-load-failed /assets/index-1.js HTTP 200".replace("200", "200"));
+    expect(texts).toContain("asset-load-failed /assets/index-1.js HTTP 200");
     expect(texts).not.toContain("secret");
   });
 

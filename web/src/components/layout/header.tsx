@@ -318,7 +318,7 @@ function TaskSearchBox({ wsSlug }: { wsSlug: string | undefined }) {
   );
 
   return (
-    <div ref={containerRef} className="relative hidden w-64 md:block">
+    <div ref={containerRef} className="relative order-2 w-full md:order-none md:w-64">
       <SearchIcon className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground pointer-events-none" />
       {isLoading && (
         <Loader2 className="absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground animate-spin pointer-events-none" />
@@ -330,6 +330,7 @@ function TaskSearchBox({ wsSlug }: { wsSlug: string | undefined }) {
         data-1p-ignore
         data-bwignore
         placeholder={t("header.search.placeholder")}
+        aria-label={t("header.search.placeholder")}
         className="pl-8 pr-8"
         value={query}
         onChange={(e) => {

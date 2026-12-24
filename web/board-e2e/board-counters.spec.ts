@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
-// Card counters «total (open)»: four cards with the combinations Alex asked about, shot at 1440 and 393.
+// Card counters «total (open)»: four cards with the target state combinations, shot at 1440 and 393.
 // $BOARD_SHOTS names the output directory.
 const BOARD_URL = "/w/board-fixture/p/contenthub";
 const API = "http://127.0.0.1:8019";

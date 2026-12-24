@@ -9,7 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/internal/service"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
@@ -21,9 +21,9 @@ const chatEpochHeader = "X-Chat-Epoch"
 // ChatTurnStore is the database half of start and session-token issue.
 type ChatTurnStore interface {
 	StartTurn(ctx context.Context, workspaceID uuid.UUID, agentIDs []uuid.UUID, runnerID, turnID uuid.UUID,
-		claimToken string, leaseSeconds int) (*postgres.ChatStarted, error)
+		claimToken string, leaseSeconds int) (*repository.ChatStarted, error)
 	SessionContext(ctx context.Context, workspaceID uuid.UUID, agentIDs []uuid.UUID, runnerID, turnID uuid.UUID,
-		claimToken string, epoch int64) (*postgres.ChatSessionContext, error)
+		claimToken string, epoch int64) (*repository.ChatSessionContext, error)
 	SessionGeneration(ctx context.Context, sessionID, tokenID uuid.UUID) (int, error)
 }
 
@@ -61,7 +61,7 @@ func (h *ChatTurnStartHandler) Start(c echo.Context) error {
 		return runnerError(c, err)
 	}
 	out, err := h.repo.StartTurn(c.Request().Context(), caller.workspaceID, []uuid.UUID{caller.agentID},
-		caller.runnerID, turnID, token, postgres.ChatLeaseSeconds)
+		caller.runnerID, turnID, token, repository.ChatLeaseSeconds)
 	if err != nil {
 		return runnerError(c, err)
 	}

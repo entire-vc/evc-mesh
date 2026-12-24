@@ -1,7 +1,7 @@
 package service
 
 import (
-	"log"
+	"log/slog"
 	"regexp"
 	"strings"
 	"time"
@@ -117,7 +117,7 @@ func truncateGateReason(s string) string {
 // deadline; everything else arms hard.
 func armInputFromMarker(comment *domain.Comment, task *domain.Task, slug string) domain.ArmHumanGateInput {
 	class, rule := markerGateClass(comment.Body, slug, task.Labels)
-	log.Printf("[human-gate] task %s: marker to @%s arms %s (%s)", task.ID, slug, class, rule)
+	slog.Info("human gate: marker arms gate", "task_id", task.ID, "slug", slug, "class", class, "rule", rule)
 	return domain.ArmHumanGateInput{
 		TaskID:             task.ID,
 		Author:             comment.AuthorID,

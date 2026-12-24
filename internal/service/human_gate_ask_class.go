@@ -207,7 +207,7 @@ func markerGateClass(body, slug string, labels []string) (class domain.HumanGate
 }
 
 // inlineDefaultRegex is a default stated inside the ask's own sentence, e.g.
-// "❓ Blocking @alex: Approve the plan? Default: yes, as is". Only ":" or "—" count as
+// "❓ Blocking @owner: Approve the plan? Default: yes, as is". Only ":" or "—" count as
 // the separator here: a "default - …" in prose is too easily something else.
 var inlineDefaultRegex = regexp.MustCompile(
 	`(?i)(?:^|[^\p{L}\p{N}_])(?:recommended[ _-]?default|default|по\s+умолчанию|дефолт)\**\s*[:—]\**\s*(.+)$`)

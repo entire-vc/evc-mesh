@@ -111,8 +111,11 @@ export function StatusDialog({
 
       onClose();
     } catch (err) {
+      const validation = (err as { details?: Record<string, unknown> } | null)?.details;
       setError(
-        apiErrorMessage(err, t("statusDialog.errors.saveFailed")),
+        validation?.is_default
+          ? t("statusDialog.errors.defaultReplacementRequired")
+          : apiErrorMessage(err, t("statusDialog.errors.saveFailed")),
       );
     } finally {
       setIsSubmitting(false);
@@ -227,7 +230,7 @@ export function StatusDialog({
             )}
           </div>
 
-          {error && <p className="text-sm text-destructive">{error}</p>}
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
 
           <DialogFooter>
             <Button

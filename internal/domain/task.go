@@ -147,7 +147,7 @@ type Task struct {
 	RecurringInstanceNumber *int       `json:"recurring_instance_number,omitempty" db:"recurring_instance_number"`
 
 	DelegationLevel DelegationLevel `json:"delegation_level" db:"delegation_level"`
-	// HumanGate is a sticky flag set when a human (Alex) sign-off is required.
+	// HumanGate is a sticky flag set when human sign-off is required.
 	// Once set, only a human actor may move the task to backlog/done/cancelled.
 	HumanGate bool `json:"human_gate" db:"human_gate"`
 	// HumanGateClass classifies the current (or most recently armed) human_gate as
@@ -183,7 +183,7 @@ type Task struct {
 	IsShipped bool `json:"is_shipped" db:"is_shipped"`
 	// CompletionSignal is set by an agent to indicate "agent-side work is done"
 	// without changing the task status. For supervised/review tasks this surfaces
-	// to Alex (via review-verify-driver) as "ready to close"; Alex still moves to done.
+	// to the owner (via review-verify-driver) as "ready to close"; owner still moves to done.
 	CompletionSignal bool `json:"completion_signal" db:"completion_signal"`
 	// StatusChangedAt records when the task last changed status. Used to measure
 	// time-in-status for Prometheus histograms. Not exposed in the JSON API.
@@ -225,7 +225,7 @@ type Task struct {
 	VCSPipelineStatus *string `json:"vcs_pipeline_status"`
 	// VCSProviders: distinct providers of the task's VCS links (github, gitlab).
 	VCSProviders []string `json:"vcs_providers,omitempty"`
-	// URL is the canonical short deep-link, e.g. https://mesh.entire.host/t/<id>.
+	// URL is the canonical short deep-link, e.g. https://mesh.example.invalid/t/<id>.
 	// Populated by HTTP handlers from request scheme+host. Empty in non-HTTP contexts.
 	URL string `json:"url,omitempty"`
 	// HumanGateInfo surfaces WHO currently owns a live human_gate ask and

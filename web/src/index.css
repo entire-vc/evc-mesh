@@ -262,7 +262,7 @@ pre {
   .mesh-mobile-sessions a,
   .mesh-mobile-sessions button,
   .mesh-mobile-board-toolbar button,
-  .mesh-mobile-board-toolbar input,
+  .mesh-mobile-board-toolbar input:not([type="checkbox"]):not([type="radio"]),
   .mesh-mobile-board-toolbar select,
   .mesh-mobile-analytics-toolbar button,
   .mesh-mobile-analytics-toolbar select,

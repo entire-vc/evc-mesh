@@ -14,7 +14,7 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -29,7 +29,8 @@ const extensionID = "reference-ext"
 func main() {
 	meshURL := strings.TrimRight(os.Getenv("MESH_URL"), "/")
 	if meshURL == "" {
-		log.Fatal("MESH_URL is required")
+		slog.Error("MESH_URL is required")
+		os.Exit(1)
 	}
 	addr := os.Getenv("LISTEN_ADDR")
 	if addr == "" {
@@ -45,7 +46,8 @@ func main() {
 	// reachable service could be bound by anyone who gets there before Mesh.
 	code := os.Getenv("INSTALL_CODE")
 	if code == "" {
-		log.Fatal("INSTALL_CODE is required: issue a code and store it in Mesh as the workspace secret EXT_REFERENCE_EXT_INSTALL_CODE")
+		slog.Error("INSTALL_CODE is required: issue a code and store it in Mesh as the workspace secret EXT_REFERENCE_EXT_INSTALL_CODE")
+		os.Exit(1)
 	}
 	srv.IssueInstallCode(code)
 	// Which task gets a comment is decided from the signed body only: the event
@@ -54,7 +56,7 @@ func main() {
 	var mu sync.Mutex
 	commented := map[string]bool{}
 	srv.OnEvent = func(ctx context.Context, ev refext.Event) error {
-		log.Printf("event %q (delivery %q) in workspace %q", ev.Name, ev.DeliveryID, ev.WorkspaceID)
+		slog.Info("event received", "event", ev.Name, "delivery_id", ev.DeliveryID, "workspace_id", ev.WorkspaceID)
 		var taskID string
 		if err := json.Unmarshal(ev.Data["task_id"], &taskID); err != nil || taskID == "" {
 			return nil // nothing to answer; a retry would not change that
@@ -77,6 +79,9 @@ func main() {
 	}
 
 	s := &http.Server{Addr: addr, Handler: srv, ReadHeaderTimeout: 10 * time.Second}
-	log.Printf("reference extension listening on %s (Mesh %s)", addr, meshURL)
-	log.Fatal(s.ListenAndServe())
+	slog.Info("reference extension listening", "addr", addr, "mesh_url", meshURL)
+	if err := s.ListenAndServe(); err != nil {
+		slog.Error("server exited", "error", err)
+		os.Exit(1)
+	}
 }

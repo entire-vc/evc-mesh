@@ -31,6 +31,28 @@
     "noMatch": "Nothing matches the search",
     "empty": "No widgets are available to you"
   },
+  "runnerQuota": {
+    "title": "Runner quota balances",
+    "description": "Remaining quota and next resets for Runner pools",
+    "remaining": "Remaining",
+    "missingValue": "—",
+    "credits": "{{value}} credits",
+    "observed": "Observed",
+    "reset": "Resets",
+    "nextReset": "Next reset",
+    "stale": "Stale",
+    "errorKind": "Reason: {{kind}}",
+    "poolEmpty": "No observations yet",
+    "empty": "There are no Runner quota pools in this workspace.",
+    "loadError": "Could not load Runner quota balances.",
+    "status": {
+      "available": "Available",
+      "exhausted": "Exhausted",
+      "unknown": "No reading",
+      "auth_error": "Authentication error",
+      "network_error": "Network error"
+    }
+  },
   "settingsForm": {
     "title": "Title",
     "titleHint": "Replaces the widget name",

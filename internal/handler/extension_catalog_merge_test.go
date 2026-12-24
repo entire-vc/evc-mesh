@@ -56,7 +56,7 @@ func TestExtensionCatalog_MixedListBuiltinAndSpark(t *testing.T) {
 	cat := &catalog.Catalog{
 		Extensions: []catalog.Entry{
 			{ID: "team-relay", Name: "Team Relay from Spark"}, // already installed: must not duplicate
-			{ID: "mesh-ext-hello", Name: "Hello", Kind: "integration", Runtime: "external", Trust: "verified", Publisher: "acme", PageURL: "https://spark.entire.vc/mesh-extensions/mesh-ext-hello", Latest: catalog.Release{Version: "1.0.0"}},
+			{ID: "mesh-ext-hello", Name: "Hello", Kind: "integration", Runtime: "external", Trust: "verified", Publisher: "acme", PageURL: "https://spark.example.invalid/mesh-extensions/mesh-ext-hello", Latest: catalog.Release{Version: "1.0.0"}},
 			{ID: "shady", Name: "Shady", Trust: "community", Latest: catalog.Release{Version: "0.1.0"}},
 		},
 		Blocklist: []catalog.Block{{ID: "shady", Reason: "malware"}},
@@ -127,7 +127,7 @@ func TestExtensionCatalogCard(t *testing.T) {
 // One id, one row: the record never adds a second "catalog" row next to the
 // built-in one, and a record whose code this build lacks is not offered.
 func TestExtensionCatalog_BuiltinRecordsJoinByID(t *testing.T) {
-	page := func(id string) string { return "https://spark.entire.vc/mesh-extensions/" + id }
+	page := func(id string) string { return "https://spark.example.invalid/mesh-extensions/" + id }
 	builtin := func(id, name, kind string) catalog.Entry {
 		return catalog.Entry{ID: id, Name: name, Kind: kind, Runtime: "builtin", Trust: "official", Publisher: "entire-vc",
 			PageURL: page(id), Latest: catalog.Release{Version: "1.0.0"}}

@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -118,17 +118,17 @@ func (s *commentService) reclassifyMarkerGate(ctx context.Context, repo markerGa
 	deadline, ok, err := repo.ReclassifyHumanGateSoft(ctx, taskID, *task.GateAuthor, marker.ID, *task.GateReason, def)
 	if err != nil || !ok {
 		if err != nil {
-			log.Printf("[human-gate] WARNING: reclassify task %s soft failed: %v", taskID, err)
+			slog.Warn("human gate: reclassify soft failed", "task_id", taskID, "error", err)
 		}
 		return false
 	}
 	if task.RecommendedDefault == nil || def != *task.RecommendedDefault {
 		// Not the values: a default is free text its author wrote.
-		log.Printf("[human-gate] task %s: stored default replaced by the ask's own", taskID)
+		slog.Info("human gate: stored default replaced by ask's own", "task_id", taskID)
 	}
 	task.RecommendedDefault = &def
 	task.GateDeadline = deadline
-	log.Printf("[human-gate] task %s: gate from marker %s reclassified hard→soft (%s)", taskID, marker.ID, rule)
+	slog.Info("human gate: reclassified hard to soft", "task_id", taskID, "marker_id", marker.ID, "rule", rule)
 	s.postGateReclassifiedSoft(ctx, task, rule)
 	return true
 }
@@ -152,7 +152,7 @@ func (s *commentService) postGateReclassifiedSoft(ctx context.Context, task *dom
 		UpdatedAt: now,
 	}
 	if err := s.commentRepo.Create(ctx, c); err != nil {
-		log.Printf("[human-gate] WARNING: reclassification notice on task %s failed: %v", task.ID, err)
+		slog.Warn("human gate: reclassification notice failed", "task_id", task.ID, "error", err)
 		return
 	}
 	if s.ctxCacheInv != nil {

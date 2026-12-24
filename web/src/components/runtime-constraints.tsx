@@ -9,6 +9,7 @@ interface Props {
   variant?: "full";
   /** Task detail: the target is already named by the "Now" brief, so a constraint repeating it is not printed twice (it stays in technical details). */
   hideBriefTarget?: boolean;
+  gitlabBaseUrl?: string | null;
   className?: string;
 }
 
@@ -39,11 +40,11 @@ function RefLink({ view, hidden = false }: { view: ConstraintView; hidden?: bool
  * All operational constraints of a card: why it stands, who lifts it, what wakes it.
  * Rendered in task detail only; the kanban tile shows the kind word and nothing else.
  */
-export function RuntimeConstraints({ state, variant = "full", hideBriefTarget = false, className }: Props) {
+export function RuntimeConstraints({ state, variant = "full", hideBriefTarget = false, gitlabBaseUrl, className }: Props) {
   const { t } = useTranslation("board");
-  const views = constraintViews(state);
+  const views = constraintViews(state, gitlabBaseUrl);
   const fullReason = hideBriefTarget ? stateReasonDetail(state) : null;
-  const target = hideBriefTarget ? waitBrief(state) : null;
+  const target = hideBriefTarget ? waitBrief(state, gitlabBaseUrl) : null;
   if (views.length === 0 && !fullReason && !target) return null;
   const unknown = t("runtimeState.constraints.nextActorUnknown");
   // Only ONE plain constraint repeats the brief: stale, CI and redacted ones carry facts of their own and stay as rows.

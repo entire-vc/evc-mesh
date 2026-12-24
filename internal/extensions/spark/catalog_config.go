@@ -2,16 +2,25 @@ package spark
 
 import (
 	"context"
+	"os"
 	"strings"
 
 	"github.com/entire-vc/evc-mesh/internal/extensions"
 )
 
-// DefaultCatalogURL is the public catalog an instance reads when its instance
-// row carries no URL. The catalog body is trusted only through its signature,
-// so the default adds no trust; it only lets update discovery work on an
-// instance that never configured Spark.
-const DefaultCatalogURL = "https://spark.entire.vc"
+// DefaultCatalogURLEnv overrides the fallback catalog URL read when an instance
+// row carries no URL. Empty by default so unconfigured OSS instances make no
+// implicit outbound catalog requests.
+const DefaultCatalogURLEnv = "MESH_SPARK_DEFAULT_CATALOG_URL"
+
+// DefaultCatalogURL returns the fallback catalog URL configured via
+// MESH_SPARK_DEFAULT_CATALOG_URL, or "" when unset. The catalog body is trusted
+// only through its signature, so the default adds no trust; it only lets update
+// discovery work on an instance configured with a default catalog URL that never
+// configured Spark in the database.
+func DefaultCatalogURL() string {
+	return strings.TrimSpace(os.Getenv(DefaultCatalogURLEnv))
+}
 
 // CatalogConfig is the instance-wide configuration of the signed extension
 // catalog: where it is read from, which key verifies it and whether installs
@@ -19,7 +28,7 @@ const DefaultCatalogURL = "https://spark.entire.vc"
 // integration's enabled flag, the allowlist and any workspace connection do not
 // change it, so update discovery keeps working when Spark is off for everyone.
 type CatalogConfig struct {
-	// URL is the catalog base URL: the instance row's, else DefaultCatalogURL.
+	// URL is the catalog base URL: the instance row's, else DefaultCatalogURL().
 	URL string
 	// PublicKey is the instance override of the catalog key (base64 ed25519),
 	// "" for the pinned production key. The caller still fails closed on a
@@ -35,7 +44,7 @@ type CatalogConfig struct {
 // explicit URL the default catalog is read and the install counter stays off:
 // nothing is reported to a catalog the admin never chose.
 func (p *Provider) CatalogConfig(ctx context.Context) CatalogConfig {
-	fallback := CatalogConfig{URL: DefaultCatalogURL}
+	fallback := CatalogConfig{URL: DefaultCatalogURL()}
 	if p == nil || p.Inst == nil {
 		return fallback
 	}
@@ -45,7 +54,7 @@ func (p *Provider) CatalogConfig(ctx context.Context) CatalogConfig {
 	}
 	cfg := catalogConfigFromSettings(row.Settings)
 	if cfg.URL == "" {
-		cfg.URL = DefaultCatalogURL
+		cfg.URL = DefaultCatalogURL()
 		cfg.CounterOn = false
 	}
 	return cfg

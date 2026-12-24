@@ -14,8 +14,8 @@ import type { User } from "@/types";
 
 const USER: User = {
   id: "u1",
-  email: "alex@example.com",
-  name: "Alex",
+  email: "owner@example.com",
+  name: "Owner",
   avatar_url: "",
   is_active: true,
   created_at: "2026-01-01T00:00:00Z",
@@ -42,12 +42,13 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("ProfilePage", () => {
-  it("shows every section, including the My agents placeholder and the App access empty state", async () => {
+  it("shows every section, including the My agents placeholder, API Tokens, and App access empty states", async () => {
     renderPage();
-    for (const title of ["Appearance", "Language", "My agents", "App access"]) {
+    for (const title of ["Appearance", "Language", "My agents", "API Tokens", "App access"]) {
       expect(await screen.findByRole("heading", { name: title })).toBeInTheDocument();
     }
     expect(screen.getByText("Coming soon.")).toBeInTheDocument();
+    expect(await screen.findByText(/No active API tokens yet/)).toBeInTheDocument();
     expect(await screen.findByText(/No external apps have access yet/)).toBeInTheDocument();
   });
 

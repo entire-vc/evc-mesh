@@ -42,14 +42,19 @@ export function LoginContainer() {
     }
   }, []);
 
+  const redirectParam = searchParams.get("redirect");
+  const safeRedirect =
+    redirectParam && redirectParam.startsWith("/") && !redirectParam.startsWith("//")
+      ? redirectParam
+      : "/";
+
   const submit = useCallback(async () => {
     setError(null);
     setLoading(true);
     try {
       await login({ email, password });
       prefetchNextRouteOnIdle();
-      const redirect = searchParams.get("redirect");
-      navigate(redirect && redirect.startsWith("/") ? redirect : "/");
+      navigate(safeRedirect);
     } catch (err) {
       if (err instanceof ApiRequestError) {
         setError(err.message);
@@ -59,12 +64,12 @@ export function LoginContainer() {
     } finally {
       setLoading(false);
     }
-  }, [email, password, login, navigate, searchParams, t]);
+  }, [email, password, login, navigate, safeRedirect, t]);
 
   const setValue = useSetValue({ email: setEmail, password: setPassword });
 
   if (isAuthenticated) {
-    return <Navigate to="/" replace />;
+    return <Navigate to={safeRedirect} replace />;
   }
 
   const data: AuthScreenData = {

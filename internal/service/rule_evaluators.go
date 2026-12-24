@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -57,6 +58,13 @@ type EvaluateInput struct {
 
 	// ProjectID may be nil for workspace-level actions.
 	ProjectID *uuid.UUID
+
+	// PendingComment is the comment the move itself writes in its own
+	// transaction (finish_task's closing comment). Rules that look for a
+	// comment judge it as if it were already stored, so a card closes in the
+	// one call that carries its proof. For finish_task its Body is the
+	// caller's evidence only, without the server's result header.
+	PendingComment *domain.Comment
 }
 
 // evaluatorRegistry maps rule_type to its evaluator function.
@@ -98,6 +106,14 @@ func evalRequireComment(ctx context.Context, rule domain.Rule, input EvaluateInp
 	minLen := cfg.MinCommentLength
 	if minLen <= 0 {
 		minLen = 1
+	}
+
+	// The comment this move writes atomically (finish_task) counts under the
+	// same predicate as a stored one: same author, not internal, at least
+	// minLen characters (char_length in HasRecentCommentBy counts runes).
+	if c := input.PendingComment; c != nil && !c.IsInternal && c.AuthorID == input.ActorID &&
+		utf8.RuneCountInString(c.Body) >= minLen {
+		return nil, nil
 	}
 
 	// Check whether the actor who is performing the move has left a qualifying comment

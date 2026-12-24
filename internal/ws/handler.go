@@ -2,8 +2,10 @@ package ws
 
 import (
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
+	"net/url"
+	"path"
 	"strings"
 
 	"github.com/coder/websocket"
@@ -38,7 +40,51 @@ func parseWorkspaceSlugFromKey(key string) (string, error) {
 	return slug, nil
 }
 
-// Handler returns an Echo handler that upgrades HTTP connections to WebSocket.
+// originPatternsFromAllowed derives coder/websocket OriginPatterns host patterns
+// from HTTP CORS AllowOrigins entries.
+//
+// coder/websocket matches OriginPatterns against the Origin header's host
+// (including port if present) using case-insensitive path.Match, and always
+// permits same-origin requests and requests without an Origin header (e.g.
+// non-browser CLI/agent clients).
+//
+// Bare wildcard entries ("*") are skipped because MESH_CORS_ORIGINS defaults to
+// ["*"] — forwarding "*" would disable cross-origin WebSocket protection
+// everywhere by default (equivalent to InsecureSkipVerify: true).
+func originPatternsFromAllowed(origins []string) []string {
+	var patterns []string
+	seen := make(map[string]struct{}, len(origins))
+	for _, raw := range origins {
+		s := strings.TrimSpace(raw)
+		if s == "" || s == "*" {
+			continue
+		}
+		if !strings.Contains(s, "://") {
+			s = "//" + s
+		}
+		u, err := url.Parse(s)
+		if err != nil {
+			continue
+		}
+		host := strings.ToLower(strings.TrimSuffix(u.Host, "."))
+		if host == "" || host == "*" || strings.TrimSuffix(u.Hostname(), ".") == "*" {
+			continue
+		}
+		if _, err := path.Match(host, ""); err != nil {
+			continue
+		}
+		if _, dup := seen[host]; dup {
+			continue
+		}
+		seen[host] = struct{}{}
+		patterns = append(patterns, host)
+	}
+	return patterns
+}
+
+// Handler returns an Echo handler that upgrades HTTP connections to WebSocket,
+// permitting same-origin browser requests and non-browser clients (no Origin header).
+//
 // Authentication is performed via:
 //   - Authorization header: "Bearer <JWT>"
 //   - Query parameter: "token=<JWT>"
@@ -56,6 +102,17 @@ func parseWorkspaceSlugFromKey(key string) (string, error) {
 // logged-in stranger could subscribe to another tenant's live event feed with
 // nothing but its slug, which is public in every /w/<slug>/... URL.
 func Handler(hub *Hub, authService *auth.Service, agentService service.AgentService, authz Authorizer) echo.HandlerFunc {
+	return HandlerWithOrigins(hub, authService, agentService, authz, nil)
+}
+
+// HandlerWithOrigins is like Handler, additionally permitting cross-origin
+// WebSocket upgrades whose Origin host matches allowedOrigins (derived from
+// CORS configuration). Bare "*" entries are ignored so default wildcard CORS
+// does not disable origin verification.
+func HandlerWithOrigins(hub *Hub, authService *auth.Service, agentService service.AgentService, authz Authorizer, allowedOrigins []string) echo.HandlerFunc {
+	acceptOpts := &websocket.AcceptOptions{
+		OriginPatterns: originPatternsFromAllowed(allowedOrigins),
+	}
 	return func(c echo.Context) error {
 		// Extract JWT token from Authorization header or query param.
 		tokenString := ""
@@ -78,7 +135,7 @@ func Handler(hub *Hub, authService *auth.Service, agentService service.AgentServ
 				agentKey = c.QueryParam("agent_key")
 			}
 			if agentKey != "" {
-				return handleAgentAuth(c, hub, agentService, agentKey, authz)
+				return handleAgentAuth(c, hub, agentService, agentKey, authz, acceptOpts)
 			}
 
 			return c.JSON(http.StatusUnauthorized, map[string]string{
@@ -111,7 +168,7 @@ func Handler(hub *Hub, authService *auth.Service, agentService service.AgentServ
 		var workspaceID uuid.UUID
 		if workspaceSlug != "" {
 			if authz == nil {
-				log.Printf("[ws-handler] no authorizer configured; refusing workspace subscription")
+				slog.Warn("ws handler no authorizer configured, refusing workspace subscription")
 				return c.JSON(http.StatusForbidden, map[string]string{
 					"error_code": "forbidden",
 					"error":      "Workspace access denied",
@@ -130,12 +187,10 @@ func Handler(hub *Hub, authService *auth.Service, agentService service.AgentServ
 			workspaceID = wsID
 		}
 
-		// Upgrade to WebSocket.
-		conn, err := websocket.Accept(c.Response().Writer, c.Request(), &websocket.AcceptOptions{
-			InsecureSkipVerify: true, // Allow all origins (CORS is handled at the HTTP level).
-		})
+		// Upgrade to WebSocket (Origin verified against same-origin + OriginPatterns).
+		conn, err := websocket.Accept(c.Response().Writer, c.Request(), acceptOpts)
 		if err != nil {
-			log.Printf("[ws-handler] Failed to accept WebSocket: %v", err)
+			slog.Warn("ws handler failed to accept WebSocket", "error", err)
 			return nil // websocket.Accept already wrote the error response.
 		}
 
@@ -173,7 +228,7 @@ func Handler(hub *Hub, authService *auth.Service, agentService service.AgentServ
 // other than its own here. The "workspace" query parameter is ignored on this
 // path on purpose — honouring it would reintroduce the caller-controlled
 // workspace that the user path had to be fixed for.
-func handleAgentAuth(c echo.Context, hub *Hub, agentService service.AgentService, agentKey string, authz Authorizer) error {
+func handleAgentAuth(c echo.Context, hub *Hub, agentService service.AgentService, agentKey string, authz Authorizer, acceptOpts *websocket.AcceptOptions) error {
 	// Parse workspace slug from key format: agk_{slug}_{random}
 	slug, err := parseWorkspaceSlugFromKey(agentKey)
 	if err != nil {
@@ -201,12 +256,10 @@ func handleAgentAuth(c echo.Context, hub *Hub, agentService service.AgentService
 		})
 	}
 
-	// Upgrade to WebSocket.
-	conn, err := websocket.Accept(c.Response().Writer, c.Request(), &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
-	})
+	// Upgrade to WebSocket (Origin verified against same-origin + OriginPatterns).
+	conn, err := websocket.Accept(c.Response().Writer, c.Request(), acceptOpts)
 	if err != nil {
-		log.Printf("[ws-handler] Failed to accept WebSocket for agent: %v", err)
+		slog.Warn("ws handler failed to accept WebSocket for agent", "error", err)
 		return nil
 	}
 

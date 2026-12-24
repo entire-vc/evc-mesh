@@ -43,7 +43,7 @@ for (const dark of [false, true]) {
   await setTheme(dark);
   await page.waitForTimeout(1500);
 
-  // 1. The tree with a document selected — the row Pavel called dark.
+  // 1. The tree with a document selected — the row reported as too dark.
   const row = page.locator('[role="treeitem"][aria-selected="true"]');
   const rowCls = (await row.first().getAttribute("class")) ?? "";
   if (!/bg-secondary/.test(rowCls)) throw new Error(`tree row not secondary: ${rowCls}`);

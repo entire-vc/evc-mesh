@@ -152,7 +152,7 @@ func TestPredicate_CopyTierInvalidValue_Refused(t *testing.T) {
 }
 
 // The marker path is exempt from copy_tier the same way it is exempt from the other
-// four questions (TestPredicate_MarkerPathExempt): a live "❓ Blocking @pavel" comment
+// four questions (TestPredicate_MarkerPathExempt): a live "❓ Blocking @owner" comment
 // carries no predicate at all, and refusing it would be silent to its author.
 func TestPredicate_CopyTierRequired_DoesNotApplyToMarkerPath(t *testing.T) {
 	svc, repo, taskID := newArmingTestService(t)

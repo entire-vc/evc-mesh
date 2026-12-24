@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -34,12 +36,37 @@ func (f *hostLocalQAFixture) now() time.Time {
 	return time.Now().Add(time.Duration(f.offset.Load()) * time.Second)
 }
 
+func syntheticHostLocalQAPolicy(agentID, wsID uuid.UUID) *hostlocalqa.Policy {
+	const brief = "Host-local QA assignment v1 synthetic brief.\n"
+	textSum := sha256.Sum256([]byte(brief))
+	p := &hostlocalqa.Policy{
+		AgentID:              agentID,
+		AllowedSenderAgents:  []uuid.UUID{agentID},
+		ArtifactID:           1001,
+		Candidate:            "0.1.0-test/" + strings.Repeat("a", 40),
+		Capability:           hostlocalqa.Capability,
+		DefaultEnabled:       false,
+		Hostname:             "qa-host.example",
+		MaxExpirySeconds:     hostlocalqa.MaxExpirySeconds,
+		OperationManifestSHA: strings.Repeat("b", 64),
+		Profile:              "/tmp/qa-profile",
+		QAPackageSHA:         strings.Repeat("c", 64),
+		SchemaVersion:        hostlocalqa.SchemaVersion,
+		SourceTaskID:         uuid.MustParse("44444444-5555-4666-8777-888888888888"),
+		TextSHA256:           hex.EncodeToString(textSum[:]),
+		Vault:                "/tmp/qa-vault",
+		WorkspaceID:          wsID,
+		Text:                 brief,
+	}
+	raw, _ := json.Marshal(p)
+	polSum := sha256.Sum256(raw)
+	p.SHA256 = hex.EncodeToString(polSum[:])
+	return p
+}
+
 func newHostLocalQAFixture(t *testing.T) *hostLocalQAFixture {
 	t.Helper()
 	f := &hostLocalQAFixture{chatDeleteFixture: newChatDeleteFixture(t)}
-	loaded, err := hostlocalqa.LoadPolicy()
-	require.NoError(t, err)
-	pol := *loaded
 	mk := func() uuid.UUID {
 		id := uuid.New()
 		_, execErr := f.db.Exec(`INSERT INTO agents (id, workspace_id, name, slug, api_key_hash, api_key_prefix) VALUES ($1, $2, 'qa agent', $3, 'h', 'p')`,
@@ -48,10 +75,12 @@ func newHostLocalQAFixture(t *testing.T) *hostLocalQAFixture {
 		return id
 	}
 	f.sender, f.other = mk(), mk()
+	pol := syntheticHostLocalQAPolicy(f.agentA, f.wsA)
 	pol.AllowedSenderAgents = []uuid.UUID{f.sender}
-	f.policy = &pol
+	require.NoError(t, pol.Validate())
+	f.policy = pol
 	f.repo = NewHostLocalQARepo(f.db, f.policy).WithClock(f.now)
-	r, _, err := NewChatRunnerRepo(f.db).RegisterRunner(context.Background(), f.agentA, "mbp")
+	r, _, err := NewChatRunnerRepo(f.db).RegisterRunner(context.Background(), f.agentA, "qa-host")
 	require.NoError(t, err)
 	f.runner = r.ID
 	f.target = hostlocalqa.Target{WorkspaceID: f.wsA, AgentID: f.agentA, RunnerID: f.runner,
@@ -197,7 +226,7 @@ func TestHostLocalQARepoLifecycle(t *testing.T) {
 
 	done, err := f.repo.Ack(ctx, f.wsA, f.agentA, f.runner, first.DeliveryID, func() *hostlocalqa.Binding {
 		b := f.binding(env, first.DeliveryID, hostlocalqa.StateAcknowledged)
-		b.ResultCommentURL = "https://mesh.example.invalid/t/x#c"
+		b.ResultCommentURL = "https://mesh.example.test/t/x#c"
 		return b
 	}())
 	require.NoError(t, err)

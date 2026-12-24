@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -134,14 +134,14 @@ func syncGitHubLinks(ctx context.Context, repo repository.VCSLinkRepository, src
 		changed = changed || w
 		if err != nil {
 			unconfirmed[l.ID] = true
-			log.Printf("[vcs-github-sync] link=%s task=%s url=%q: %v", l.ID, l.TaskID, l.URL, err)
+			slog.Warn("vcs github sync: link sync failed", "link_id", l.ID, "task_id", l.TaskID, "url", l.URL, "error", err)
 			// Fail closed: a cached green that GitHub could not confirm just
 			// now stops vouching for delivery. The next successful sync binds
 			// it again, so an outage costs a retry, not the evidence.
 			if !w {
 				u, uerr := unbindCachedGreen(ctx, repo, l)
 				if uerr != nil {
-					log.Printf("[vcs-github-sync] link=%s task=%s unbind after error: %v", l.ID, l.TaskID, uerr)
+					slog.Warn("vcs github sync: unbind after error failed", "link_id", l.ID, "task_id", l.TaskID, "error", uerr)
 				}
 				changed = changed || u
 			}
@@ -181,7 +181,7 @@ func unbindGitHubCachedGreen(ctx context.Context, repo repository.VCSLinkReposit
 		}
 		u, err := unbindCachedGreen(ctx, repo, l)
 		if err != nil {
-			log.Printf("[vcs-github-sync] link=%s task=%s unbind without checker: %v", l.ID, l.TaskID, err)
+			slog.Warn("vcs github sync: unbind without checker failed", "link_id", l.ID, "task_id", l.TaskID, "error", err)
 		}
 		changed = changed || u
 	}

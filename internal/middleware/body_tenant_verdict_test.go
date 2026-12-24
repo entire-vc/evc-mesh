@@ -171,12 +171,12 @@ func verdictEnforcesMembership(verdict string) bool {
 	return false
 }
 
-// findRouteRegistration returns the line in cmd/api/main.go registering the given
-// method and path on the authenticated group, or "" if there is none.
+// findRouteRegistration returns the API route registration on the shared
+// authenticated group or on v1 with route-local middleware.
 func findRouteRegistration(lines []string, method, path string) string {
-	needle := fmt.Sprintf("api.%s(%q", method, path)
+	call := fmt.Sprintf(".%s(%q", method, path)
 	for _, line := range lines {
-		if strings.Contains(line, needle) {
+		if strings.Contains(line, "api"+call) || strings.Contains(line, "deps.v1"+call) {
 			return line
 		}
 	}

@@ -93,6 +93,8 @@ type gateIntakeEnv struct {
 
 func newGateIntakeEnv(t *testing.T) *gateIntakeEnv {
 	t.Helper()
+	t.Setenv("MESH_GATE_INTAKE_PROJECT_ID", "12")
+	t.Setenv("MESH_GATE_INTAKE_ARTICLE_PREFIX", "https://blog.example.com/blog/")
 	db := oauthE2ETestDB(t)
 	ctx := context.Background()
 	suffix := uuid.NewString()[:8]
@@ -247,8 +249,8 @@ func gateBody(approval uuid.UUID, draft int, extra map[string]any) []byte {
 		"spark_project_id": 12,
 		"mr_iid":           128,
 		"head_sha":         strings.Repeat("c", 40),
-		"mr_url":           "https://gitlab.example.com/entire-vc/spark/-/merge_requests/128",
-		"article_url":      "https://spark.entire.vc/blog/gate-intake-test",
+		"mr_url":           "https://git.example.com/acme/app/-/merge_requests/128",
+		"article_url":      "https://blog.example.com/blog/gate-intake-test",
 	}
 	for k, v := range extra {
 		m[k] = v
@@ -660,9 +662,9 @@ func TestGateIntakeDB_ArticleSlug_EmptyRefused(t *testing.T) {
 	env := newGateIntakeEnv(t)
 	before := env.tasksSnapshot(t)
 	for _, u := range []string{
-		"https://spark.entire.vc/blog/?x=1",
-		"https://spark.entire.vc/blog/#section",
-		"https://spark.entire.vc/blog/",
+		"https://blog.example.com/blog/?x=1",
+		"https://blog.example.com/blog/#section",
+		"https://blog.example.com/blog/",
 	} {
 		r := env.post(t, env.token, gateBody(uuid.New(), 3, map[string]any{"article_url": u}))
 		assert.Equal(t, http.StatusBadRequest, r.status, "%s: %s", u, r.raw)
@@ -670,7 +672,7 @@ func TestGateIntakeDB_ArticleSlug_EmptyRefused(t *testing.T) {
 	}
 	assert.Equal(t, before, env.tasksSnapshot(t), "no refusal wrote a card or a receipt")
 
-	r := env.post(t, env.token, gateBody(uuid.New(), 3, map[string]any{"article_url": "https://spark.entire.vc/blog/some-article"}))
+	r := env.post(t, env.token, gateBody(uuid.New(), 3, map[string]any{"article_url": "https://blog.example.com/blog/some-article"}))
 	assert.Equal(t, http.StatusCreated, r.status, string(r.raw))
 	assert.Equal(t, 1, env.countTasks(t), "the positive control creates its card")
 }

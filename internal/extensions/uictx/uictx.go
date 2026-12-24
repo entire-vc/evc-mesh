@@ -120,28 +120,11 @@ func (s *Service) Issuer() string { return s.issuer }
 
 // Issue signs a context token. It returns the token and its expiry.
 func (s *Service) Issue(ctx context.Context, c Claims) (string, time.Time, error) {
-	ak, err := s.activeKey(ctx)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	now := s.now()
-	exp := now.Add(TokenTTL)
 	roles := c.Roles
 	if roles == nil {
 		roles = []string{}
 	}
-	m := jwt.MapClaims{
-		"iss":          s.issuer,
-		"sub":          c.UserID.String(),
-		"aud":          c.Audience,
-		"email":        c.Email,
-		"workspace_id": c.WorkspaceID.String(),
-		"roles":        roles,
-		"iat":          now.Unix(),
-		"nbf":          now.Unix(),
-		"exp":          exp.Unix(),
-		"jti":          uuid.NewString(),
-	}
+	m := jwt.MapClaims{"email": c.Email, "roles": roles}
 	if c.ProjectID != nil {
 		m["project_id"] = c.ProjectID.String()
 	}
@@ -154,6 +137,29 @@ func (s *Service) Issue(ctx context.Context, c Claims) (string, time.Time, error
 	if c.InstanceID != nil {
 		m["instance_id"] = c.InstanceID.String()
 	}
+	return s.issue(ctx, c.UserID, c.WorkspaceID, c.Audience, m)
+}
+
+// IssueTokenLedgerBenchmark signs a workspace-scoped read bearer for TokenLedger.
+func (s *Service) IssueTokenLedgerBenchmark(ctx context.Context, userID, workspaceID uuid.UUID) (string, time.Time, error) {
+	return s.issue(ctx, userID, workspaceID, "tokenledger-benchmarks", jwt.MapClaims{"scope": "benchmarks:read"})
+}
+
+func (s *Service) issue(ctx context.Context, userID, workspaceID uuid.UUID, audience string, m jwt.MapClaims) (string, time.Time, error) {
+	ak, err := s.activeKey(ctx)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	now := s.now()
+	exp := now.Add(TokenTTL)
+	m["iss"] = s.issuer
+	m["sub"] = userID.String()
+	m["aud"] = audience
+	m["workspace_id"] = workspaceID.String()
+	m["iat"] = now.Unix()
+	m["nbf"] = now.Unix()
+	m["exp"] = exp.Unix()
+	m["jti"] = uuid.NewString()
 	tok := jwt.NewWithClaims(jwt.SigningMethodES256, m)
 	tok.Header["kid"] = ak.kid
 	signed, err := tok.SignedString(ak.key)

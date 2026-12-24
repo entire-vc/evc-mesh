@@ -632,7 +632,7 @@ func TestSyncMount_ReRun_IsIdempotentAndDoesNotRedownload(t *testing.T) {
 	assert.Equal(t, callsAfterFirst, f.client.callCount(), "an already-mounted file must not be downloaded again")
 }
 
-// Red control for an internal ticket: SyncMount is the
+// Red control for task 3e6f8029-88e2-41b4-8dfc-e60a19ca78dc: SyncMount is the
 // actual source of the 140 corrupt documents found on prod — it downloaded
 // whatever bytes a files-index entry pointed at and stored them as a document
 // body with no check that they were text. A share with a PNG entry among
@@ -701,11 +701,11 @@ func TestRefreshIfStale_SourceTurnedBinary_RefusesAndKeepsOldBody(t *testing.T) 
 }
 
 // ---------------------------------------------------------------------------
-// an internal ticket AC4 — the producers Beth's 2026-08-26 correction found unwired:
+// AC4 — the producers Bill's 2026-08-26 correction found unwired:
 // R5-A built the schema and the UI, but nothing ever called RecordSyncCheck
 // or SetKeyExpiry, so key_expires_at/last_sync_status stayed NULL forever
 // for every real integration. These tests are the positive/negative pair
-// Beth's own acceptance text demanded: "интеграция с заведомо истекающим
+// Bill's own acceptance text demanded: "интеграция с заведомо истекающим
 // ключом показывает предупреждение, интеграция со свежим — не показывает" —
 // proven here at the layer that actually produces the data the handler's
 // existing KeyExpiringSoon computation reads, not by seeding SQL by hand.
@@ -2203,4 +2203,85 @@ func TestSyncMount_ExistingCopyLookupError_ReturnsError(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, MountStatusError, result.Status)
 	require.Error(t, result.Err)
+}
+
+type errMountPIRepo struct {
+	*MockProjectIntegrationRepository
+	recCheckErr  error
+	setExpiryErr error
+	extraBadJSON []domain.ProjectIntegration
+}
+
+func (r *errMountPIRepo) RecordSyncCheck(ctx context.Context, projectID uuid.UUID, intType string, checkedAt time.Time, status, errMsg string) error {
+	if r.recCheckErr != nil {
+		return r.recCheckErr
+	}
+	return r.MockProjectIntegrationRepository.RecordSyncCheck(ctx, projectID, intType, checkedAt, status, errMsg)
+}
+
+func (r *errMountPIRepo) SetKeyExpiry(ctx context.Context, projectID uuid.UUID, intType string, expiresAt *time.Time, source string) error {
+	if r.setExpiryErr != nil {
+		return r.setExpiryErr
+	}
+	return r.MockProjectIntegrationRepository.SetKeyExpiry(ctx, projectID, intType, expiresAt, source)
+}
+
+func (r *errMountPIRepo) ListEnabledByType(ctx context.Context, intType string) ([]domain.ProjectIntegration, error) {
+	base, err := r.MockProjectIntegrationRepository.ListEnabledByType(ctx, intType)
+	if err != nil {
+		return nil, err
+	}
+	return append(base, r.extraBadJSON...), nil
+}
+
+func TestTeamRelayMount_ErrorAndBinaryLoggingPaths(t *testing.T) {
+	ctx := context.Background()
+	f := setupMountFixture(t, "")
+
+	// 1. recordSyncOutcome errors (RecordSyncCheck, DescribeAgentKey, SetKeyExpiry) + RefreshSleepingKeyExpiries + SyncDueMounts bad JSON.
+	piWrap := &errMountPIRepo{
+		MockProjectIntegrationRepository: f.piRepo,
+		recCheckErr:                      errors.New("record sync boom"),
+		setExpiryErr:                     errors.New("set expiry boom"),
+		extraBadJSON: []domain.ProjectIntegration{{
+			ID: uuid.New(), ProjectID: uuid.New(), Type: "team_relay", Enabled: true, AgentKey: "k", Settings: json.RawMessage(`{bad json`),
+		}},
+	}
+	f.svc.piRepo = piWrap
+	exp := time.Now().Add(time.Hour)
+	f.svc.keyDescriber = &fakeKeyDescriber{desc: &teamrelay.AgentKeyDescription{ExpiresAt: &exp}}
+	rs := &relaySettings{relayURL: "https://relay.invalid", settings: domain.TeamRelaySettings{ShareID: testRelayShareID}, agentKey: "k"}
+	f.svc.recordSyncOutcome(ctx, f.projectID, rs, nil)
+
+	_, _, err := f.svc.RefreshSleepingKeyExpiries(ctx)
+	require.NoError(t, err)
+
+	f.svc.keyDescriber = &fakeKeyDescriber{err: errors.New("describe key boom")}
+	f.svc.recordSyncOutcome(ctx, f.projectID, rs, nil)
+
+	_, _, err = f.svc.SyncDueMounts(ctx)
+	require.NoError(t, err)
+
+	// 2. createCopyDocument binary file skip + importEmbeds download failure.
+	f.svc.attachmentRepo = NewMockDocumentAttachmentRepository()
+	binBody := []byte("bad\x00binary")
+	mdBody := "# Title\n\n![img](img/pic.png)\n"
+	f.client.indexResult = []teamrelay.SyncIndexEntry{
+		{Path: "bin.md", SHA256: realSHA(binBody), Size: int64(len(binBody)), Type: "doc"},
+		{Path: "doc.md", SHA256: realSHA([]byte(mdBody)), Size: int64(len(mdBody)), Type: "doc"},
+		{Path: "img/pic.png", SHA256: "deadbeef", Size: 10, Type: "doc"},
+	}
+	f.client.downloadFn = func(path string) (*teamrelay.SyncDocument, error) {
+		switch path {
+		case "bin.md":
+			return &teamrelay.SyncDocument{Content: binBody, SHA256: realSHA(binBody)}, nil
+		case "doc.md":
+			return &teamrelay.SyncDocument{Content: []byte(mdBody), SHA256: realSHA([]byte(mdBody))}, nil
+		default:
+			return nil, errors.New("embed download boom")
+		}
+	}
+	res, err := f.svc.SyncMount(ctx, f.projectID)
+	require.NoError(t, err)
+	assert.Equal(t, MountStatusOK, res.Status)
 }

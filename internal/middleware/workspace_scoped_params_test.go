@@ -174,9 +174,6 @@ func TestWorkspaceRLS_CompositeRouteMismatchIsFlagged(t *testing.T) {
 	mock.ExpectQuery("FROM task_statuses").
 		WithArgs(statusID).
 		WillReturnRows(sqlmock.NewRows([]string{"workspace_id"}).AddRow(victimWS))
-	mock.ExpectQuery("set_config").
-		WithArgs(callerWS.String()).
-		WillReturnRows(sqlmock.NewRows([]string{"set_config"}).AddRow(callerWS.String()))
 
 	e := echo.New()
 	rec := httptest.NewRecorder()
@@ -225,9 +222,6 @@ func TestWorkspaceRLS_CompositeRouteAgreementPasses(t *testing.T) {
 	mock.ExpectQuery("FROM task_statuses").
 		WithArgs(statusID).
 		WillReturnRows(sqlmock.NewRows([]string{"workspace_id"}).AddRow(wsID))
-	mock.ExpectQuery("set_config").
-		WithArgs(wsID.String()).
-		WillReturnRows(sqlmock.NewRows([]string{"set_config"}).AddRow(wsID.String()))
 
 	e := echo.New()
 	c := e.NewContext(httptest.NewRequest(http.MethodPatch, "/", http.NoBody), httptest.NewRecorder())
@@ -256,8 +250,6 @@ func TestWorkspaceRLS_UnknownChildIDIsFlagged(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"workspace_id"}))
 	mock.ExpectQuery("FROM tasks t JOIN projects p").
 		WillReturnRows(sqlmock.NewRows([]string{"workspace_id"}).AddRow(wsID))
-	mock.ExpectQuery("set_config").
-		WillReturnRows(sqlmock.NewRows([]string{"set_config"}).AddRow(wsID.String()))
 
 	e := echo.New()
 	c := e.NewContext(httptest.NewRequest(http.MethodDelete, "/", http.NoBody), httptest.NewRecorder())

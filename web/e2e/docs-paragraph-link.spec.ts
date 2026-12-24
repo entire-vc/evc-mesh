@@ -378,7 +378,7 @@ test.describe.serial("Docs — paragraph link survives edits (docs-paragraph-lin
   // PATCH the GET landed, reproduced identically via a client-side route
   // change vs a full reload at different delays), not browser or Caddy
   // caching (repeat same-URL fetches showed real network round trips, and
-  // neither Caddy hop in front of mesh.entire.host carries a cache
+  // neither reverse-proxy hop in front of the app host carries a cache
   // directive), and not a Postgres replica (the DB has none — DB_HOST is
   // loopback on the same VM as the API). `waitForConsistentRead` above
   // closes exactly that gap: it polls the same GET the page is about to

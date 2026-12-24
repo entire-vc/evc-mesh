@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -41,18 +42,21 @@ type TurnVCSLinks interface {
 // TurnHooks are the task-service effects around a command: the same assignee
 // checks assign_task runs, and the notifications sent after commit.
 type TurnHooks interface {
-	CheckHandoffAssignee(ctx context.Context, projectID, agentID uuid.UUID) error
-	AfterTurn(ctx context.Context, taskID uuid.UUID, kind domain.TurnOutcomeKind)
+	CheckHandoffAssignee(ctx context.Context, taskID, projectID, agentID uuid.UUID) error
+	AfterTurn(ctx context.Context, taskID uuid.UUID, kind domain.TurnOutcomeKind, activityRecorded bool)
 }
 
-// GitLabCheckerSource returns the GitLab client of a workspace.
-type GitLabCheckerSource func(ctx context.Context, workspaceID uuid.UUID) (gitlabapi.MergeRequestChecker, bool)
+// GitLabCheckerSource returns the GitLab client of a workspace. A nil client
+// with no error means the workspace has no GitLab API credentials.
+type GitLabCheckerSource func(ctx context.Context, workspaceID uuid.UUID) (gitlabapi.MergeRequestChecker, error)
 
 // GitHubCheckerSource returns the GitHub client of a workspace.
-type GitHubCheckerSource func(ctx context.Context, workspaceID uuid.UUID) (githubapi.PullRequestChecker, bool)
+type GitHubCheckerSource func(ctx context.Context, workspaceID uuid.UUID) (githubapi.PullRequestChecker, error)
 
 // TurnCommon is carried by every task command.
 type TurnCommon struct {
+	Fence     *domain.ResultFence
+	Receipt   *domain.IdempotencyReceipt
 	SessionID *string
 	TurnID    *string
 }
@@ -62,9 +66,13 @@ type WaitForInput struct {
 	// Set by the HTTP body guard; cross-workspace membership is checked in the transaction.
 	DenySameWorkspaceTarget bool
 	TurnCommon
-	On              string
-	TargetTaskID    *uuid.UUID
-	TargetCondition *string
+	On                string
+	TargetTaskID      *uuid.UUID
+	TargetCondition   *string
+	ResultName        *string
+	ResultHeadSHA     *string
+	ResultPreviewRef  *string
+	ResultPublisherID *uuid.UUID
 	// Criterion names the result an on=card artifact_published wait waits for.
 	Criterion    *string
 	VCSLinkID    *uuid.UUID
@@ -91,13 +99,25 @@ type WaitForInput struct {
 }
 
 // waitKindsHint is the refusal text for an unknown wait_for kind.
-const waitKindsHint = "on must be card, mr, pipeline, time, merge, registered or manual; " +
+const waitKindsHint = "on must be card, result, mr, pipeline, time, merge, registered or manual; " +
 	"a question to an agent is ask_agent, to a person ask_human"
 
 // strayField names a field added with the merge and registered kinds that the
 // chosen kind does not read. Such a field is refused, never dropped: an agent
 // that sent it meant something the wait would not record.
 func (in WaitForInput) strayField() string {
+	if in.On != string(domain.TaskWaitResult) {
+		switch {
+		case in.ResultName != nil:
+			return "result_name"
+		case in.ResultHeadSHA != nil:
+			return "result_head_sha"
+		case in.ResultPreviewRef != nil:
+			return "result_preview_ref"
+		case in.ResultPublisherID != nil:
+			return "result_publisher_id"
+		}
+	}
 	baseline := map[string]bool{"mr": true, "pipeline": true, "merge": true}[in.On]
 	switch {
 	case !baseline && in.AfterSHA != nil:
@@ -194,6 +214,14 @@ func (s *TurnCommandService) WaitFor(ctx context.Context, taskID uuid.UUID, in W
 		w.AfterSHA, w.AfterPipelineID, w.AfterStatus = trimmed(in.AfterSHA), in.AfterPipelineID, trimmed(in.AfterStatus)
 	}
 	switch w.Kind {
+	case domain.TaskWaitResult:
+		w.TargetTaskID = in.TargetTaskID
+		// Preserve the exact binding: no trimming or re-resolving its publisher.
+		w.ResultName, w.ResultHeadSHA, w.ResultPreviewRef, w.ResultPublisherID = in.ResultName, in.ResultHeadSHA, in.ResultPreviewRef, in.ResultPublisherID
+		// Copy foreign fields so validation refuses them instead of discarding them.
+		w.TargetCondition, w.VCSLinkID, w.Provider, w.ProjectPath = in.TargetCondition, in.VCSLinkID, in.Provider, in.ProjectPath
+		w.MRIID, w.PipelineID, w.RequiredJobs, w.Until, w.UntilAt = in.MRIID, in.PipelineID, in.RequiredJobs, in.Until, in.UntilAt
+		w.EventRef, w.Source, w.Why = in.EventRef, in.Source, in.Why
 	case domain.TaskWaitCard:
 		w.TargetTaskID, w.TargetCondition, w.Criterion = in.TargetTaskID, in.TargetCondition, trimmed(in.Criterion)
 	case domain.TaskWaitMR:
@@ -285,11 +313,11 @@ func (s *TurnCommandService) WaitFor(ctx context.Context, taskID uuid.UUID, in W
 	res, err := s.store.CommitTurn(ctx, &domain.TurnCommand{TaskID: taskID, AgentID: agentID,
 		SessionID: in.SessionID, TurnID: in.TurnID, Kind: domain.TurnOutcomeWait, Wait: w,
 		Note: w.Note, CommentBody: body, RuntimeReason: clipRuntimeReason(what),
-		DenySameWorkspaceTarget: in.DenySameWorkspaceTarget})
+		DenySameWorkspaceTarget: in.DenySameWorkspaceTarget, Fence: in.Fence, Receipt: in.Receipt})
 	if err != nil {
 		return nil, err
 	}
-	s.after(ctx, taskID, domain.TurnOutcomeWait)
+	s.after(ctx, taskID, domain.TurnOutcomeWait, false)
 	return res, nil
 }
 
@@ -313,11 +341,12 @@ func (s *TurnCommandService) ContinueNext(ctx context.Context, taskID uuid.UUID,
 		body = "Continuing: " + note
 	}
 	res, err := s.store.CommitTurn(ctx, &domain.TurnCommand{TaskID: taskID, AgentID: agentID,
-		SessionID: common.SessionID, TurnID: common.TurnID, Kind: domain.TurnOutcomeNext, Note: note, CommentBody: body})
+		SessionID: common.SessionID, TurnID: common.TurnID, Kind: domain.TurnOutcomeNext, Note: note, CommentBody: body,
+		Fence: common.Fence, Receipt: common.Receipt})
 	if err != nil {
 		return nil, err
 	}
-	s.after(ctx, taskID, domain.TurnOutcomeNext)
+	s.after(ctx, taskID, domain.TurnOutcomeNext, false)
 	return res, nil
 }
 
@@ -348,7 +377,7 @@ func (s *TurnCommandService) HandOff(ctx context.Context, taskID uuid.UUID, comm
 		return nil, refuse(domain.CodeNotAnAgent, fmt.Sprintf("%q is not another agent of the team directory", to))
 	}
 	if s.hooks != nil {
-		err = s.hooks.CheckHandoffAssignee(ctx, projectID, toID)
+		err = s.hooks.CheckHandoffAssignee(ctx, taskID, projectID, toID)
 		if err != nil {
 			return nil, err
 		}
@@ -359,7 +388,7 @@ func (s *TurnCommandService) HandOff(ctx context.Context, taskID uuid.UUID, comm
 	if err != nil {
 		return nil, err
 	}
-	s.after(ctx, taskID, domain.TurnOutcomeHandoff)
+	s.after(ctx, taskID, domain.TurnOutcomeHandoff, res.ActivityRecorded)
 	return res, nil
 }
 
@@ -394,9 +423,9 @@ func (s *TurnCommandService) checkManual(ctx context.Context, taskID uuid.UUID) 
 	return nil
 }
 
-func (s *TurnCommandService) after(ctx context.Context, taskID uuid.UUID, kind domain.TurnOutcomeKind) {
+func (s *TurnCommandService) after(ctx context.Context, taskID uuid.UUID, kind domain.TurnOutcomeKind, activityRecorded bool) {
 	if s.hooks != nil {
-		s.hooks.AfterTurn(ctx, taskID, kind)
+		s.hooks.AfterTurn(ctx, taskID, kind, activityRecorded)
 	}
 }
 
@@ -494,7 +523,11 @@ func (s *TurnCommandService) checkMR(ctx context.Context, workspaceID uuid.UUID,
 	target := fmt.Sprintf("MR %s!%d (project_path, mr_iid)", *w.ProjectPath, *w.MRIID)
 	hidden := false
 	if *w.Provider == string(domain.VCSProviderGitLab) && s.gitlab != nil {
-		if checker, ok := s.gitlab(ctx, workspaceID); ok {
+		checker, err := s.gitlab(ctx, workspaceID)
+		if err != nil {
+			return false, vcsWaitUnavailable("GitLab", workspaceID, err)
+		}
+		if checker != nil {
 			state, err := checker.GetMergeRequestState(ctx, *w.ProjectPath, *w.MRIID)
 			switch {
 			case err == nil && (state.Merged || state.State == "closed"):
@@ -525,7 +558,11 @@ func (s *TurnCommandService) checkMR(ctx context.Context, workspaceID uuid.UUID,
 func (s *TurnCommandService) checkPullRequest(ctx context.Context, workspaceID uuid.UUID, w *domain.TaskWait, link *domain.VCSLink) error {
 	target := fmt.Sprintf("PR %s#%d (project_path, mr_iid)", *w.ProjectPath, *w.MRIID)
 	if s.github != nil {
-		if checker, ok := s.github(ctx, workspaceID); ok {
+		checker, err := s.github(ctx, workspaceID)
+		if err != nil {
+			return vcsWaitUnavailable("GitHub", workspaceID, err)
+		}
+		if checker != nil {
 			if owner, repo, found := strings.Cut(*w.ProjectPath, "/"); found {
 				state, err := checker.GetPullRequestState(ctx, owner, repo, *w.MRIID)
 				if err != nil {
@@ -549,20 +586,28 @@ func (s *TurnCommandService) checkPullRequest(ctx context.Context, workspaceID u
 
 var terminalPipelineStatuses = []string{"success", "failed", "canceled", "skipped"}
 
+func vcsWaitUnavailable(provider string, workspaceID uuid.UUID, err error) error {
+	slog.Warn("vcs integration: live check configuration unavailable", "provider", provider, "workspace_id", workspaceID, "error", err)
+	return apierror.ServiceUnavailable(provider + " configuration is temporarily unavailable for this workspace; retry the wait")
+}
+
 // checkPipeline confirms the pipeline exists and has not finished. A pipeline of
 // a project this workspace's GitLab access cannot read is recorded unverified
 // (true), as in checkMR.
 func (s *TurnCommandService) checkPipeline(ctx context.Context, workspaceID uuid.UUID, w *domain.TaskWait) (bool, error) {
 	target := fmt.Sprintf("pipeline %s#%d (project_path, pipeline_id)", *w.ProjectPath, *w.PipelineID)
 	var checker gitlabapi.MergeRequestChecker
-	ok := false
 	if s.gitlab != nil {
-		checker, ok = s.gitlab(ctx, workspaceID)
+		var err error
+		checker, err = s.gitlab(ctx, workspaceID)
+		if err != nil {
+			return false, vcsWaitUnavailable("GitLab", workspaceID, err)
+		}
 	}
 	pipelines, hasPipelines := checker.(interface {
 		GetPipelineStatus(context.Context, string, int) (string, error)
 	})
-	if !ok || !hasPipelines {
+	if !hasPipelines {
 		return false, refuse(domain.CodeInvalidTarget, "GitLab is not configured for this workspace; "+target+" cannot be confirmed")
 	}
 	status, err := pipelines.GetPipelineStatus(ctx, *w.ProjectPath, int(*w.PipelineID))
@@ -582,6 +627,8 @@ func (s *TurnCommandService) checkPipeline(ctx context.Context, workspaceID uuid
 // card's runtime_state reason.
 func describeWait(w *domain.TaskWait) string {
 	switch w.Kind {
+	case domain.TaskWaitResult:
+		return fmt.Sprintf("named result %q on #%s at %s", *w.ResultName, w.TargetTaskID.String()[:8], *w.ResultHeadSHA)
 	case domain.TaskWaitCard:
 		return describeCardWait(w)
 	case domain.TaskWaitMR:

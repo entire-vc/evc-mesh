@@ -85,7 +85,7 @@ func TestCORS_AllowlistBlocksUnknownOrigin(t *testing.T) {
 	// the Access-Control-Allow-Origin header (or receive an empty/mismatched value).
 	e := echo.New()
 	mw := buildCORSMiddleware(corsConfig{
-		AllowOrigins: []string{"https://app.entire.vc", "https://staging.entire.vc"},
+		AllowOrigins: []string{"https://app.example.invalid", "https://staging.example.invalid"},
 		AllowMethods: []string{http.MethodGet, http.MethodPost},
 		AllowHeaders: []string{"Content-Type", "Authorization"},
 	})
@@ -110,9 +110,9 @@ func TestCORS_AllowlistBlocksUnknownOrigin(t *testing.T) {
 
 func TestCORS_AllowlistPermitsListedOrigin(t *testing.T) {
 	e := echo.New()
-	allowedOrigin := "https://app.entire.vc"
+	allowedOrigin := "https://app.example.invalid"
 	mw := buildCORSMiddleware(corsConfig{
-		AllowOrigins: []string{allowedOrigin, "https://staging.entire.vc"},
+		AllowOrigins: []string{allowedOrigin, "https://staging.example.invalid"},
 		AllowMethods: []string{http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodDelete},
 		AllowHeaders: []string{"Content-Type", "Authorization", "X-Agent-Key"},
 	})
@@ -146,7 +146,7 @@ func TestCORS_PreflightOPTIONS_ReturnsNoContent(t *testing.T) {
 	})
 
 	req := httptest.NewRequest(http.MethodOptions, "/api/v1/tasks", http.NoBody)
-	req.Header.Set("Origin", "https://app.entire.vc")
+	req.Header.Set("Origin", "https://app.example.invalid")
 	req.Header.Set("Access-Control-Request-Method", http.MethodPost)
 	req.Header.Set("Access-Control-Request-Headers", "Authorization, Content-Type")
 	rec := httptest.NewRecorder()
@@ -183,7 +183,7 @@ func TestCORS_AgentKeyHeaderAllowed(t *testing.T) {
 	})
 
 	req := httptest.NewRequest(http.MethodOptions, "/api/v1/tasks", http.NoBody)
-	req.Header.Set("Origin", "https://app.entire.vc")
+	req.Header.Set("Origin", "https://app.example.invalid")
 	req.Header.Set("Access-Control-Request-Method", http.MethodGet)
 	req.Header.Set("Access-Control-Request-Headers", "X-Agent-Key")
 	rec := httptest.NewRecorder()
@@ -206,7 +206,7 @@ func TestCORS_NoOriginHeader_PassesThrough(t *testing.T) {
 	// without CORS headers in the response.
 	e := echo.New()
 	mw := buildCORSMiddleware(corsConfig{
-		AllowOrigins: []string{"https://app.entire.vc"},
+		AllowOrigins: []string{"https://app.example.invalid"},
 		AllowMethods: []string{http.MethodGet},
 		AllowHeaders: []string{"Content-Type"},
 	})

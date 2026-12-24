@@ -1,9 +1,11 @@
 package teamrelay
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +22,8 @@ import (
 	"github.com/entire-vc/evc-mesh/internal/domain"
 	"github.com/entire-vc/evc-mesh/internal/extensions"
 	relayext "github.com/entire-vc/evc-mesh/internal/extensions/team-relay"
+	"github.com/entire-vc/evc-mesh/internal/netutil"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
 )
 
@@ -33,6 +37,7 @@ func shortenConfirmBackoff(t *testing.T) {
 }
 
 func TestTransport_SyncUploadEndpointAndResponse(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	var capturedPath string
 	var capturedMethod string
 	var capturedKey string
@@ -74,6 +79,7 @@ func TestTransport_MissingRelayURL(t *testing.T) {
 }
 
 func TestTransport_EmptyPathResponse_ReturnsError(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	// Simulates TR returning {ok: false} or any response that doesn't populate the
 	// syncUploadResponse fields — path will be "" which signals upload failure.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -90,6 +96,7 @@ func TestTransport_EmptyPathResponse_ReturnsError(t *testing.T) {
 }
 
 func TestTransport_UnparsableResponse_ReturnsError(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -103,6 +110,7 @@ func TestTransport_UnparsableResponse_ReturnsError(t *testing.T) {
 }
 
 func TestTransport_AuthFailure(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Forbidden", http.StatusForbidden)
 	}))
@@ -119,6 +127,7 @@ func TestTransport_AuthFailure(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestConfirmPublishedWebURL(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	// Negative probes retry with backoff in production; tests don't need the sleep.
 	shortenConfirmBackoff(t)
 
@@ -284,6 +293,7 @@ func newPublishTestClient(t *testing.T, relayURL string, transportPolicy ...bool
 }
 
 func TestPublish_ConfirmedWebURLIsReturned(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	webSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("# doc"))
@@ -310,6 +320,7 @@ func TestPublish_ConfirmedWebURLIsReturned(t *testing.T) {
 }
 
 func TestPublish_PrivateShareYieldsNoURL(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	// The relay built a web URL, but the share answers 401 to anonymous
 	// browsers — the exact case that used to leak an unopenable tr_public_url.
 	webSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -334,6 +345,7 @@ func TestPublish_PrivateShareYieldsNoURL(t *testing.T) {
 }
 
 func TestPublish_TransportErrorPropagates(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	cpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "relay broken", http.StatusInternalServerError)
 	}))
@@ -347,6 +359,7 @@ func TestPublish_TransportErrorPropagates(t *testing.T) {
 }
 
 func TestPublish_NoWebURLYieldsNone(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	// Share resolved by UUID, web publishing off on the relay side: sync-upload
 	// succeeds but the control plane returns no web_url — nothing to advertise.
 	cpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -368,6 +381,7 @@ func TestPublish_NoWebURLYieldsNone(t *testing.T) {
 
 // A populated legacy env must never bypass the registry's publication policy.
 func TestPublish_TransportPolicyRefusesEnvFallback(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	hits := 0
 	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits++
@@ -393,4 +407,143 @@ func TestPublish_TransportPolicyRefusesEnvFallback(t *testing.T) {
 			require.Zero(t, hits, "disabled publication must not contact the env relay")
 		})
 	}
+}
+
+type stubTaskRepo struct {
+	repository.TaskRepository
+	task *domain.Task
+}
+
+func (r stubTaskRepo) GetByID(context.Context, uuid.UUID) (*domain.Task, error) { return r.task, nil }
+
+type stubPIRepo struct {
+	repository.ProjectIntegrationRepository
+	pi *domain.ProjectIntegration
+}
+
+func (r stubPIRepo) Get(context.Context, uuid.UUID, string) (*domain.ProjectIntegration, error) {
+	return r.pi, nil
+}
+
+type stubProjRepo struct {
+	repository.ProjectRepository
+	proj *domain.Project
+}
+
+func (r stubProjRepo) GetByID(context.Context, uuid.UUID) (*domain.Project, error) {
+	return r.proj, nil
+}
+
+type stubConnResolver struct{ res extensions.Resolved }
+
+func (r stubConnResolver) Resolve(context.Context, uuid.UUID) (extensions.Resolved, error) {
+	return r.res, nil
+}
+
+func captureTeamRelayLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &buf
+}
+
+func TestPublish_UnitLogPaths(t *testing.T) {
+	buf := captureTeamRelayLog(t)
+	taskID := uuid.New()
+	projID := uuid.New()
+	wsID := uuid.New()
+
+	t.Run("bad settings logs warning and no-ops", func(t *testing.T) {
+		buf.Reset()
+		pub := NewClient(
+			stubPIRepo{pi: &domain.ProjectIntegration{Enabled: true, Settings: json.RawMessage(`{bad`)}},
+			stubTaskRepo{task: &domain.Task{ID: taskID, ProjectID: projID}},
+			stubProjRepo{proj: &domain.Project{ID: projID, WorkspaceID: wsID, Slug: "proj"}},
+			stubConnResolver{},
+		)
+		u, k, err := pub.Publish(context.Background(), taskID, "doc.md", []byte("hi"), "text/plain")
+		require.NoError(t, err)
+		assert.Empty(t, u)
+		assert.Empty(t, k)
+		assert.Contains(t, buf.String(), "teamrelay bad settings for project")
+	})
+
+	t.Run("transport disabled logs info and no-ops", func(t *testing.T) {
+		buf.Reset()
+		pub := NewClient(
+			stubPIRepo{pi: &domain.ProjectIntegration{Enabled: true, Settings: json.RawMessage(`{"share_id":"s1"}`)}},
+			stubTaskRepo{task: &domain.Task{ID: taskID, ProjectID: projID}},
+			stubProjRepo{proj: &domain.Project{ID: projID, WorkspaceID: wsID, Slug: "proj"}},
+			stubConnResolver{res: extensions.Resolved{Enabled: true, Settings: map[string]any{
+				"relay_url":         "https://relay.example",
+				"transport_enabled": false,
+			}}},
+		)
+		u, k, err := pub.Publish(context.Background(), taskID, "doc.md", []byte("hi"), "text/plain")
+		require.NoError(t, err)
+		assert.Empty(t, u)
+		assert.Empty(t, k)
+		assert.Contains(t, buf.String(), "teamrelay would publish to relay (transport disabled)")
+	})
+}
+
+func TestTransportAndConfirm_UnitErrorLogs(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
+	buf := captureTeamRelayLog(t)
+
+	t.Run("invalid relay_url logs warning", func(t *testing.T) {
+		buf.Reset()
+		_, err := transport(context.Background(), "ftp://relay.example", "share", "doc.md", []byte("hi"), "text/plain", "k")
+		require.Error(t, err)
+		assert.Contains(t, buf.String(), "teamrelay invalid relay_url")
+	})
+
+	t.Run("HTTP transport error logs error", func(t *testing.T) {
+		buf.Reset()
+		srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		url := srv.URL
+		srv.Close()
+		_, err := transport(context.Background(), url, "share", "doc.md", []byte("hi"), "text/plain", "k")
+		require.Error(t, err)
+		assert.Contains(t, buf.String(), "teamrelay HTTP error uploading")
+	})
+
+	t.Run("unexpected 500 status logs error", func(t *testing.T) {
+		buf.Reset()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "boom", http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+		_, err := transport(context.Background(), srv.URL, "share", "doc.md", []byte("hi"), "text/plain", "k")
+		require.Error(t, err)
+		assert.Contains(t, buf.String(), "teamrelay unexpected relay status uploading")
+	})
+
+	t.Run("invalid confirm web_url logs warning", func(t *testing.T) {
+		buf.Reset()
+		assert.False(t, confirmProbeOnce(context.Background(), "ftp://bad.example/share", true))
+		assert.Contains(t, buf.String(), "teamrelay invalid confirm web_url")
+	})
+
+	t.Run("confirm probe cancelled during backoff logs warning", func(t *testing.T) {
+		buf.Reset()
+		old := confirmProbeBackoff
+		confirmProbeBackoff = 50 * time.Millisecond
+		t.Cleanup(func() { confirmProbeBackoff = old })
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "not yet", http.StatusNotFound)
+		}))
+		defer srv.Close()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			time.Sleep(5 * time.Millisecond)
+			cancel()
+		}()
+		assert.False(t, confirmPublishedWebURL(ctx, srv.URL+"/share/doc.md"))
+		assert.Contains(t, buf.String(), "teamrelay confirm probe cancelled")
+	})
 }

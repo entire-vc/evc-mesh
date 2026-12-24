@@ -17,12 +17,12 @@ import (
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
-// A repository without merge requests (a local bare repository) delivers a
+// A repository without merge requests (bob: a local bare repo) delivers a
 // commit, not an MR. The author may close such a card only when someone else
 // recorded a SHIP on exactly that commit (ship_sha == commit sha, ship_set by
 // a non-author); the MR rule for cards that have MR links is not softened.
 
-const localCommitURLPrefix = "https://code.example.org/workspace/commit/"
+const bobCommitURLPrefix = "https://bob.example.invalid/robin-workspace/commit/"
 
 func commitLinkWithShip(sha, ship string, shipBy uuid.UUID) domain.VCSLink {
 	meta := map[string]any{}
@@ -34,7 +34,7 @@ func commitLinkWithShip(sha, ship string, shipBy uuid.UUID) domain.VCSLink {
 	}
 	b, _ := json.Marshal(meta)
 	return domain.VCSLink{ID: uuid.New(), Provider: domain.VCSProviderGitLab, LinkType: domain.VCSLinkTypeCommit,
-		ExternalID: sha, URL: localCommitURLPrefix + sha, Metadata: b}
+		ExternalID: sha, URL: bobCommitURLPrefix + sha, Metadata: b}
 }
 
 func TestAuthorIfMergedShipped_CommitLink(t *testing.T) {
@@ -123,7 +123,7 @@ func TestMoveTask_CommitShipReceipt_ThroughPatchMetadata(t *testing.T) {
 			links := NewVCSLinkService(repo)
 			link, _, err := links.Create(as(reviewer), domain.CreateVCSLinkInput{
 				TaskID: taskID, Provider: domain.VCSProviderGitLab, LinkType: domain.VCSLinkTypeCommit,
-				ExternalID: sha, URL: localCommitURLPrefix + sha,
+				ExternalID: sha, URL: bobCommitURLPrefix + sha,
 			})
 			require.NoError(t, err)
 			_, err = links.PatchMetadata(as(c.shipper), taskID, link.ID, map[string]any{"ship_sha": sha})
@@ -238,8 +238,8 @@ func TestPatchMetadata_CommitLinkTakesShipSHAOnly(t *testing.T) {
 func TestPatchShipSHAByURL_StampsShipSet(t *testing.T) {
 	repo := newFakeVCSLinkRepo()
 	link := &domain.VCSLink{ID: uuid.New(), TaskID: uuid.New(), Provider: domain.VCSProviderGitLab,
-		LinkType: domain.VCSLinkTypePR, ExternalID: "42",
-		URL: "https://git.example.org/example/product/-/merge_requests/42"}
+		LinkType: domain.VCSLinkTypePR, ExternalID: "1500",
+		URL: "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/1500"}
 	repo.links[link.ID] = link
 	svc := NewVCSLinkService(repo).(*vcsLinkService)
 	reviewer := uuid.New()
@@ -262,7 +262,7 @@ func TestCommitLink_NotTouchedByForgeSync(t *testing.T) {
 
 	link, created, err := svc.Create(context.Background(), domain.CreateVCSLinkInput{
 		TaskID: task.ID, Provider: domain.VCSProviderGitLab, LinkType: domain.VCSLinkTypeCommit,
-		ExternalID: sha, URL: localCommitURLPrefix + sha,
+		ExternalID: sha, URL: bobCommitURLPrefix + sha,
 	})
 	require.NoError(t, err)
 	assert.True(t, created)

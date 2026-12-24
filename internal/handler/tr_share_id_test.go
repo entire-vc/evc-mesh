@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
+	"github.com/entire-vc/evc-mesh/internal/netutil"
 )
 
 // An integration created for a share that was never web-published is saved
@@ -40,6 +41,7 @@ func trIntegrationSettings(t *testing.T, settings domain.TeamRelaySettings) *Moc
 // always serve the slug "legacy".
 func fakeRelay(t *testing.T, idStatus int, hits *[]string) *httptest.Server {
 	t.Helper()
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		*hits = append(*hits, r.URL.Path)
 		assert.Equal(t, trTestKey, r.Header.Get("X-Agent-Key"))

@@ -50,8 +50,8 @@ func repoAccessPut(rev int64, refs ...domain.RepositoryRef) AgentRepositoryAcces
 }
 
 var (
-	refMesh   = domain.RepositoryRef{Provider: "gitlab", Host: "git.example.org", ProjectPath: "entire-vc/evc-mesh"}
-	refRunner = domain.RepositoryRef{Provider: "gitlab", Host: "git.example.org", ProjectPath: "entire-vc/evc-mesh-runner"}
+	refMesh   = domain.RepositoryRef{Provider: "gitlab", Host: "git.example.invalid", ProjectPath: "entire-vc/evc-mesh"}
+	refRunner = domain.RepositoryRef{Provider: "gitlab", Host: "git.example.invalid", ProjectPath: "entire-vc/evc-mesh-runner"}
 )
 
 func (f repoAccessFixture) auditRows(t *testing.T, agent uuid.UUID) []AgentRepositoryAccessAudit {
@@ -80,7 +80,7 @@ func TestAgentRepositoryAccess_WriteReadCASAndAudit(t *testing.T) {
 	require.Nil(t, got, "never configured = legacy = nil")
 
 	saved, err := f.repo.Put(ctx, operator, f.target, repoAccessPut(0,
-		domain.RepositoryRef{Provider: "GitLab", Host: "https://Git.Example.org/", ProjectPath: "entire-vc/evc-mesh.git"}))
+		domain.RepositoryRef{Provider: "GitLab", Host: "https://Git.Example.Invalid/", ProjectPath: "entire-vc/evc-mesh.git"}))
 	require.NoError(t, err)
 	require.Equal(t, &domain.AgentRepositoryAccess{Revision: 1, Repositories: []domain.RepositoryRef{refMesh}}, saved)
 	got, err = f.repo.Get(ctx, f.target)
@@ -95,7 +95,7 @@ func TestAgentRepositoryAccess_WriteReadCASAndAudit(t *testing.T) {
 	require.Equal(t, saved, got, "a stale write changes nothing")
 
 	// A malformed list is refused before anything is read or written.
-	_, err = f.repo.Put(ctx, operator, f.target, repoAccessPut(1, refMesh, domain.RepositoryRef{Provider: "gitlab", Host: "GIT.example.org", ProjectPath: "entire-vc/evc-mesh/"}))
+	_, err = f.repo.Put(ctx, operator, f.target, repoAccessPut(1, refMesh, domain.RepositoryRef{Provider: "gitlab", Host: "GIT.example.invalid", ProjectPath: "entire-vc/evc-mesh/"}))
 	require.Equal(t, 400, statusOf(t, err), err)
 	_, err = f.repo.Put(ctx, operator, f.target, AgentRepositoryAccessPut{Repositories: []domain.RepositoryRef{}})
 	require.Equal(t, 400, statusOf(t, err), "expected_revision is required")

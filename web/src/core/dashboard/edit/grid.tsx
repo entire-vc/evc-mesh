@@ -9,6 +9,7 @@ interface GridProps {
   items: LayoutItem[];
   types: Map<string, CatalogType>;
   cols: number;
+  isWidgetVisible: (type: string) => boolean;
   onLayout: (next: LayoutItem[]) => void;
   renderItem: (item: LayoutItem) => React.ReactNode;
 }
@@ -16,7 +17,7 @@ interface GridProps {
 // jsdom has no layout: a measured width of 0 would collapse every cell, so tests get a nominal one.
 const FALLBACK_WIDTH = 1200;
 
-export function EditGrid({ items, types, cols, onLayout, renderItem }: GridProps) {
+export function EditGrid({ items, types, cols, isWidgetVisible, onLayout, renderItem }: GridProps) {
   const { width, containerRef } = useContainerWidth();
   const layout = useMemo<RglItem[]>(
     () =>
@@ -44,11 +45,9 @@ export function EditGrid({ items, types, cols, onLayout, renderItem }: GridProps
           onDragStop={(l) => commit(l)}
           onResizeStop={(l) => commit(l)}
         >
-          {items.map((it) => (
-            <div key={it.id} data-testid={`dash-item-${it.id}`}>
-              {renderItem(it)}
-            </div>
-          ))}
+          {items.map((it) => isWidgetVisible(it.type) ? (
+            <div key={it.id} data-testid={`dash-item-${it.id}`}>{renderItem(it)}</div>
+          ) : <div key={it.id} className="invisible" aria-hidden />)}
         </ReactGridLayout>
       )}
     </div>

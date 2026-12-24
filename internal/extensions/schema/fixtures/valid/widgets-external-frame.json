@@ -83,7 +83,7 @@
         "icon": "key"
       }
     },
-    "image": "gitlab.example.invalid:5050/entire-vc/evc-keep/keep:1.2.0"
+    "image": "git.example.invalid:5050/entire-vc/evc-keep/keep:1.2.0"
   },
   "widgets": [
     {

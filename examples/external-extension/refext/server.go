@@ -7,7 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
@@ -436,7 +436,7 @@ func (s *Server) receiveEvent(w http.ResponseWriter, r *http.Request) {
 	}()
 	if s.OnEvent != nil && s.inScope(ev) {
 		if err := s.OnEvent(r.Context(), ev); err != nil {
-			log.Printf("[refext] event %q delivery %q failed: %v", ev.Name, ev.DeliveryID, err)
+			slog.Error("[refext] event processing failed", "event", ev.Name, "delivery_id", ev.DeliveryID, "error", err)
 			http.Error(w, "processing failed", http.StatusInternalServerError)
 			return
 		}

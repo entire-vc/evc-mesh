@@ -46,7 +46,8 @@ const L: Record<string, { cls: Record<string, string>; reason: Record<string, st
   },
 };
 const CARD_HREF = "/t/5eed001c";
-const MR_HREF = /^https:\/\/git\.entire\.host\/entire-vc\/evc-mesh\/-\/merge_requests\/1764$/;
+const GITLAB_BASE = (process.env.VITE_GITLAB_BASE_URL || "https://gitlab.example.com").replace(/\/+$/, "");
+const MR_HREF = `${GITLAB_BASE}/entire-vc/evc-mesh/-/merge_requests/1764`;
 const wants = (lng: string): Record<string, Want[]> => {
   const l = L[lng];
   const base = { actor: "Liam", wake: "card:#5eed001c", ref: "#5eed001c", href: CARD_HREF as string | RegExp | null, source: "mesh", stale: false, ci: null, timeKnown: true };

@@ -10,13 +10,13 @@ import indexHtml from "../../index.html?raw";
 // web/index.html is the Vite entry HTML, built verbatim into every deployment's
 // served bundle (deploy/docker/mesh/Dockerfile.nginx: `COPY --from=web-builder
 // /app/dist /srv/web`). an internal ticket: a self-hosted instance's meta description
-// and canonical pointed at entire.vc, so its own link previews (Slack/Twitter/
+// and canonical pointed at a fixed product origin, so its own link previews (Slack/Twitter/
 // Telegram unfurlers ignore <meta name="robots">) advertised OUR marketing copy
 // and domain instead of the self-hoster's own instance.
 describe("web/index.html — no vendor domain in the served entry file", () => {
   const html = indexHtml;
 
-  it("never hardcodes entire.vc or entire.host", () => {
+  it("never hardcodes internal product domains", () => {
     expect(html).not.toMatch(/entire\.(vc|host)/i);
   });
 

@@ -288,7 +288,7 @@ func TestClosedFollowUp_ForeignAgentCommentOpensFollowUpCard(t *testing.T) {
 }
 
 // The edge is relates_to and must NOT be blocks: a blocks edge onto a
-// still-open task freezes the feed (the team workflow guide §ROUTE-gate), which
+// still-open task freezes the feed (CLAUDE-workflow.md §ROUTE-gate), which
 // would make this mechanism silence the very card it just created.
 func TestClosedFollowUp_EdgeIsRelatesToNotBlocks(t *testing.T) {
 	env := setupFollowUpEnv(t)
@@ -723,7 +723,7 @@ func stubRootRetrySleep(t *testing.T) {
 	t.Cleanup(func() { followUpRootRetrySleep = prev })
 }
 
-// --- The claim/card visibility race (code review P1 on a review) ----------
+// --- The claim/card visibility race (codex-review P1 on MR !1078) ----------
 //
 // The claim row is visible before the winner's CARD is. A loser reading the
 // store in that window must WAIT for the card, not drop the repeat — the
@@ -802,7 +802,7 @@ func TestClosedFollowUp_WedgedWinnerDefersTheRepeatVisibly(t *testing.T) {
 	assert.Len(t, env.rootsRepo.items, 1, "the wedged claim stays — the next repeat retries against it")
 }
 
-// --- The shipped-root reopen (code review P2 on a review) -----------------
+// --- The shipped-root reopen (codex-review P2 on MR !1078) -----------------
 
 // A SHIPPED root refuses MoveTask to todo (TaskShippedError is the guard);
 // the reopen goes through the guard's own escape hatch — clear the flag
@@ -828,7 +828,7 @@ func TestClosedFollowUp_ReopenClearsTheShippedFlag(t *testing.T) {
 }
 
 // The shipped flag is cleared BEFORE the move, so a move that then fails must
-// put it back (code review P2, a review, round 12): a failed reopen changes
+// put it back (codex-review P2, MR !1078, round 12): a failed reopen changes
 // nothing about the closed root, and "fix verified live" was not disproved by
 // a repeat that was never delivered. RED against a failure path that only
 // returns the storm slot.
@@ -851,8 +851,8 @@ func TestClosedFollowUp_FailedReopenRestoresTheShippedFlag(t *testing.T) {
 	assert.True(t, fresh.IsShipped, "a reopen that failed must not cost the shipped flag")
 }
 
-// The storm budget counts DELIVERED reopens, not attempts (code review P2
-// on a review, round 4). TryReopen takes its slot BEFORE the move that can
+// The storm budget counts DELIVERED reopens, not attempts (codex-review P2
+// on MR !1078, round 4). TryReopen takes its slot BEFORE the move that can
 // fail; without compensation three failed reopens burn the whole 24h window
 // with nothing delivered and the fourth — healthy this time — is
 // storm-limited. RED against the pre-compensation code: the fourth comment
@@ -881,7 +881,7 @@ func TestClosedFollowUp_FailedReopenDoesNotConsumeTheStormBudget(t *testing.T) {
 }
 
 // The compensation returns the slot WHOLE — the window anchor with the count
-// (code review P2, a review, round 5). Restoring the count while leaving the
+// (codex-review P2, MR !1078, round 5). Restoring the count while leaving the
 // anchor at the failed attempt's instant stretches the window over reopens
 // that never delivered: a failed attempt near the window's end would
 // storm-limit a healthy repeat a day later. The anchor must return to the
@@ -935,7 +935,7 @@ func TestClosedFollowUp_FailedReopenDoesNotStretchTheWindow(t *testing.T) {
 		"a failed attempt must not stretch the window over reopens never delivered")
 }
 
-// The displaced-claim corner of the storm budget (code review P2, a review,
+// The displaced-claim corner of the storm budget (codex-review P2, MR !1078,
 // round 10): two repeats of one finding take slots close together, the later
 // claim displaces the earlier claim's pin, and the EARLIER reopen's move then
 // fails. Its compensation must still return its slot — the budget counts
@@ -1064,7 +1064,7 @@ func TestClosedFindingKey_Format(t *testing.T) {
 	}
 }
 
-// The "id:<ns>:<id>" join must be injective (code review P1, a review,
+// The "id:<ns>:<id>" join must be injective (codex-review P1, MR !1078,
 // round 7): ':' is the delimiter, so two DIFFERENT (ns, id) pairs that spell
 // the same joined string would merge distinct findings into one root. The
 // doc on findingIdentityFromMetadata promises a collision "only ever merges
@@ -1094,7 +1094,7 @@ func TestClosedFindingKey_ExplicitIdentityIsInjective(t *testing.T) {
 		"escaped and raw components must stay distinguishable")
 }
 
-// Whitespace is part of an explicit identity (code review P1, a review,
+// Whitespace is part of an explicit identity (codex-review P1, MR !1078,
 // round 9). The contract defines the identity by the metadata values as
 // written — nothing normalizes them — so " x" and "x" are different finding
 // ids and must not share a root. Trimming the value before the join merged
@@ -1125,7 +1125,7 @@ func TestClosedFollowUp_WhitespaceIsPartOfTheFindingIdentity(t *testing.T) {
 // The service-level shape of the same defect: two remarks whose explicit
 // identities JOIN to the same string are two findings, and the second must
 // get its own root — not be swallowed by "already open" against the first
-// one's root (code review P1, a review, round 7).
+// one's root (codex-review P1, MR !1078, round 7).
 func TestClosedFollowUp_CollidingExplicitIdentitiesAreDistinctFindings(t *testing.T) {
 	env := setupFollowUpEnv(t)
 
@@ -1319,14 +1319,14 @@ func TestClosedFollowUp_UnflaggedAcknowledgementStillRoutes(t *testing.T) {
 		"forgetting the flag must cost nothing — an unflagged comment keeps today's behaviour")
 }
 
-// A live "❓ Blocking @alex" marker in the same body overrides the flag: a
+// A live "❓ Blocking @owner" marker in the same body overrides the flag: a
 // question addressed to a human must never disappear because the author also
 // (mistakenly, or for the rest of the same comment) marked it informational.
 func TestClosedFollowUp_InformationalFlagDoesNotSuppressABlockingMarker(t *testing.T) {
 	env := setupFollowUpEnv(t)
 
 	env.comment(t, "Со своей стороны действий не требуется.\n\n"+
-		"---\n\n❓ **Blocking @alex**: но нужно решение по бюджету на этот квартал.",
+		"---\n\n❓ **Blocking @owner**: но нужно решение по бюджету на этот квартал.",
 		func(c *domain.Comment) {
 			c.Metadata = []byte(`{"informational":true}`)
 		})

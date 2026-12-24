@@ -15,7 +15,7 @@ import (
 // Existing links of other cards that name exactly the delivered MR get its
 // status and head; nothing else about them or their cards changes.
 
-const secondaryURL = "https://gitlab.example.invalid/throwaway/repo/-/merge_requests/42"
+const secondaryURL = "https://git.example.invalid/throwaway/repo/-/merge_requests/42"
 
 type secondarySyncFixture struct {
 	h       *workspaceScopeHarness
@@ -115,7 +115,7 @@ func TestHandleMR_SecondarySync_Negatives(t *testing.T) {
 			return f.addLink(t, other, secondaryURL, "42", "pr", `{}`)
 		}, nil},
 		{"same iid other repo", func(f *secondarySyncFixture, t *testing.T) *domain.VCSLink {
-			return f.addLink(t, f.root, "https://gitlab.example.invalid/other/repo/-/merge_requests/42", "42", "pr", `{}`)
+			return f.addLink(t, f.root, "https://git.example.invalid/other/repo/-/merge_requests/42", "42", "pr", `{}`)
 		}, nil},
 		{"same iid other host", func(f *secondarySyncFixture, t *testing.T) *domain.VCSLink {
 			return f.addLink(t, f.root, "https://gitlab.example.org/throwaway/repo/-/merge_requests/42", "42", "pr", `{}`)

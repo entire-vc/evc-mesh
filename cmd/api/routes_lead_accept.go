@@ -20,6 +20,9 @@ import (
 // every other route without reaching DualAuth. The routes are on v1 outside
 // the protected group: their only credential is the lead-accept token.
 func registerLeadAcceptRoutes(deps *apiDeps) {
+	if deps == nil || deps.cfg == nil || !deps.cfg.LeadAccept.Enabled() {
+		return
+	}
 	var objects service.LeadAcceptObjects
 	if deps.s3Client != nil { // a typed-nil *S3Client must not become a non-nil interface
 		objects = deps.s3Client

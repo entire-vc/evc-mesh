@@ -72,5 +72,5 @@ E5 are accepted, the listing must not claim them.
 
 1. E1–E5 accepted; E6 SHA check done on the release commit.
 2. Visible text approved per `visible-text-approval` tier.
-3. Marketing card agreed with Mark (catalog owner).
+3. Marketing card agreed with Marcus (catalog owner).
 4. The [connection checklist](agent-chat-connect-checklist.md) passes on a clean instance.

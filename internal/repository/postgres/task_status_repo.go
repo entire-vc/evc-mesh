@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
+	"github.com/lib/pq"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
@@ -31,6 +33,19 @@ func NewTaskStatusRepo(db *sqlx.DB) *TaskStatusRepo {
 const taskStatusSelectCols = `id, project_id, name, slug, color, position, category, is_default, auto_transition`
 
 func (r *TaskStatusRepo) Create(ctx context.Context, status *domain.TaskStatus) error {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // best-effort rollback
+	if lockErr := lockStatusProject(ctx, tx, status.ProjectID); lockErr != nil {
+		return lockErr
+	}
+	if status.IsDefault {
+		if clearErr := clearProjectDefault(ctx, tx, status.ProjectID); clearErr != nil {
+			return clearErr
+		}
+	}
 	const q = `
 		INSERT INTO task_statuses (id, project_id, name, slug, color, position, category, is_default, auto_transition)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -39,11 +54,32 @@ func (r *TaskStatusRepo) Create(ctx context.Context, status *domain.TaskStatus) 
 	if autoTrans == nil {
 		autoTrans = json.RawMessage(`{}`)
 	}
-	_, err := r.db.ExecContext(ctx, q,
+	_, err = tx.ExecContext(ctx, q,
 		status.ID, status.ProjectID, status.Name, status.Slug,
 		status.Color, status.Position, status.Category,
 		status.IsDefault, autoTrans,
 	)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Serialize default changes on the parent, including creates in an empty project.
+// Clearing and setting occur in one transaction so readers never see a gap.
+func lockStatusProject(ctx context.Context, tx *sqlx.Tx, projectID uuid.UUID) error {
+	var id uuid.UUID
+	if err := tx.GetContext(ctx, &id, `SELECT id FROM projects WHERE id=$1 FOR UPDATE`, projectID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return apierror.NotFound("Project")
+		}
+		return err
+	}
+	return nil
+}
+
+func clearProjectDefault(ctx context.Context, tx *sqlx.Tx, projectID uuid.UUID) error {
+	_, err := tx.ExecContext(ctx, `UPDATE task_statuses SET is_default=FALSE WHERE project_id=$1 AND is_default`, projectID)
 	return err
 }
 
@@ -59,7 +95,37 @@ func (r *TaskStatusRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Tas
 	return &status, nil
 }
 
-func (r *TaskStatusRepo) Update(ctx context.Context, status *domain.TaskStatus) error {
+func (r *TaskStatusRepo) Update(ctx context.Context, status *domain.TaskStatus, defaultChange ...bool) error {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // best-effort rollback
+	if lockErr := lockStatusProject(ctx, tx, status.ProjectID); lockErr != nil {
+		return lockErr
+	}
+	// The service read may precede a concurrent transfer. Re-read under the
+	// project lock so an ordinary edit cannot restore a stale default flag.
+	var isDefault bool
+	if readErr := tx.GetContext(ctx, &isDefault, `SELECT is_default FROM task_statuses WHERE id=$1 AND project_id=$2 FOR UPDATE`, status.ID, status.ProjectID); readErr != nil {
+		if errors.Is(readErr, sql.ErrNoRows) {
+			return apierror.NotFound("TaskStatus")
+		}
+		return readErr
+	}
+	if len(defaultChange) > 0 {
+		if !defaultChange[0] && isDefault {
+			return apierror.ValidationError(map[string]string{
+				"is_default": "Choose another default status before removing the current default.",
+			})
+		}
+		isDefault = defaultChange[0]
+		if isDefault {
+			if clearErr := clearProjectDefault(ctx, tx, status.ProjectID); clearErr != nil {
+				return clearErr
+			}
+		}
+	}
 	const q = `
 		UPDATE task_statuses
 		SET name = $2, slug = $3, color = $4, position = $5, category = $6, is_default = $7, auto_transition = $8
@@ -69,9 +135,9 @@ func (r *TaskStatusRepo) Update(ctx context.Context, status *domain.TaskStatus) 
 	if autoTrans == nil {
 		autoTrans = json.RawMessage(`{}`)
 	}
-	res, err := r.db.ExecContext(ctx, q,
+	res, err := tx.ExecContext(ctx, q,
 		status.ID, status.Name, status.Slug, status.Color,
-		status.Position, status.Category, status.IsDefault, autoTrans,
+		status.Position, status.Category, isDefault, autoTrans,
 	)
 	if err != nil {
 		return err
@@ -80,6 +146,10 @@ func (r *TaskStatusRepo) Update(ctx context.Context, status *domain.TaskStatus) 
 	if n == 0 {
 		return apierror.NotFound("TaskStatus")
 	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	status.IsDefault = isDefault
 	return nil
 }
 
@@ -87,6 +157,12 @@ func (r *TaskStatusRepo) Delete(ctx context.Context, id uuid.UUID) error {
 	const q = `DELETE FROM task_statuses WHERE id = $1`
 	res, err := r.db.ExecContext(ctx, q, id)
 	if err != nil {
+		// CountByStatus excludes soft-deleted tasks. The FK also protects those
+		// rows, workflow targets and a task inserted after the usage check.
+		var pgErr *pq.Error
+		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+			return &apierror.Error{Code: http.StatusBadRequest, ErrorCode: apierror.CodeTaskStatusReferenced, Message: "cannot delete status that is still referenced by tasks or workflow rules"}
+		}
 		return err
 	}
 	n, _ := res.RowsAffected()

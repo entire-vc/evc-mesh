@@ -79,7 +79,7 @@ func newSparkFixture(t *testing.T, versions ...string) *sparkFixture {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/v1/mesh-extensions/catalog.json", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/api/v1/mesh-extensions/catalog.json", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		caps := base["capabilities"]
@@ -93,6 +93,10 @@ func newSparkFixture(t *testing.T, versions ...string) *sparkFixture {
 		body, _ := json.Marshal(map[string]any{"schema": 1, "generated_at": "2026-10-31T00:00:00Z", "blocklist": f.blocklist,
 			"extensions": []any{map[string]any{"id": f.id, "name": "Hello", "runtime": "external", "trust": "verified",
 				"latest": release(f.latest), "releases": releases}}})
+		// Spark's exact receipt, like its release list, withholds a yanked release.
+		if serveExactReceipt(w, r, body, priv, func(v string) bool { return f.yanked[v] }) {
+			return
+		}
 		w.Header().Set(catalog.SignatureHeader, base64.StdEncoding.EncodeToString(ed25519.Sign(priv, body)))
 		w.Header().Set("ETag", catalog.ETagOf(body))
 		_, _ = w.Write(body)

@@ -70,12 +70,12 @@ func TestExistingSessionHandlerFlow(t *testing.T) {
 		require.NoError(t, err)
 	}
 	runners := postgres.NewChatRunnerRepo(db)
-	runner, token, err := runners.RegisterRunner(t.Context(), receiver, "mbp")
+	runner, token, err := runners.RegisterRunner(t.Context(), receiver, "qa-host")
 	require.NoError(t, err)
 	x := &existingSessionHTTP{t: t, ws: ws, h: NewExistingSessionHandler(postgres.NewExistingSessionRepo(db), runners)}
 
 	regBody := func(mut func(m map[string]any)) string {
-		m := map[string]any{"host_id": "host-1", "hostname": "host-a.example.invalid", "session_id": "native-1",
+		m := map[string]any{"host_id": "host-1", "hostname": "qa-host.example", "session_id": "native-1",
 			"capability": "readonly_metadata", "allowed_sender_agent_ids": []string{sender.String()}}
 		if mut != nil {
 			mut(m)
@@ -110,7 +110,7 @@ func TestExistingSessionHandlerFlow(t *testing.T) {
 	require.Equal(t, runner.ID, reg.RunnerID)
 
 	target := map[string]any{"workspace_id": ws.String(), "agent_id": receiver.String(), "runner_id": runner.ID.String(),
-		"host_id": "host-1", "hostname": "host-a.example.invalid", "session_id": "native-1"}
+		"host_id": "host-1", "hostname": "qa-host.example", "session_id": "native-1"}
 	reqID := uuid.NewString()
 	send := func(agent uuid.UUID, mut func(m map[string]any)) *httptest.ResponseRecorder {
 		return x.do(x.h.SendDelivery, http.MethodPost, "/", sendBody(t, func(m map[string]any) {
@@ -168,7 +168,7 @@ func TestExistingSessionHandlerFlow(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(list("host-1", "native-1").Body.Bytes(), &left))
 	require.Empty(t, left.Deliveries, "received is not listed again")
-	done := ack("acknowledged", `,"result_comment_url":"https://mesh.entire.host/t/x#c"`)
+	done := ack("acknowledged", `,"result_comment_url":"https://mesh.example.invalid/t/x#c"`)
 	require.Equal(t, http.StatusOK, done.Code, done.Body.String())
 	require.Contains(t, done.Body.String(), `"acknowledged"`)
 	require.Equal(t, http.StatusBadRequest, x.do(x.h.AckDelivery, http.MethodPost, "/", `{}`, receiver, token, map[string]string{"delivery_id": "nope"}).Code)

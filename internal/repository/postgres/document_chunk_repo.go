@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -206,7 +206,7 @@ func (r *DocumentChunkRepo) FullTextSearch(ctx context.Context, wsID uuid.UUID, 
 		// bounded: ranking every OR match cost 4.4s on prod (half the corpus matched).
 		orRows, err2 := r.orSearch(ctx, wsID, projID, query, viewer, limit)
 		if err2 != nil {
-			log.Printf("WARN: doc chunks fts: OR fallback skipped, serving AND results: %v", err2)
+			slog.Warn("doc chunks fts OR fallback skipped, serving AND results", "error", err2)
 		} else {
 			rows = orRows
 		}

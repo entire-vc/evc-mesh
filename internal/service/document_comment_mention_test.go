@@ -163,7 +163,7 @@ func setupDocumentMentions(t *testing.T) *documentMentionFixture {
 
 	agentID, userID := uuid.New(), uuid.New()
 	agents.AddAgent(base.wsID, &domain.Agent{ID: agentID, Slug: "dana", Name: "Dana"})
-	users.AddUser(base.wsID, &domain.User{ID: userID, Username: "pavel", Name: "Pavel"})
+	users.AddUser(base.wsID, &domain.User{ID: userID, Username: "owner", Name: "Owner"})
 
 	base.svc = NewDocumentCommentService(base.comments, base.docs, base.docs,
 		WithDocumentCommentAgentService(agents),
@@ -210,9 +210,9 @@ func TestExtractDocumentMentionSlugs(t *testing.T) {
 		want       []string
 	}{
 		{"plain", "ping @dana about this", []string{"dana"}},
-		{"at line start", "@pavel take a look", []string{"pavel"}},
-		{"after a bracket", "(@pavel) and [@dana]", []string{"pavel", "dana"}},
-		{"deduplicated, order preserved", "@pavel @dana @pavel", []string{"pavel", "dana"}},
+		{"at line start", "@owner take a look", []string{"owner"}},
+		{"after a bracket", "(@owner) and [@dana]", []string{"owner", "dana"}},
+		{"deduplicated, order preserved", "@owner @dana @owner", []string{"owner", "dana"}},
 		{"an email address is not a mention", "write to bob@example.com", []string{}},
 		{"mid-word is not a mention", "foo@bar", []string{}},
 		{"none", "no mentions at all", []string{}},
@@ -236,8 +236,8 @@ func TestExtractDocumentMentionSlugs_IgnoresCode(t *testing.T) {
 		{"inline code", "the flag is `--user @nobody` here", []string{}},
 		{"fenced block", "```\nsudo -u @nobody make\n```", []string{}},
 		{"multiline fenced block", "before\n```sh\n@nobody\n@alsonobody\n```\nafter", []string{}},
-		{"code does not swallow the rest of the line", "`@nobody` but @pavel is real", []string{"pavel"}},
-		{"an unterminated fence does not mask the document", "```\n@pavel", []string{"pavel"}},
+		{"code does not swallow the rest of the line", "`@nobody` but @owner is real", []string{"owner"}},
+		{"an unterminated fence does not mask the document", "```\n@owner", []string{"owner"}},
 	}
 
 	for _, tc := range cases {
@@ -288,14 +288,14 @@ func TestCreate_UnresolvableMentionIsRefused(t *testing.T) {
 func TestCreate_UnresolvableMentionNamesEverySlugThatFailed(t *testing.T) {
 	f := setupDocumentMentions(t)
 
-	_, err := f.comment(context.Background(), "@ghostone and @ghosttwo and @pavel")
+	_, err := f.comment(context.Background(), "@ghostone and @ghosttwo and @owner")
 
 	require.Error(t, err)
 	var apiErr *apierror.Error
 	require.ErrorAs(t, err, &apiErr)
 	assert.Contains(t, apiErr.Validation["body"], "@ghostone")
 	assert.Contains(t, apiErr.Validation["body"], "@ghosttwo")
-	assert.NotContains(t, apiErr.Validation["body"], "@pavel",
+	assert.NotContains(t, apiErr.Validation["body"], "@owner",
 		"a slug that resolved must not be reported as broken")
 }
 
@@ -389,7 +389,7 @@ func TestCreate_MentionedAgentIsNotified(t *testing.T) {
 func TestCreate_MentionedUserIsNotified(t *testing.T) {
 	f := setupDocumentMentions(t)
 
-	c, err := f.comment(authoredBy(f.author, domain.ActorTypeUser, "Ann"), "@pavel does this still hold?")
+	c, err := f.comment(authoredBy(f.author, domain.ActorTypeUser, "Ann"), "@owner does this still hold?")
 	require.NoError(t, err)
 
 	calls := f.notify.Calls()
@@ -404,7 +404,7 @@ func TestCreate_MentionedUserIsNotified(t *testing.T) {
 	assert.Equal(t, f.projectID, *got.ProjectID)
 	assert.Nil(t, got.TaskID, "a document mention names no task")
 	assert.Equal(t, "Ann mentioned you on: Runbook", got.Title)
-	assert.Equal(t, "@pavel does this still hold?", got.Body)
+	assert.Equal(t, "@owner does this still hold?", got.Body)
 	assert.Equal(t, f.documentID, got.Metadata["document_id"])
 	assert.Equal(t, c.ID, got.Metadata["comment_id"])
 
@@ -422,7 +422,7 @@ func TestCreate_MentionedUserIsNotified(t *testing.T) {
 func TestCreate_TitleFallsBackWhenTheActorHasNoName(t *testing.T) {
 	f := setupDocumentMentions(t)
 
-	_, err := f.comment(context.Background(), "@pavel look")
+	_, err := f.comment(context.Background(), "@owner look")
 	require.NoError(t, err)
 
 	calls := f.notify.Calls()
@@ -435,7 +435,7 @@ func TestCreate_TitleFallsBackWhenTheActorHasNoName(t *testing.T) {
 func TestCreate_MixedMentionsReachBothKinds(t *testing.T) {
 	f := setupDocumentMentions(t)
 
-	_, err := f.comment(context.Background(), "@dana and @pavel — both of you")
+	_, err := f.comment(context.Background(), "@dana and @owner — both of you")
 	require.NoError(t, err)
 
 	assert.Len(t, f.agentNotify.Calls(), 1)
@@ -450,9 +450,9 @@ func TestCreate_SelfMentionIsNotDelivered(t *testing.T) {
 
 	in := f.createInput()
 	in.AuthorID, in.AuthorType = f.userID, domain.ActorTypeUser
-	in.Body = "note to self: @pavel"
+	in.Body = "note to self: @owner"
 
-	_, err := f.svc.Create(authoredBy(f.userID, domain.ActorTypeUser, "Pavel"), in)
+	_, err := f.svc.Create(authoredBy(f.userID, domain.ActorTypeUser, "Owner"), in)
 	require.NoError(t, err)
 
 	assert.Empty(t, f.notify.Calls())
@@ -501,7 +501,7 @@ func TestCreate_BookkeepingFailureDoesNotFailTheComment(t *testing.T) {
 	f := setupDocumentMentions(t)
 	f.mentions.FailWith(errors.New("mentions table unavailable"))
 
-	c, err := f.comment(context.Background(), "@pavel look")
+	c, err := f.comment(context.Background(), "@owner look")
 
 	require.NoError(t, err)
 	require.NotNil(t, c)
@@ -513,7 +513,7 @@ func TestCreate_BookkeepingFailureDoesNotFailTheComment(t *testing.T) {
 func TestCreate_LongBodyIsTruncatedForTheNotification(t *testing.T) {
 	f := setupDocumentMentions(t)
 
-	_, err := f.comment(context.Background(), "@pavel "+strings.Repeat("x", 400))
+	_, err := f.comment(context.Background(), "@owner "+strings.Repeat("x", 400))
 	require.NoError(t, err)
 
 	calls := f.notify.Calls()
@@ -540,18 +540,18 @@ func TestTruncateRunes_DoesNotSplitACharacter(t *testing.T) {
 func TestUpdate_OnlyNewlyAddedMentionsAreNotified(t *testing.T) {
 	f := setupDocumentMentions(t)
 
-	c, err := f.comment(context.Background(), "@pavel first pass")
+	c, err := f.comment(context.Background(), "@owner first pass")
 	require.NoError(t, err)
 	require.Len(t, f.notify.Calls(), 1)
 
 	_, err = f.svc.Update(context.Background(), c.ID, f.wsID, UpdateDocumentCommentInput{
-		Body:       "@pavel first pass, now also @dana",
+		Body:       "@owner first pass, now also @dana",
 		EditorID:   f.author,
 		EditorType: domain.ActorTypeUser,
 	})
 	require.NoError(t, err)
 
-	assert.Len(t, f.notify.Calls(), 1, "@pavel was already there and must not be pinged twice")
+	assert.Len(t, f.notify.Calls(), 1, "@owner was already there and must not be pinged twice")
 	require.Len(t, f.agentNotify.Calls(), 1, "@dana is new and must be told")
 	assert.Equal(t, "dana", f.agentNotify.Calls()[0].Payload["mentioned_slug"])
 }
@@ -586,13 +586,13 @@ func TestUpdate_UnresolvableMentionIsRefused(t *testing.T) {
 func TestUpdate_AnAlreadyPresentSlugThatStoppedResolvingDoesNotBlockTheEdit(t *testing.T) {
 	f := setupDocumentMentions(t)
 
-	c, err := f.comment(context.Background(), "@pavel please check")
+	c, err := f.comment(context.Background(), "@owner please check")
 	require.NoError(t, err)
 
-	f.users.byUsername = map[string]*domain.User{} // Pavel leaves the workspace.
+	f.users.byUsername = map[string]*domain.User{} // owner leaves the workspace.
 
 	_, err = f.svc.Update(context.Background(), c.ID, f.wsID, UpdateDocumentCommentInput{
-		Body:       "@pavel please check the second paragraph",
+		Body:       "@owner please check the second paragraph",
 		EditorID:   f.author,
 		EditorType: domain.ActorTypeUser,
 	})
@@ -631,7 +631,7 @@ func TestDocumentFor_FallsBackRatherThanCrashing(t *testing.T) {
 	f.docs.errToReturn = errors.New("documents unavailable")
 
 	_, err = f.svc.Update(context.Background(), c.ID, f.wsID, UpdateDocumentCommentInput{
-		Body:       "now with @pavel",
+		Body:       "now with @owner",
 		EditorID:   f.author,
 		EditorType: domain.ActorTypeUser,
 	})
@@ -653,13 +653,13 @@ func TestDocumentMentionService_PassesThroughToTheRepository(t *testing.T) {
 
 	commentID, recipient := uuid.New(), uuid.New()
 	require.NoError(t, repo.InsertBatch(ctx, []domain.DocumentCommentMention{{
-		CommentID: commentID, MentionedID: recipient, MentionedKind: "user", MentionedSlug: "pavel",
+		CommentID: commentID, MentionedID: recipient, MentionedKind: "user", MentionedSlug: "owner",
 	}}))
 
 	views, err := svc.List(ctx, recipient, "user", repository.MentionFilter{})
 	require.NoError(t, err)
 	require.Len(t, views, 1)
-	assert.Equal(t, "pavel", views[0].MentionedSlug)
+	assert.Equal(t, "owner", views[0].MentionedSlug)
 
 	count, err := svc.CountUnseen(ctx, recipient, "user", uuid.New())
 	require.NoError(t, err)
@@ -699,7 +699,7 @@ func TestDelivery_MissingChannelsDegradeRatherThanPanic(t *testing.T) {
 	mentionRepo := NewMockDocumentCommentMentionRepository()
 	agentID, userID := uuid.New(), uuid.New()
 	agents.AddAgent(base.wsID, &domain.Agent{ID: agentID, Slug: "dana"})
-	users.AddUser(base.wsID, &domain.User{ID: userID, Username: "pavel"})
+	users.AddUser(base.wsID, &domain.User{ID: userID, Username: "owner"})
 
 	// Resolution wired, delivery not: no agent notifier, no notification
 	// service, no WebSocket publisher.
@@ -710,7 +710,7 @@ func TestDelivery_MissingChannelsDegradeRatherThanPanic(t *testing.T) {
 	)
 
 	in := base.createInput()
-	in.Body = "@dana and @pavel"
+	in.Body = "@dana and @owner"
 
 	c, err := svc.Create(context.Background(), in)
 
@@ -726,7 +726,7 @@ func TestDelivery_AFailedBadgeDoesNotStopTheNotification(t *testing.T) {
 	f := setupDocumentMentions(t)
 	f.wsPub.err = errors.New("redis unavailable")
 
-	_, err := f.comment(context.Background(), "@pavel look")
+	_, err := f.comment(context.Background(), "@owner look")
 
 	require.NoError(t, err)
 	assert.Len(t, f.notify.Calls(), 1, "the subscribed channels still get it")
@@ -740,7 +740,7 @@ func TestCreate_AUserLookupFailureIsNotReportedAsATypo(t *testing.T) {
 	boom := errors.New("users table unavailable")
 	f.users.errToReturn = boom
 
-	_, err := f.comment(context.Background(), "ping @pavel")
+	_, err := f.comment(context.Background(), "ping @owner")
 
 	require.ErrorIs(t, err, boom)
 	var apiErr *apierror.Error

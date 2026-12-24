@@ -39,6 +39,8 @@ func typedContractConsumers(t *testing.T, root string) map[string]bool {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "go", "list", "-export", "-deps", "-json", "./internal/...", "./cmd/...")
 	cmd.Dir = root
+	// Match the pure-Go build. The scanner reads GoFiles, which excludes CgoFiles.
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	raw, err := cmd.Output()

@@ -47,6 +47,18 @@ The service must be reachable from Mesh over `https` (plain `http` only for
 3. Create a task: the service comments on it. Open the **Reference** tab of the
    task or the sidebar item to see the screens.
 
+## Check extension changes before pushing
+
+From the repository root, run `make test-ext-contract` with Git, Python 3 and Go.
+It checks the v1 schemas against `origin/main` and runs the extension contract
+tests without Docker or PostgreSQL. Install Node.js to run the example's UI
+contract tests locally. Fetch the latest target branch first. For another target,
+pass its ref as `EXT_CONTRACT_BASE`. To check an unchanged local baseline, use
+`make test-ext-contract EXT_CONTRACT_BASE=HEAD`.
+
+Use `git commit -s` for every commit in a fork merge request. The sign-off
+records your agreement to the [Developer Certificate of Origin](https://developercertificate.org/).
+
 ## What to keep when you build your own
 
 - **Verify every request.** `X-Mesh-Signature` is hex HMAC-SHA256 of

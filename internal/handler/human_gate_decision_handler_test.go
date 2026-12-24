@@ -34,7 +34,7 @@ func newHGDRequest(method, path, body string) (*http.Request, *httptest.Response
 // --- Create ---
 
 func TestHumanGateDecisionHandler_Create_DirectProvenance_Success(t *testing.T) {
-	taskID, pavel := uuid.New(), uuid.New()
+	taskID, owner := uuid.New(), uuid.New()
 	var captured domain.RecordHumanGateDecisionInput
 	mockSvc := &MockCommentService{
 		RecordHumanGateDecisionFunc: func(_ context.Context, input domain.RecordHumanGateDecisionInput) (*domain.HumanGateDecision, error) {
@@ -46,11 +46,11 @@ func TestHumanGateDecisionHandler_Create_DirectProvenance_Success(t *testing.T) 
 
 	ref := uuid.New()
 	reqBody, _ := json.Marshal(map[string]any{
-		"question_ref": ref, "decided_by": pavel, "provenance": "direct", "channel": "mesh",
+		"question_ref": ref, "decided_by": owner, "provenance": "direct", "channel": "mesh",
 	})
 	req, rec := newHGDRequest(http.MethodPost, "/", string(reqBody))
 	// direct provenance requires the authenticated caller to BE decided_by.
-	req = req.WithContext(actorctx.WithActor(req.Context(), pavel, domain.ActorTypeUser))
+	req = req.WithContext(actorctx.WithActor(req.Context(), owner, domain.ActorTypeUser))
 	c := e.NewContext(req, rec)
 	c.SetPath("/tasks/:task_id/human-gate-decisions")
 	c.SetParamNames("task_id")
@@ -63,7 +63,7 @@ func TestHumanGateDecisionHandler_Create_DirectProvenance_Success(t *testing.T) 
 }
 
 func TestHumanGateDecisionHandler_Create_AgentAttestedProvenance_SetsRecordedBy(t *testing.T) {
-	taskID, pavel, agent := uuid.New(), uuid.New(), uuid.New()
+	taskID, owner, agent := uuid.New(), uuid.New(), uuid.New()
 	var captured domain.RecordHumanGateDecisionInput
 	mockSvc := &MockCommentService{
 		RecordHumanGateDecisionFunc: func(_ context.Context, input domain.RecordHumanGateDecisionInput) (*domain.HumanGateDecision, error) {
@@ -75,7 +75,7 @@ func TestHumanGateDecisionHandler_Create_AgentAttestedProvenance_SetsRecordedBy(
 
 	key := "canonical-decision-test"
 	reqBody, _ := json.Marshal(map[string]any{
-		"canonical_key": key, "decided_by": pavel, "provenance": "attested", "channel": "telegram", "quote": "да, отвечал",
+		"canonical_key": key, "decided_by": owner, "provenance": "attested", "channel": "telegram", "quote": "да, отвечал",
 	})
 	req, rec := newHGDRequest(http.MethodPost, "/", string(reqBody))
 	req = req.WithContext(actorctx.WithActor(req.Context(), agent, domain.ActorTypeAgent))
@@ -94,7 +94,7 @@ func TestHumanGateDecisionHandler_Create_AgentAttestedProvenance_SetsRecordedBy(
 // cannot self-declare provenance=direct to skip attribution — direct is
 // reserved for the authenticated user acting as themselves.
 func TestHumanGateDecisionHandler_Create_AgentCannotClaimDirect(t *testing.T) {
-	taskID, pavel, agent := uuid.New(), uuid.New(), uuid.New()
+	taskID, owner, agent := uuid.New(), uuid.New(), uuid.New()
 	mockSvc := &MockCommentService{
 		RecordHumanGateDecisionFunc: func(context.Context, domain.RecordHumanGateDecisionInput) (*domain.HumanGateDecision, error) {
 			t.Fatal("service must not be called when provenance=direct is claimed by an agent")
@@ -105,7 +105,7 @@ func TestHumanGateDecisionHandler_Create_AgentCannotClaimDirect(t *testing.T) {
 
 	ref := uuid.New()
 	reqBody, _ := json.Marshal(map[string]any{
-		"question_ref": ref, "decided_by": pavel, "provenance": "direct", "channel": "mesh",
+		"question_ref": ref, "decided_by": owner, "provenance": "direct", "channel": "mesh",
 	})
 	req, rec := newHGDRequest(http.MethodPost, "/", string(reqBody))
 	req = req.WithContext(actorctx.WithActor(req.Context(), agent, domain.ActorTypeAgent))
@@ -135,7 +135,7 @@ func TestHumanGateDecisionHandler_Create_MissingDecidedBy_BadRequest(t *testing.
 }
 
 func TestHumanGateDecisionHandler_Create_ServiceErrorMapped(t *testing.T) {
-	taskID, pavel := uuid.New(), uuid.New()
+	taskID, owner := uuid.New(), uuid.New()
 	mockSvc := &MockCommentService{
 		RecordHumanGateDecisionFunc: func(context.Context, domain.RecordHumanGateDecisionInput) (*domain.HumanGateDecision, error) {
 			return nil, service.ErrHumanGateDecisionRepoUnavailable
@@ -145,10 +145,10 @@ func TestHumanGateDecisionHandler_Create_ServiceErrorMapped(t *testing.T) {
 
 	ref := uuid.New()
 	reqBody, _ := json.Marshal(map[string]any{
-		"question_ref": ref, "decided_by": pavel, "provenance": "direct", "channel": "mesh",
+		"question_ref": ref, "decided_by": owner, "provenance": "direct", "channel": "mesh",
 	})
 	req, rec := newHGDRequest(http.MethodPost, "/", string(reqBody))
-	req = req.WithContext(actorctx.WithActor(req.Context(), pavel, domain.ActorTypeUser))
+	req = req.WithContext(actorctx.WithActor(req.Context(), owner, domain.ActorTypeUser))
 	c := e.NewContext(req, rec)
 	c.SetPath("/tasks/:task_id/human-gate-decisions")
 	c.SetParamNames("task_id")
@@ -167,7 +167,7 @@ func TestHumanGateDecisionHandler_Create_ServiceErrorMapped(t *testing.T) {
 // them exercised a *service.HumanGateDecisionValidationError, which is
 // exactly how this regression shipped unnoticed.
 func TestHumanGateDecisionHandler_Create_ValidationError_400NotAny500(t *testing.T) {
-	taskID, pavel := uuid.New(), uuid.New()
+	taskID, owner := uuid.New(), uuid.New()
 	mockSvc := &MockCommentService{
 		RecordHumanGateDecisionFunc: func(context.Context, domain.RecordHumanGateDecisionInput) (*domain.HumanGateDecision, error) {
 			return nil, &service.HumanGateDecisionValidationError{Msg: "question_ref or canonical_key is required"}
@@ -175,9 +175,9 @@ func TestHumanGateDecisionHandler_Create_ValidationError_400NotAny500(t *testing
 	}
 	h, e := setupHumanGateDecisionTest(mockSvc)
 
-	reqBody, _ := json.Marshal(map[string]any{"decided_by": pavel})
+	reqBody, _ := json.Marshal(map[string]any{"decided_by": owner})
 	req, rec := newHGDRequest(http.MethodPost, "/", string(reqBody))
-	req = req.WithContext(actorctx.WithActor(req.Context(), pavel, domain.ActorTypeUser))
+	req = req.WithContext(actorctx.WithActor(req.Context(), owner, domain.ActorTypeUser))
 	c := e.NewContext(req, rec)
 	c.SetPath("/tasks/:task_id/human-gate-decisions")
 	c.SetParamNames("task_id")
@@ -199,7 +199,7 @@ func TestMapHumanGateDecisionError_ValidationError(t *testing.T) {
 // --- Revoke ---
 
 func TestHumanGateDecisionHandler_Revoke_UserActor_Success(t *testing.T) {
-	decisionID, pavel := uuid.New(), uuid.New()
+	decisionID, owner := uuid.New(), uuid.New()
 	var captured domain.RevokeHumanGateDecisionInput
 	mockSvc := &MockCommentService{
 		RevokeHumanGateDecisionFunc: func(_ context.Context, input domain.RevokeHumanGateDecisionInput) error {
@@ -211,7 +211,7 @@ func TestHumanGateDecisionHandler_Revoke_UserActor_Success(t *testing.T) {
 
 	reqBody, _ := json.Marshal(map[string]any{"reason": "dispute — never confirmed"})
 	req, rec := newHGDRequest(http.MethodPost, "/", string(reqBody))
-	req = req.WithContext(actorctx.WithActor(req.Context(), pavel, domain.ActorTypeUser))
+	req = req.WithContext(actorctx.WithActor(req.Context(), owner, domain.ActorTypeUser))
 	c := e.NewContext(req, rec)
 	c.SetPath("/human-gate-decisions/:decision_id/revoke")
 	c.SetParamNames("decision_id")
@@ -249,12 +249,12 @@ func TestHumanGateDecisionHandler_Revoke_AgentActor_Forbidden(t *testing.T) {
 }
 
 func TestHumanGateDecisionHandler_Revoke_MissingReason_BadRequest(t *testing.T) {
-	decisionID, pavel := uuid.New(), uuid.New()
+	decisionID, owner := uuid.New(), uuid.New()
 	mockSvc := &MockCommentService{}
 	h, e := setupHumanGateDecisionTest(mockSvc)
 
 	req, rec := newHGDRequest(http.MethodPost, "/", `{}`)
-	req = req.WithContext(actorctx.WithActor(req.Context(), pavel, domain.ActorTypeUser))
+	req = req.WithContext(actorctx.WithActor(req.Context(), owner, domain.ActorTypeUser))
 	c := e.NewContext(req, rec)
 	c.SetPath("/human-gate-decisions/:decision_id/revoke")
 	c.SetParamNames("decision_id")
@@ -279,7 +279,7 @@ func TestHumanGateDecisionHandler_Revoke_InvalidDecisionID_BadRequest(t *testing
 }
 
 func TestHumanGateDecisionHandler_Revoke_NotFound(t *testing.T) {
-	decisionID, pavel := uuid.New(), uuid.New()
+	decisionID, owner := uuid.New(), uuid.New()
 	mockSvc := &MockCommentService{
 		RevokeHumanGateDecisionFunc: func(context.Context, domain.RevokeHumanGateDecisionInput) error {
 			return service.ErrHumanGateDecisionNotFound
@@ -288,7 +288,7 @@ func TestHumanGateDecisionHandler_Revoke_NotFound(t *testing.T) {
 	h, e := setupHumanGateDecisionTest(mockSvc)
 
 	req, rec := newHGDRequest(http.MethodPost, "/", `{"reason":"x"}`)
-	req = req.WithContext(actorctx.WithActor(req.Context(), pavel, domain.ActorTypeUser))
+	req = req.WithContext(actorctx.WithActor(req.Context(), owner, domain.ActorTypeUser))
 	c := e.NewContext(req, rec)
 	c.SetPath("/human-gate-decisions/:decision_id/revoke")
 	c.SetParamNames("decision_id")
@@ -299,7 +299,7 @@ func TestHumanGateDecisionHandler_Revoke_NotFound(t *testing.T) {
 }
 
 func TestHumanGateDecisionHandler_Revoke_AlreadyRevoked_Conflict(t *testing.T) {
-	decisionID, pavel := uuid.New(), uuid.New()
+	decisionID, owner := uuid.New(), uuid.New()
 	mockSvc := &MockCommentService{
 		RevokeHumanGateDecisionFunc: func(context.Context, domain.RevokeHumanGateDecisionInput) error {
 			return service.ErrHumanGateDecisionAlreadyRevoked
@@ -308,7 +308,7 @@ func TestHumanGateDecisionHandler_Revoke_AlreadyRevoked_Conflict(t *testing.T) {
 	h, e := setupHumanGateDecisionTest(mockSvc)
 
 	req, rec := newHGDRequest(http.MethodPost, "/", `{"reason":"x"}`)
-	req = req.WithContext(actorctx.WithActor(req.Context(), pavel, domain.ActorTypeUser))
+	req = req.WithContext(actorctx.WithActor(req.Context(), owner, domain.ActorTypeUser))
 	c := e.NewContext(req, rec)
 	c.SetPath("/human-gate-decisions/:decision_id/revoke")
 	c.SetParamNames("decision_id")

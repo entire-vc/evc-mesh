@@ -35,14 +35,14 @@ func newCommentForMention(taskID uuid.UUID, body string) *domain.Comment {
 func TestEnsureMentionDelivery_NoPriorRow_ProvisionsEnabledEmail(t *testing.T) {
 	env := setupCommentServiceWithUserMentions()
 
-	user := &domain.User{ID: uuid.New(), Username: "pavel", Name: "Pavel"}
+	user := &domain.User{ID: uuid.New(), Username: "owner", Name: "Workspace Owner"}
 	env.userRepo.AddUser(env.wsID, user)
 
 	taskID := uuid.New()
 	env.taskRepo.items[taskID] = &domain.Task{ID: taskID, ProjectID: env.projID, Title: "Rotate the leaked key"}
 	task := env.taskRepo.items[taskID]
 
-	comment := newCommentForMention(taskID, "❓ Blocking @pavel: which value?")
+	comment := newCommentForMention(taskID, "❓ Blocking @owner: which value?")
 	ctx := actorctx.WithActor(context.Background(), uuid.New(), domain.ActorTypeAgent)
 
 	env.svc.notifyMentions(ctx, comment, task, "", env.wsID)
@@ -73,7 +73,7 @@ func TestEnsureMentionDelivery_NoPriorRow_ProvisionsEnabledEmail(t *testing.T) {
 func TestEnsureMentionDelivery_ExistingDisabledEmailRow_NotOverridden(t *testing.T) {
 	env := setupCommentServiceWithUserMentions()
 
-	user := &domain.User{ID: uuid.New(), Username: "pavel", Name: "Pavel"}
+	user := &domain.User{ID: uuid.New(), Username: "owner", Name: "Workspace Owner"}
 	env.userRepo.AddUser(env.wsID, user)
 
 	existingID := uuid.New()
@@ -90,7 +90,7 @@ func TestEnsureMentionDelivery_ExistingDisabledEmailRow_NotOverridden(t *testing
 	env.taskRepo.items[taskID] = &domain.Task{ID: taskID, ProjectID: env.projID}
 	task := env.taskRepo.items[taskID]
 
-	comment := newCommentForMention(taskID, "@pavel status?")
+	comment := newCommentForMention(taskID, "@owner status?")
 	ctx := actorctx.WithActor(context.Background(), uuid.New(), domain.ActorTypeAgent)
 
 	env.svc.notifyMentions(ctx, comment, task, "", env.wsID)
@@ -108,7 +108,7 @@ func TestEnsureMentionDelivery_ExistingDisabledEmailRow_NotOverridden(t *testing
 func TestEnsureMentionDelivery_AlreadyReachableViaAnotherChannel_NoEmailAdded(t *testing.T) {
 	env := setupCommentServiceWithUserMentions()
 
-	user := &domain.User{ID: uuid.New(), Username: "pavel", Name: "Pavel"}
+	user := &domain.User{ID: uuid.New(), Username: "owner", Name: "Workspace Owner"}
 	env.userRepo.AddUser(env.wsID, user)
 
 	env.notifySvc.SeedPreference(domain.NotificationPreference{
@@ -124,7 +124,7 @@ func TestEnsureMentionDelivery_AlreadyReachableViaAnotherChannel_NoEmailAdded(t 
 	env.taskRepo.items[taskID] = &domain.Task{ID: taskID, ProjectID: env.projID}
 	task := env.taskRepo.items[taskID]
 
-	comment := newCommentForMention(taskID, "@pavel ping")
+	comment := newCommentForMention(taskID, "@owner ping")
 	ctx := actorctx.WithActor(context.Background(), uuid.New(), domain.ActorTypeAgent)
 
 	env.svc.notifyMentions(ctx, comment, task, "", env.wsID)
@@ -137,7 +137,7 @@ func TestEnsureMentionDelivery_AlreadyReachableViaAnotherChannel_NoEmailAdded(t 
 // TestEnsureMentionDelivery_ExistingEmailRowMissingEvent_NotWidened pins the
 // fix for the regression found live on an internal ticket (2026-09-06): this used to
 // union task.mentioned into ANY existing email row that didn't cover it. That
-// silently undid Pavel's own "только блокеры" narrowing (events pared down to
+// silently undid the workspace owner's own "только блокеры" narrowing (events pared down to
 // {task.blocking_triage}) within hours of setting it — the very next plain
 // @-mention re-added task.mentioned right back. There is no way to tell
 // "never configured this" apart from "deliberately narrowed" from the events
@@ -146,7 +146,7 @@ func TestEnsureMentionDelivery_AlreadyReachableViaAnotherChannel_NoEmailAdded(t 
 func TestEnsureMentionDelivery_ExistingEmailRowMissingEvent_NotWidened(t *testing.T) {
 	env := setupCommentServiceWithUserMentions()
 
-	user := &domain.User{ID: uuid.New(), Username: "pavel", Name: "Pavel"}
+	user := &domain.User{ID: uuid.New(), Username: "owner", Name: "Workspace Owner"}
 	env.userRepo.AddUser(env.wsID, user)
 
 	existingID := uuid.New()
@@ -163,7 +163,7 @@ func TestEnsureMentionDelivery_ExistingEmailRowMissingEvent_NotWidened(t *testin
 	env.taskRepo.items[taskID] = &domain.Task{ID: taskID, ProjectID: env.projID}
 	task := env.taskRepo.items[taskID]
 
-	comment := newCommentForMention(taskID, "@pavel please look")
+	comment := newCommentForMention(taskID, "@owner please look")
 	ctx := actorctx.WithActor(context.Background(), uuid.New(), domain.ActorTypeAgent)
 
 	env.svc.notifyMentions(ctx, comment, task, "", env.wsID)
@@ -181,14 +181,14 @@ func TestEnsureMentionDelivery_SelfMention_DoesNotProvision(t *testing.T) {
 	env := setupCommentServiceWithUserMentions()
 
 	userID := uuid.New()
-	user := &domain.User{ID: userID, Username: "pavel", Name: "Pavel"}
+	user := &domain.User{ID: userID, Username: "owner", Name: "Workspace Owner"}
 	env.userRepo.AddUser(env.wsID, user)
 
 	taskID := uuid.New()
 	env.taskRepo.items[taskID] = &domain.Task{ID: taskID, ProjectID: env.projID}
 	task := env.taskRepo.items[taskID]
 
-	comment := newCommentForMention(taskID, "@pavel note to self")
+	comment := newCommentForMention(taskID, "@owner note to self")
 	ctx := actorctx.WithActor(context.Background(), userID, domain.ActorTypeUser)
 
 	env.svc.notifyMentions(ctx, comment, task, "", env.wsID)
@@ -203,7 +203,7 @@ func TestEnsureMentionDelivery_SelfMention_DoesNotProvision(t *testing.T) {
 func TestEnsureMentionDelivery_PreferenceReadFails_DoesNotPanicOrProvision(t *testing.T) {
 	env := setupCommentServiceWithUserMentions()
 
-	user := &domain.User{ID: uuid.New(), Username: "pavel", Name: "Pavel"}
+	user := &domain.User{ID: uuid.New(), Username: "owner", Name: "Workspace Owner"}
 	env.userRepo.AddUser(env.wsID, user)
 	env.notifySvc.FailPreferenceReads(assert.AnError)
 
@@ -211,7 +211,7 @@ func TestEnsureMentionDelivery_PreferenceReadFails_DoesNotPanicOrProvision(t *te
 	env.taskRepo.items[taskID] = &domain.Task{ID: taskID, ProjectID: env.projID}
 	task := env.taskRepo.items[taskID]
 
-	comment := newCommentForMention(taskID, "@pavel ping")
+	comment := newCommentForMention(taskID, "@owner ping")
 	ctx := actorctx.WithActor(context.Background(), uuid.New(), domain.ActorTypeAgent)
 
 	assert.NotPanics(t, func() {

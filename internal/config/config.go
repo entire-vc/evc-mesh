@@ -1,7 +1,11 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
+	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -22,17 +26,26 @@ type Config struct {
 	RateLimit RateLimitConfig
 	Spark     SparkConfig
 	// ExtensionRetention configures purging of removed extensions' ext_<id>_* data.
-	ExtensionRetention ExtensionRetentionConfig
-	Webhook            WebhookConfig
-	Embedding          EmbeddingConfig
-	VAPID              VAPIDConfig
-	Email              EmailConfig
-	TeamRelay          TeamRelayConfig
-	HumanGate          HumanGateConfig
-	Telegram           TelegramConfig
-	Runtime            RuntimeConfig
-	Checkout           CheckoutConfig
-	OIDC               OIDCConfig
+	ExtensionRetention     ExtensionRetentionConfig
+	Webhook                WebhookConfig
+	Embedding              EmbeddingConfig
+	VAPID                  VAPIDConfig
+	Email                  EmailConfig
+	TeamRelay              TeamRelayConfig
+	HumanGate              HumanGateConfig
+	Telegram               TelegramConfig
+	Runtime                RuntimeConfig
+	Memory                 MemoryPolicyConfig
+	BacklogPromotion       BacklogPromotionConfig
+	Prechange              PrechangeConfig
+	LeadAccept             LeadAcceptConfig
+	GateIntake             GateIntakeConfig
+	Extensions             ExtensionsConfig
+	RunnerPrivateAdmission RunnerPrivateAdmissionConfig
+	SharedResult           SharedResultConfig
+	Checkout               CheckoutConfig
+	OIDC                   OIDCConfig
+	OTel                   OTelConfig
 
 	// DocBodySoftLimit / DocBodyHardLimit are Mesh Doc body size limits in bytes:
 	// over soft a write succeeds with a warning, over hard it is refused.
@@ -51,19 +64,28 @@ type Config struct {
 	MemoryReadLog bool
 }
 
+// RunnerPrivateAdmissionConfig gates the scoped private bootstrap admission API
+// (Mesh Doc 577f22cf). Default OFF; an incomplete policy fails closed.
+type RunnerPrivateAdmissionConfig struct {
+	Enabled    bool
+	PolicyJSON string
+}
+
+// SharedResultConfig requires both independent deployment opt-ins. API support
+// alone never enables disclosure or the separately gated consumer prompts.
+type SharedResultConfig struct {
+	CapabilityEnabled bool
+	ExposureEnabled   bool
+}
+
 // TelegramConfig holds the per-INSTANCE switch for the Telegram notification
 // channel. It is not a per-workspace setting: a workspace already opts in by
 // having (or not having) an `integration_configs` row with its own bot, and
 // that stays the mechanism. This flag answers a different question — whether
 // this DEPLOYMENT offers the channel at all.
-//
-// Why it exists (an internal ticket, Alex 2026-09-06): the fleet runs two
-// instances off this one binary. `mesh.prototypes.ventures` has the channel
-// configured and in use; our other production instance does not use it, and
-// the decision there was verbatim "не выпиливать, а просто выключить" — turn it off, keep
-// the code. Deleting the channel to satisfy one instance would have broken the
-// other, and leaving it wired means entire.vc keeps a bot-connect UI that can
-// be filled in and then delivers nothing.
+// Why it exists: multi-instance deployments share one binary, and instances
+// where the channel is not used must be able to switch it off without deleting
+// the channel or breaking instances where Telegram is active.
 type TelegramConfig struct {
 	// Enabled controls whether the Telegram channel is wired up on this
 	// instance at all: the notification dispatch fan-out, the bot manager's
@@ -77,9 +99,8 @@ type TelegramConfig struct {
 }
 
 // HumanGateConfig holds the server-side default-on-timeout policy for
-// non-hard human gates (an internal ticket, Alex decision 2026-09-06: 24h, not
-// the original 72h spec — kept configurable exactly so the NEXT change to
-// this number is a config edit, not a code change).
+// non-hard human gates (kept configurable so policy adjustments are a config
+// edit rather than a code change).
 type HumanGateConfig struct {
 	// DefaultTimeoutHours is how long a non-hard gate with a stated
 	// recommended_default waits before that default is auto-applied.
@@ -126,6 +147,20 @@ type OIDCConfig struct {
 	// {"client_id","client_name","redirect_uris"}, the static clients allowed
 	// to use the identity flow, upserted into oauth_clients at start.
 	ClientsJSON string
+}
+
+// OTelConfig holds opt-in OpenTelemetry distributed tracing settings.
+// Tracing is disabled (no-op) whenever Endpoint is empty.
+type OTelConfig struct {
+	Endpoint    string
+	ServiceName string
+	Insecure    bool
+	SampleRatio float64
+}
+
+// Enabled reports whether OpenTelemetry tracing is enabled.
+func (c OTelConfig) Enabled() bool {
+	return strings.TrimSpace(c.Endpoint) != ""
 }
 
 // EmailConfig holds SMTP settings for outbound email (workspace invites, notifications).
@@ -181,6 +216,72 @@ type RuntimeConfig struct {
 	// not connected, out of what controllers run (default: false, rollback =
 	// set it back to false).
 	StrictWorkspaceIsolation bool
+	// Exact, distinct owner-workspace grant IDs. Empty disables the source.
+	GoogleStageNativeGrantID string
+	GoogleStageSpendGrantID  string
+	GeminiAPIProfile         string
+	GeminiAPIAccount         string
+	GeminiNativeAccount      string
+	AnthropicAccountRef      string
+	GoogleAccountRef         string
+
+	// Exact receiving-workspace agent grant for the protected native worker.
+	OpsPrechangeCompletionWriterGrantID string
+}
+
+// MemoryPolicyConfig holds deployment-specific memory slug aliases and archive protection tags.
+type MemoryPolicyConfig struct {
+	ProjectSlugAliases    map[string]string
+	projectSlugAliasesErr error
+	ArchiveProtectedTags  []string
+}
+
+// BacklogPromotionConfig holds deployment-specific backlog promotion scope and gate label overrides.
+type BacklogPromotionConfig struct {
+	AdvisoryEnabled     bool
+	WorkspaceID         uuid.UUID
+	workspaceIDErr      error
+	HumanGateLabels     []string
+	HumanGateAddressees []string
+	PassiveWaitLabels   []string
+	NoPromoteLabels     []string
+}
+
+// PrechangeConfig holds deployment-specific prechange verification settings.
+type PrechangeConfig struct {
+	// CommitBaseURL prefixes valid prechange commit handback links (empty fails closed).
+	CommitBaseURL string
+}
+
+// LeadAcceptConfig holds deployment-specific lead-accept policy scoping (empty defaults fail closed).
+type LeadAcceptConfig struct {
+	Project              string
+	WorkspaceID          uuid.UUID
+	workspaceIDErr       error
+	EvidenceProjectID    uuid.UUID
+	evidenceProjectIDErr error
+}
+
+// Enabled reports whether any lead-accept deployment policy setting is configured.
+func (c LeadAcceptConfig) Enabled() bool {
+	return c.Project != "" || c.WorkspaceID != uuid.Nil || c.EvidenceProjectID != uuid.Nil
+}
+
+// GateIntakeConfig holds deployment-specific gate intake article/project checks (empty defaults fail closed).
+type GateIntakeConfig struct {
+	ArticlePrefix string
+	ProjectID     int64
+	projectIDErr  error
+}
+
+// Enabled reports whether any gate-intake deployment policy setting is configured.
+func (c GateIntakeConfig) Enabled() bool {
+	return c.ArticlePrefix != "" || c.ProjectID > 0
+}
+
+// ExtensionsConfig holds deployment-level extension defaults.
+type ExtensionsConfig struct {
+	InstallCounter bool
 }
 
 // CheckoutConfig holds instance switches of task checkout (the lock a worker
@@ -200,6 +301,10 @@ type SparkConfig struct {
 	URL string
 	// Enabled controls whether Spark catalog routes are registered.
 	Enabled bool
+	// RunnerCatalogSyncAgentID authorizes one agent key for Runner catalog sync.
+	// The zero UUID disables the endpoint for all callers.
+	RunnerCatalogSyncAgentID uuid.UUID
+	runnerCatalogSyncIDErr   error
 }
 
 // ExtensionRetentionConfig controls the job that deletes the rows of a removed
@@ -304,6 +409,12 @@ type ServerConfig struct {
 	// docker-compose.prod.yml uses the file form so it can generate a token
 	// the operator never has to set, and hand the same file to prometheus.
 	MetricsToken string
+	// LogFormat selects the process log format ("text" or "json", LOG_FORMAT,
+	// default "text").
+	LogFormat string
+	// LogLevel selects the minimum log severity ("debug", "info", "warn",
+	// "error", LOG_LEVEL, default "info").
+	LogLevel string
 }
 
 // DatabaseConfig holds PostgreSQL connection settings.
@@ -314,6 +425,13 @@ type DatabaseConfig struct {
 	Password string
 	Name     string
 	SSLMode  string
+
+	// Optional non-owner/non-superuser app role settings for the tenant-scoped
+	// DB pool (Dual-Pool RLS). When unset, AppDSN() returns "" and tenantDB
+	// shares the primary DB pool.
+	AppURL      string
+	AppUser     string
+	AppPassword string
 }
 
 // DSN returns a PostgreSQL connection string.
@@ -322,6 +440,62 @@ func (c DatabaseConfig) DSN() string {
 		"host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
 		c.Host, c.Port, c.User, c.Password, c.Name, c.SSLMode,
 	)
+}
+
+// AppDSN returns a PostgreSQL connection URI for the optional tenant app role,
+// or "" when no app role is configured. DATABASE_APP_URL takes precedence over
+// DB_APP_USER / DB_APP_PASSWORD.
+func (c DatabaseConfig) AppDSN() string {
+	if appURL := strings.TrimSpace(c.AppURL); appURL != "" {
+		return appURL
+	}
+	appUser := strings.TrimSpace(c.AppUser)
+	if appUser == "" {
+		return ""
+	}
+
+	var userInfo *url.Userinfo
+	if c.AppPassword != "" {
+		userInfo = url.UserPassword(appUser, c.AppPassword)
+	} else {
+		userInfo = url.User(appUser)
+	}
+
+	u := url.URL{
+		Scheme: "postgres",
+		User:   userInfo,
+	}
+	q := url.Values{}
+
+	host := strings.TrimSpace(c.Host)
+	switch {
+	case strings.HasPrefix(host, "/") || strings.HasPrefix(host, "@"):
+		// net/url.Parse rejects %2F in Host; pass unix-socket directories via ?host=.
+		q.Set("host", host)
+		if c.Port > 0 {
+			q.Set("port", strconv.Itoa(c.Port))
+		}
+	case host != "":
+		switch {
+		case c.Port > 0:
+			u.Host = net.JoinHostPort(host, strconv.Itoa(c.Port))
+		case strings.Contains(host, ":") && !strings.HasPrefix(host, "["):
+			u.Host = "[" + host + "]"
+		default:
+			u.Host = host
+		}
+	case c.Port > 0:
+		q.Set("port", strconv.Itoa(c.Port))
+	}
+
+	if dbName := strings.TrimSpace(c.Name); dbName != "" {
+		u.Path = "/" + dbName
+	}
+	if sslMode := strings.TrimSpace(c.SSLMode); sslMode != "" {
+		q.Set("sslmode", sslMode)
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 // RedisConfig holds Redis connection settings.
@@ -451,6 +625,28 @@ func Load() *Config {
 	cfg := load()
 	cfg.RateLimit.APIRPMOverrides, cfg.RateLimit.APIRPMOverridesErr =
 		ParseRPMOverrides(os.Getenv("MESH_RATE_LIMIT_API_RPM_OVERRIDES"))
+	if raw := strings.TrimSpace(os.Getenv("MESH_RUNNER_CATALOG_SYNC_AGENT_ID")); raw != "" {
+		cfg.Spark.RunnerCatalogSyncAgentID, cfg.Spark.runnerCatalogSyncIDErr = uuid.Parse(raw)
+	}
+	cfg.Memory.ProjectSlugAliases, cfg.Memory.projectSlugAliasesErr =
+		ParseProjectSlugAliases(os.Getenv("MESH_PROJECT_SLUG_ALIASES"))
+	if raw := strings.TrimSpace(os.Getenv("MESH_BACKLOG_PROMOTION_WORKSPACE_ID")); raw != "" {
+		cfg.BacklogPromotion.WorkspaceID, cfg.BacklogPromotion.workspaceIDErr = uuid.Parse(raw)
+	}
+	if raw := strings.TrimSpace(os.Getenv("MESH_LEAD_ACCEPT_WORKSPACE_ID")); raw != "" {
+		cfg.LeadAccept.WorkspaceID, cfg.LeadAccept.workspaceIDErr = uuid.Parse(raw)
+	}
+	if raw := strings.TrimSpace(os.Getenv("MESH_LEAD_ACCEPT_EVIDENCE_PROJECT_ID")); raw != "" {
+		cfg.LeadAccept.EvidenceProjectID, cfg.LeadAccept.evidenceProjectIDErr = uuid.Parse(raw)
+	}
+	if raw := strings.TrimSpace(os.Getenv("MESH_GATE_INTAKE_PROJECT_ID")); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 {
+			cfg.GateIntake.projectIDErr = fmt.Errorf("must be a positive integer")
+		} else {
+			cfg.GateIntake.ProjectID = id
+		}
+	}
 	return cfg
 }
 
@@ -459,7 +655,70 @@ func (c *Config) Validate() error {
 	if c.RateLimit.APIRPMOverridesErr != nil {
 		return fmt.Errorf("MESH_RATE_LIMIT_API_RPM_OVERRIDES: %w", c.RateLimit.APIRPMOverridesErr)
 	}
+	if c.Spark.runnerCatalogSyncIDErr != nil {
+		return fmt.Errorf("MESH_RUNNER_CATALOG_SYNC_AGENT_ID must be a single UUID")
+	}
+	if c.Memory.projectSlugAliasesErr != nil {
+		return fmt.Errorf("MESH_PROJECT_SLUG_ALIASES: %w", c.Memory.projectSlugAliasesErr)
+	}
+	if c.BacklogPromotion.workspaceIDErr != nil {
+		return fmt.Errorf("MESH_BACKLOG_PROMOTION_WORKSPACE_ID must be a single UUID")
+	}
+	if c.LeadAccept.workspaceIDErr != nil {
+		return fmt.Errorf("MESH_LEAD_ACCEPT_WORKSPACE_ID must be a single UUID")
+	}
+	if c.LeadAccept.evidenceProjectIDErr != nil {
+		return fmt.Errorf("MESH_LEAD_ACCEPT_EVIDENCE_PROJECT_ID must be a single UUID")
+	}
+	if c.GateIntake.projectIDErr != nil {
+		return fmt.Errorf("MESH_GATE_INTAKE_PROJECT_ID: %w", c.GateIntake.projectIDErr)
+	}
 	return nil
+}
+
+// ParseProjectSlugAliases parses project slug alias mappings from either a JSON
+// object or comma-separated "alias=canonical" pairs. Blank input yields an empty map.
+func ParseProjectSlugAliases(raw string) (map[string]string, error) {
+	out := map[string]string{}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return out, nil
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		var parsed map[string]string
+		if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+			return nil, fmt.Errorf("invalid json: %w", err)
+		}
+		for k, v := range parsed {
+			alias := strings.ToLower(strings.TrimSpace(k))
+			target := strings.ToLower(strings.TrimSpace(v))
+			if alias == "" || target == "" {
+				return nil, fmt.Errorf("empty alias or target in json map")
+			}
+			out[alias] = target
+		}
+		return out, nil
+	}
+	for _, part := range strings.Split(trimmed, ",") {
+		entry := strings.TrimSpace(part)
+		if entry == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(entry, "=")
+		if !ok {
+			return nil, fmt.Errorf("entry %q: want alias=canonical", entry)
+		}
+		alias := strings.ToLower(strings.TrimSpace(k))
+		target := strings.ToLower(strings.TrimSpace(v))
+		if alias == "" || target == "" {
+			return nil, fmt.Errorf("entry %q: empty alias or canonical slug", entry)
+		}
+		if _, dup := out[alias]; dup {
+			return nil, fmt.Errorf("entry %q: duplicate alias %q", entry, alias)
+		}
+		out[alias] = target
+	}
+	return out, nil
 }
 
 // ParseRPMOverrides parses "user:<uuid>=<rpm>,agent:<uuid>=<rpm>" into a map
@@ -510,14 +769,19 @@ func load() *Config {
 			WriteTimeout:      getEnvDuration("SERVER_WRITE_TIMEOUT", 30*time.Second),
 			ReadHeaderTimeout: getEnvDuration("SERVER_READ_HEADER_TIMEOUT", 10*time.Second),
 			MetricsToken:      getEnvOrFile("MESH_METRICS_TOKEN", "MESH_METRICS_TOKEN_FILE"),
+			LogFormat:         getEnv("LOG_FORMAT", "text"),
+			LogLevel:          getEnv("LOG_LEVEL", "info"),
 		},
 		Database: DatabaseConfig{
-			Host:     getEnv("DB_HOST", "localhost"),
-			Port:     getEnvInt("DB_PORT", 5437),
-			User:     getEnv("DB_USER", "mesh"),
-			Password: getEnv("DB_PASSWORD", "mesh"),
-			Name:     getEnv("DB_NAME", "mesh"),
-			SSLMode:  getEnv("DB_SSL_MODE", "disable"),
+			Host:        getEnv("DB_HOST", "localhost"),
+			Port:        getEnvInt("DB_PORT", 5437),
+			User:        getEnv("DB_USER", "mesh"),
+			Password:    getEnv("DB_PASSWORD", "mesh"),
+			Name:        getEnv("DB_NAME", "mesh"),
+			SSLMode:     getEnv("DB_SSL_MODE", "disable"),
+			AppURL:      strings.TrimSpace(getEnv("DATABASE_APP_URL", "")),
+			AppUser:     strings.TrimSpace(getEnv("DB_APP_USER", "")),
+			AppPassword: getEnv("DB_APP_PASSWORD", ""),
 		},
 		Redis: RedisConfig{
 			Host:     getEnv("REDIS_HOST", "localhost"),
@@ -583,6 +847,45 @@ func load() *Config {
 		},
 		Runtime: RuntimeConfig{
 			StrictWorkspaceIsolation: getEnvBool("RUNTIME_STRICT_WORKSPACE_ISOLATION", false),
+			GoogleStageNativeGrantID: os.Getenv("MESH_RUNTIME_STAGE_NATIVE_GRANT_ID"),
+			GoogleStageSpendGrantID:  os.Getenv("MESH_RUNTIME_STAGE_SPEND_GRANT_ID"),
+			GeminiAPIProfile:         getEnv("MESH_RUNTIME_GEMINI_API_PROFILE", "google/gemini/api"),
+			GeminiAPIAccount:         getEnv("MESH_RUNTIME_GEMINI_API_ACCOUNT", "google/gemini"),
+			GeminiNativeAccount:      getEnv("MESH_RUNTIME_GEMINI_NATIVE_ACCOUNT", "google-native"),
+			AnthropicAccountRef:      getEnv("MESH_RUNTIME_ANTHROPIC_ACCOUNT_REF", "anthropic/default"),
+			GoogleAccountRef:         getEnv("MESH_RUNTIME_GOOGLE_ACCOUNT_REF", "google/gemini"),
+
+			OpsPrechangeCompletionWriterGrantID: os.Getenv("MESH_RUNTIME_OPS_PRECHANGE_COMPLETION_WRITER_GRANT_ID"),
+		},
+		Memory: MemoryPolicyConfig{
+			ArchiveProtectedTags: splitCommaList(getEnv("MESH_MEMORY_ARCHIVE_PROTECTED_TAGS", "")),
+		},
+		BacklogPromotion: BacklogPromotionConfig{
+			AdvisoryEnabled:     getEnvBool("MESH_BACKLOG_PROMOTION_ADVISORY_ENABLED", false),
+			HumanGateLabels:     splitCommaList(getEnv("MESH_BACKLOG_HUMAN_GATE_LABELS", "")),
+			HumanGateAddressees: splitCommaList(getEnv("MESH_BACKLOG_HUMAN_GATE_ADDRESSEES", "")),
+			PassiveWaitLabels:   splitCommaList(getEnv("MESH_BACKLOG_PASSIVE_WAIT_LABELS", "")),
+			NoPromoteLabels:     splitCommaList(getEnv("MESH_BACKLOG_NO_PROMOTE_LABELS", "")),
+		},
+		Prechange: PrechangeConfig{
+			CommitBaseURL: strings.TrimSpace(getEnv("MESH_PRECHANGE_COMMIT_BASE_URL", "")),
+		},
+		LeadAccept: LeadAcceptConfig{
+			Project: strings.TrimSpace(getEnv("MESH_LEAD_ACCEPT_PROJECT", "")),
+		},
+		GateIntake: GateIntakeConfig{
+			ArticlePrefix: strings.TrimSpace(getEnv("MESH_GATE_INTAKE_ARTICLE_PREFIX", "")),
+		},
+		Extensions: ExtensionsConfig{
+			InstallCounter: getEnvBool("MESH_EXTENSION_INSTALL_COUNTER", false),
+		},
+		RunnerPrivateAdmission: RunnerPrivateAdmissionConfig{
+			Enabled:    getEnvBool("MESH_RUNNER_PRIVATE_ADMISSION_ENABLED", false),
+			PolicyJSON: getEnvOrFile("MESH_RUNNER_PRIVATE_ADMISSION_POLICY", "MESH_RUNNER_PRIVATE_ADMISSION_POLICY_FILE"),
+		},
+		SharedResult: SharedResultConfig{
+			CapabilityEnabled: getEnvBool("MESH_SHARED_RESULT_CAPABILITY_ENABLED", false),
+			ExposureEnabled:   getEnvBool("MESH_SHARED_RESULT_EXPOSURE_ENABLED", false),
 		},
 		Checkout: CheckoutConfig{
 			ReassignReleases: getEnvBool("MESH_REASSIGN_RELEASES_CHECKOUT", false),
@@ -630,6 +933,12 @@ func load() *Config {
 			PublishedKeyFiles: splitCommaList(getEnv("MESH_OIDC_PUBLISHED_KEY_FILES", "")),
 			ClientsJSON:       getEnv("MESH_OIDC_CLIENTS", ""),
 		},
+		OTel: OTelConfig{
+			Endpoint:    strings.TrimSpace(getEnv("OTEL_EXPORTER_OTLP_ENDPOINT", "")),
+			ServiceName: getEnvNonEmpty("OTEL_SERVICE_NAME", "evc-mesh-api"),
+			Insecure:    getEnvBool("OTEL_EXPORTER_OTLP_INSECURE", false),
+			SampleRatio: getEnvFloat64Clamped("OTEL_TRACES_SAMPLER_ARG", 1.0, 0.0, 1.0),
+		},
 	}
 }
 
@@ -664,6 +973,37 @@ func getEnv(key, defaultVal string) string {
 		return val
 	}
 	return defaultVal
+}
+
+func getEnvNonEmpty(key, defaultVal string) string {
+	if val, ok := os.LookupEnv(key); ok {
+		if trimmed := strings.TrimSpace(val); trimmed != "" {
+			return trimmed
+		}
+	}
+	return defaultVal
+}
+
+func getEnvFloat64Clamped(key string, defaultVal, minVal, maxVal float64) float64 {
+	val, ok := os.LookupEnv(key)
+	if !ok {
+		return defaultVal
+	}
+	trimmed := strings.TrimSpace(val)
+	if trimmed == "" {
+		return defaultVal
+	}
+	f, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil || math.IsNaN(f) {
+		return defaultVal
+	}
+	if f < minVal {
+		return minVal
+	}
+	if f > maxVal {
+		return maxVal
+	}
+	return f
 }
 
 // getEnvOnOff reads an on/off switch. Only an explicit "off" (or "false",

@@ -123,7 +123,7 @@ describe("findSecretViolation", () => {
 describe("catalog credential_ref", () => {
   it("allows the blank (kept) value and a cred: reference only", () => {
     expect(findSecretViolation({ accounts: { a: { credential_ref: "" } } })).toBeNull();
-    expect(findSecretViolation({ accounts: { a: { credential_ref: "cred:claude/alex" } } })).toBeNull();
+    expect(findSecretViolation({ accounts: { a: { credential_ref: "cred:claude/owner" } } })).toBeNull();
     expect(findSecretViolation({ accounts: { a: { credential_ref: "sk-live-123" } } })).toBe("accounts.a.credential_ref");
     expect(findSecretViolation({ accounts: { a: { credential_ref: 1 } } })).toBe("accounts.a.credential_ref");
   });

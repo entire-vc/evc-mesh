@@ -113,9 +113,12 @@ func (c *Client) Detail(ctx context.Context, slug string) (*Card, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("spark card answered %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
 	if err != nil {
 		return nil, err
+	}
+	if len(body) > maxBodyBytes {
+		return nil, fmt.Errorf("spark card too large (over %d bytes)", maxBodyBytes)
 	}
 	var d sparkDetail
 	if err := json.Unmarshal(body, &d); err != nil {

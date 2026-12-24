@@ -3,7 +3,7 @@ package ws
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -235,14 +235,14 @@ func (c *Client) ReadPump(ctx context.Context) {
 		_, data, err := c.Conn.Read(ctx)
 		if err != nil {
 			if websocket.CloseStatus(err) != -1 {
-				log.Printf("[ws-client] %s closed: %v", c.ID, err)
+				slog.Info("ws client closed", "client_id", c.ID, "error", err)
 			}
 			return
 		}
 
 		var msg IncomingMessage
 		if err := json.Unmarshal(data, &msg); err != nil {
-			log.Printf("[ws-client] %s invalid message: %v", c.ID, err)
+			slog.Warn("ws client invalid message", "client_id", c.ID, "error", err)
 			continue
 		}
 
@@ -254,23 +254,23 @@ func (c *Client) ReadPump(ctx context.Context) {
 			// afterwards and receive that tenant's events — the same leak through
 			// a second door.
 			if !c.CanSubscribe(ctx, msg.Channel) {
-				log.Printf("[ws-client] %s denied subscribe to %s", c.ID, msg.Channel)
+				slog.Warn("ws client denied subscribe", "client_id", c.ID, "channel", msg.Channel)
 				c.sendDenial(msg.Channel)
 				continue
 			}
 			c.mu.Lock()
 			c.Subscriptions[msg.Channel] = true
 			c.mu.Unlock()
-			log.Printf("[ws-client] %s subscribed to %s", c.ID, msg.Channel)
+			slog.Info("ws client subscribed", "client_id", c.ID, "channel", msg.Channel)
 
 		case "unsubscribe":
 			c.mu.Lock()
 			delete(c.Subscriptions, msg.Channel)
 			c.mu.Unlock()
-			log.Printf("[ws-client] %s unsubscribed from %s", c.ID, msg.Channel)
+			slog.Info("ws client unsubscribed", "client_id", c.ID, "channel", msg.Channel)
 
 		default:
-			log.Printf("[ws-client] %s unknown action: %s", c.ID, msg.Action)
+			slog.Warn("ws client unknown action", "client_id", c.ID, "action", msg.Action)
 		}
 	}
 }
@@ -302,7 +302,7 @@ func (c *Client) WritePump(ctx context.Context) {
 			cancel()
 
 			if err != nil {
-				log.Printf("[ws-client] %s write error: %v", c.ID, err)
+				slog.Warn("ws client write error", "client_id", c.ID, "error", err)
 				return
 			}
 
@@ -312,7 +312,7 @@ func (c *Client) WritePump(ctx context.Context) {
 			cancel()
 
 			if err != nil {
-				log.Printf("[ws-client] %s ping failed: %v", c.ID, err)
+				slog.Warn("ws client ping failed", "client_id", c.ID, "error", err)
 				return
 			}
 		}

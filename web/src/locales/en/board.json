@@ -117,14 +117,24 @@
     "assigneeFilter": {
       "button": "Assignees",
       "title": "Filter by Assignee",
-      "clear": "Clear"
+      "clear": "Clear",
+      "all": "All",
+      "user": "Users",
+      "agent": "Agents",
+      "type": "Assignee type",
+      "people": "Specific assignees",
+      "legacyUnassigned": "Included in saved selection",
+      "clearUnassigned": "Remove unassigned from saved selection"
     },
     "subtasks": "Subtasks",
     "closed": "Closed",
     "waitingOnMe": "Waiting on me",
     "filters": "Filters",
     "searchPlaceholder": "Search tasks...",
-    "newRecurring": "New Recurring Task",
+    "newRecurring": "New recurring task",
+    "activeFilters": "Active filters",
+    "activeSearch": "Search: {{query}}",
+    "clearSearch": "Clear search filter: {{query}}",
     "newTask": "New Task"
   },
   "priority": {

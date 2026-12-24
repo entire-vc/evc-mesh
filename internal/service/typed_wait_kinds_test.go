@@ -168,9 +168,9 @@ func TestTurnCommandService_WaitForTypedKinds(t *testing.T) {
 			func(t *testing.T, _ uuid.UUID, w *domain.TaskWait) { assert.Empty(t, w.RequiredJobs) }},
 		{"pipeline changed with its own baseline", liveGitLab(), func(uuid.UUID) WaitForInput { return ciBaseline(pipe("changed"), 500, "running") },
 			"Waiting on pipeline g/p#500 until changed after 0123456789ab (pipeline 500 running).", nil},
-		{"GitHub Actions run, unconfirmed", func(context.Context, uuid.UUID) (gitlabapi.MergeRequestChecker, bool) {
+		{"GitHub Actions run, unconfirmed", func(context.Context, uuid.UUID) (gitlabapi.MergeRequestChecker, error) {
 			t.Error("a GitHub run was looked up on GitLab")
-			return nil, false
+			return nil, nil
 		}, func(uuid.UUID) WaitForInput {
 			in := WaitForInput{On: "pipeline", Provider: ptr("github"), ProjectPath: ptr("org/repo"), PipelineID: ptr(int64(42)), Until: ptr("green")}
 			return ciBaseline(in, 42, "cancelled")
@@ -279,8 +279,8 @@ func TestTurnCommandService_WaitForManual(t *testing.T) {
 // A GitHub PR merge is waited on as on=mr provider=github until=merged with
 // the opened-head baseline; on=merge refuses GitHub and names that route.
 func TestTurnCommandService_WaitForGitHubMerged(t *testing.T) {
-	gh := func(context.Context, uuid.UUID) (githubapi.PullRequestChecker, bool) {
-		return gitHubStub{"org/repo#7": {State: "open"}, "org/repo#8": {State: "closed", Merged: true}}, true
+	gh := func(context.Context, uuid.UUID) (githubapi.PullRequestChecker, error) {
+		return gitHubStub{"org/repo#7": {State: "open"}, "org/repo#8": {State: "closed", Merged: true}}, nil
 	}
 	in := func(n int) WaitForInput {
 		return WaitForInput{On: "mr", Provider: ptr("github"), ProjectPath: ptr("org/repo"), MRIID: ptr(n),

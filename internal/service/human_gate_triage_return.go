@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 
 	"github.com/google/uuid"
 
@@ -20,7 +20,7 @@ func (s *taskService) afterGateClear(ctx context.Context, prev *domain.Task) {
 }
 
 // handBackToGateAuthor: a card whose assignee is a person (the ask was parked on
-// Pavel) must not stay on that person once they have answered — "проверяйте и
+// owner) must not stay on that person once they have answered — "проверяйте и
 // закрывайте" was addressed to an agent, and nobody checked for 7-10 days
 // The agent that armed the gate takes it
 // back. Left alone: agent-held cards, cards of a gate with no agent author (raw
@@ -54,10 +54,10 @@ func (s *taskService) handBackToGateAuthor(ctx context.Context, prev *domain.Tas
 		var conflict *CASConflictError
 		if errors.As(err, &conflict) {
 			// Somebody took the card after the snapshot: no hand-back needed, not a failure.
-			log.Printf("[human-gate] hand-back of task %s skipped: card changed after the snapshot (cas_conflict)", fresh.ID)
+			slog.Info("human gate: hand-back skipped due to cas_conflict", "task_id", fresh.ID)
 			return
 		}
-		log.Printf("[human-gate] WARNING: hand-back of task %s to gate author %s failed: %v", fresh.ID, author, err)
+		slog.Warn("human gate: hand-back to gate author failed", "task_id", fresh.ID, "gate_author", author, "error", err)
 		return
 	}
 	s.postAssigneeChangeComment(ctx, fresh, fresh.AssigneeID, &author, "human_gate cleared — the card went back to the agent who raised the question")
@@ -102,7 +102,7 @@ func (s *taskService) returnTriageToTodoAfterGateClear(ctx context.Context, task
 	}
 	todoID, err := findStatusIDByCategory(ctx, s.statusRepo, fresh.ProjectID, domain.StatusCategoryTodo)
 	if err != nil || todoID == uuid.Nil {
-		log.Printf("[human-gate] WARNING: gate cleared on task %s but project %s has no todo status; task stays in triage", taskID, fresh.ProjectID)
+		slog.Warn("human gate: gate cleared but project has no todo status, task stays in triage", "task_id", taskID, "project_id", fresh.ProjectID)
 		return false
 	}
 	sysCtx := actorctx.WithActor(ctx, uuid.Nil, domain.ActorTypeSystem)
@@ -115,7 +115,7 @@ func (s *taskService) returnTriageToTodoAfterGateClear(ctx context.Context, task
 		Source:            "human_gate_release",
 		Reason:            "human_gate cleared on triage task",
 	}); err != nil {
-		log.Printf("[human-gate] WARNING: move task %s from triage to todo after gate clear failed: %v", taskID, err)
+		slog.Warn("human gate: move task from triage to todo after gate clear failed", "task_id", taskID, "error", err)
 		return false
 	}
 	return true

@@ -11,9 +11,9 @@ import (
 	"github.com/entire-vc/evc-mesh/internal/domain"
 )
 
-// Audit §3.2b. 40-45% of asks to Pavel were cases the agent could have
+// Audit §3.2b. 40-45% of asks to the owner were cases the agent could have
 // decided from a rule already written down: an access already sitting in keys.env, its
-// own 403 read as a human's decision, an approval Pavel had already declined, or waiting
+// own 403 read as a human's decision, an approval the owner had already declined, or waiting
 // on someone else's card instead of adding a dependency.
 //
 // The card names four branches, and each is asserted on TWO things that must not come
@@ -168,7 +168,7 @@ func TestPredicate_ReasonRequiredPerAnswer(t *testing.T) {
 	}
 }
 
-// TestPredicate_MarkerPathExempt: a "❓ Blocking @pavel" comment carries no predicate and
+// TestPredicate_MarkerPathExempt: a "❓ Blocking @owner" comment carries no predicate and
 // must still arm. Refusing it would be silent to its author — they post the question,
 // believe it was handed over, and the card keeps being fed. The
 // same asymmetry recommended_default already carries, and for the same reason.

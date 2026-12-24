@@ -41,6 +41,8 @@ type backlogHarness struct {
 	svc          BacklogPromotionAdvisoryService
 }
 
+var testBacklogScopeWorkspaceID = uuid.MustParse("11111111-1111-4111-8111-111111111111")
+
 func newBacklogHarness() *backlogHarness {
 	h := &backlogHarness{
 		taskRepo:     NewMockTaskRepository(),
@@ -50,14 +52,11 @@ func newBacklogHarness() *backlogHarness {
 		projectRepo:  NewMockProjectRepository(),
 	}
 	h.taskRepo.WithStatusCategoryLookup(h.statusRepo)
-	// Every existing test in this file predates the workspace-scope guard and never
-	// seeds a project row — defaulting unseeded projects to the in-scope EVC workspace
-	// keeps them all exercising what they actually test (parity with the sweep on an
-	// in-scope task) instead of tripping the new guard. A test that needs an
-	// OUT-of-scope project seeds one explicitly with WithDefaultWorkspace's sibling,
-	// projectRepo.Create — see TestWorkspaceScope_* below.
-	h.projectRepo.WithDefaultWorkspace(backlogInScopeWorkspaceID)
-	h.svc = NewBacklogPromotionAdvisoryService(h.taskRepo, h.statusRepo, h.depRepo, h.activityRepo, h.projectRepo)
+	h.projectRepo.WithDefaultWorkspace(testBacklogScopeWorkspaceID)
+	h.svc = NewBacklogPromotionAdvisoryService(
+		h.taskRepo, h.statusRepo, h.depRepo, h.activityRepo, h.projectRepo,
+		withBacklogPromotionWorkspaceID(testBacklogScopeWorkspaceID),
+	)
 	return h
 }
 
@@ -320,12 +319,9 @@ func TestBacklogPromotionAdvisory_CancelledBlocker_ClearsDep(t *testing.T) {
 	}
 }
 
-// --- Workspace scope (prerequisite): mesh-intake-sweep.py
-// only ever polls ONE workspace (WORKSPACE_ID in <ops-repo>/scripts/mesh-intake-sweep.py,
-// same UUID as backlogInScopeWorkspaceID here). A backlog task whose project sits in
-// any OTHER workspace (Sandbox — Alex's personal workspace under Codex; Editorial)
-// is invisible to the sweep and must be HELD, not promoted — promoting it would be new
-// behaviour, not parity, per Robin's an internal ticket decision (2026-09-21T16:16Z).
+// --- Workspace scope (prerequisite): backlog promotion only ever covers ONE
+// configured workspace (MESH_BACKLOG_PROMOTION_WORKSPACE_ID). Any other workspace
+// (or an unconfigured empty scope) must be held, failing closed.
 
 // Negative control: a project in a foreign workspace — otherwise a "born in backlog,
 // no dependencies" card that the positive control above shows IS promotable when the
@@ -340,9 +336,6 @@ func TestBacklogPromotionAdvisory_ForeignWorkspace_NotPromotable(t *testing.T) {
 	backlog := h.addStatus(t, projectID, "Backlog", domain.StatusCategoryBacklog)
 
 	task := h.addTask(t, projectID, backlog.ID)
-	// No activity-log entries, no deps, no labels — identical shape to the "born in
-	// backlog" positive control, so a promote=true here could ONLY come from skipping
-	// the workspace check, not from some other guard coincidentally also holding it.
 
 	decisions, err := h.svc.SweepAdvisory(context.Background())
 	if err != nil {
@@ -352,19 +345,47 @@ func TestBacklogPromotionAdvisory_ForeignWorkspace_NotPromotable(t *testing.T) {
 	if got.Promote {
 		t.Fatalf("expected promote=false (project in foreign workspace %s), got true, reason=%q", foreignWS, got.Reason)
 	}
-	if got.Reason != "workspace outside EVC scope (not covered by mesh-intake-sweep.py)" {
+	if got.Reason != "workspace outside backlog promotion scope" {
 		t.Fatalf("unexpected reason: %q", got.Reason)
 	}
 }
 
-// Positive control: same shape, but the project is explicitly seeded in the in-scope
-// EVC workspace (not relying on newBacklogHarness's default-workspace fallback) — the
-// guard must not hold a genuinely in-scope task.
-func TestBacklogPromotionAdvisory_EVCWorkspace_StillPromotable(t *testing.T) {
+// Fail-closed OSS default: when MESH_BACKLOG_PROMOTION_WORKSPACE_ID is unset,
+// no workspace matches and promotion stays disabled.
+func TestBacklogPromotionAdvisory_UnconfiguredWorkspace_FailsClosed(t *testing.T) {
+	t.Setenv("MESH_BACKLOG_PROMOTION_WORKSPACE_ID", "")
 	h := newBacklogHarness()
 	projectID := uuid.New()
-	if err := h.projectRepo.Create(context.Background(), &domain.Project{ID: projectID, WorkspaceID: backlogInScopeWorkspaceID}); err != nil {
-		t.Fatalf("seed EVC-workspace project: %v", err)
+	ws := uuid.New()
+	if err := h.projectRepo.Create(context.Background(), &domain.Project{ID: projectID, WorkspaceID: ws}); err != nil {
+		t.Fatalf("seed project: %v", err)
+	}
+	backlog := h.addStatus(t, projectID, "Backlog", domain.StatusCategoryBacklog)
+	task := h.addTask(t, projectID, backlog.ID)
+	svc := NewBacklogPromotionAdvisoryService(h.taskRepo, h.statusRepo, h.depRepo, h.activityRepo, h.projectRepo)
+
+	decisions, err := svc.SweepAdvisory(context.Background())
+	if err != nil {
+		t.Fatalf("SweepAdvisory: %v", err)
+	}
+	got := decisionFor(t, decisions, task.ID)
+	if got.Promote {
+		t.Fatalf("expected fail-closed hold when MESH_BACKLOG_PROMOTION_WORKSPACE_ID is unset, got promote")
+	}
+	if got.Reason != "workspace outside backlog promotion scope" {
+		t.Fatalf("unexpected reason: %q", got.Reason)
+	}
+}
+
+// Positive control: same shape, with the project explicitly seeded in the configured
+// workspace.
+func TestBacklogPromotionAdvisory_ConfiguredWorkspace_StillPromotable(t *testing.T) {
+	t.Setenv("MESH_BACKLOG_PROMOTION_WORKSPACE_ID", testBacklogScopeWorkspaceID.String())
+	h := newBacklogHarness()
+	h.svc = NewBacklogPromotionAdvisoryService(h.taskRepo, h.statusRepo, h.depRepo, h.activityRepo, h.projectRepo)
+	projectID := uuid.New()
+	if err := h.projectRepo.Create(context.Background(), &domain.Project{ID: projectID, WorkspaceID: testBacklogScopeWorkspaceID}); err != nil {
+		t.Fatalf("seed configured-workspace project: %v", err)
 	}
 	backlog := h.addStatus(t, projectID, "Backlog", domain.StatusCategoryBacklog)
 
@@ -495,4 +516,43 @@ func TestBacklogPromotionAdvisory_EvidenceSatisfiedEdge_ClearsDep(t *testing.T) 
 	assert.True(t, got.Promote, got.Reason)
 	assert.Contains(t, got.Reason, "all dependencies cleared", "a card that had a blocks edge is not 'born in backlog'")
 	assert.False(t, decisionFor(t, decisions, held.ID).Promote, "the plain edge on the same monitor still holds")
+}
+
+func TestBacklogPromotionAdvisory_EnvPassiveWaitLabelsAndInvalidScopeUUID(t *testing.T) {
+	t.Run("custom passive-wait label holds via MESH_BACKLOG_PASSIVE_WAIT_LABELS", func(t *testing.T) {
+		t.Setenv("MESH_BACKLOG_PASSIVE_WAIT_LABELS", "custom-park, , wait-x")
+		t.Setenv("MESH_BACKLOG_PROMOTION_WORKSPACE_ID", testBacklogScopeWorkspaceID.String())
+		h := newBacklogHarness()
+		h.svc = NewBacklogPromotionAdvisoryService(h.taskRepo, h.statusRepo, h.depRepo, h.activityRepo, h.projectRepo)
+		projectID := uuid.New()
+		backlog := h.addStatus(t, projectID, "Backlog", domain.StatusCategoryBacklog)
+
+		parked := h.addTask(t, projectID, backlog.ID)
+		parked.Labels = []string{"wait-x"}
+		require.NoError(t, h.taskRepo.Update(context.Background(), parked))
+
+		normal := h.addTask(t, projectID, backlog.ID)
+		normal.Labels = []string{"other-label"}
+		require.NoError(t, h.taskRepo.Update(context.Background(), normal))
+
+		decisions, err := h.svc.SweepAdvisory(context.Background())
+		require.NoError(t, err)
+		assert.False(t, decisionFor(t, decisions, parked.ID).Promote)
+		assert.True(t, decisionFor(t, decisions, normal.ID).Promote)
+	})
+
+	t.Run("invalid MESH_BACKLOG_PROMOTION_WORKSPACE_ID fails closed", func(t *testing.T) {
+		t.Setenv("MESH_BACKLOG_PROMOTION_WORKSPACE_ID", "not-a-uuid")
+		h := newBacklogHarness()
+		h.svc = NewBacklogPromotionAdvisoryService(h.taskRepo, h.statusRepo, h.depRepo, h.activityRepo, h.projectRepo)
+		projectID := uuid.New()
+		backlog := h.addStatus(t, projectID, "Backlog", domain.StatusCategoryBacklog)
+		task := h.addTask(t, projectID, backlog.ID)
+
+		decisions, err := h.svc.SweepAdvisory(context.Background())
+		require.NoError(t, err)
+		got := decisionFor(t, decisions, task.ID)
+		assert.False(t, got.Promote)
+		assert.Equal(t, "workspace outside backlog promotion scope", got.Reason)
+	})
 }

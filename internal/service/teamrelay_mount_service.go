@@ -9,7 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"path"
 	"sort"
@@ -440,7 +440,7 @@ func syncTTL(settings domain.TeamRelaySettings) time.Duration {
 //     real expires_at, so key_expiry_source="source" is a fact Team Relay
 //     reports — not a date typed into a form ("manual", still supported by
 //     the schema but deliberately NOT given a write path by this change; see
-//     the commit message for why leaving it unbuilt was Beth's own accepted
+//     the commit message for why leaving it unbuilt was Bill's own accepted
 //     minimal bar for this reopening, not a corner cut).
 //
 // Best-effort throughout: a failure to write these columns, or to reach the
@@ -466,7 +466,7 @@ func (s *teamRelayMountService) recordSyncOutcome(ctx context.Context, projectID
 		errMsg = callErr.Error()
 	}
 	if recErr := s.piRepo.RecordSyncCheck(ctx, projectID, "team_relay", timeNow(), status, errMsg); recErr != nil {
-		log.Printf("teamrelay: record sync check for project %s: %v", projectID, recErr)
+		slog.Warn("teamrelay: record sync check failed", "project_id", projectID, "error", recErr)
 	}
 
 	if status != "ok" {
@@ -478,11 +478,11 @@ func (s *teamRelayMountService) recordSyncOutcome(ctx context.Context, projectID
 	}
 	desc, descErr := s.keyDescriber.DescribeAgentKey(ctx, rs.relayURL, rs.settings.ShareID, rs.agentKey)
 	if descErr != nil {
-		log.Printf("teamrelay: describe agent key for project %s: %v", projectID, descErr)
+		slog.Warn("teamrelay: describe agent key failed", "project_id", projectID, "error", descErr)
 		return
 	}
 	if setErr := s.piRepo.SetKeyExpiry(ctx, projectID, "team_relay", desc.ExpiresAt, "source"); setErr != nil {
-		log.Printf("teamrelay: set key expiry for project %s: %v", projectID, setErr)
+		slog.Warn("teamrelay: set key expiry failed", "project_id", projectID, "error", setErr)
 	}
 }
 
@@ -552,7 +552,7 @@ func (s *teamRelayMountService) RefreshSleepingKeyExpiries(ctx context.Context) 
 		checked++
 		var settings domain.TeamRelaySettings
 		if jsonErr := json.Unmarshal(pi.Settings, &settings); jsonErr != nil {
-			log.Printf("teamrelay: refresh key expiry: parse settings for project %s: %v", pi.ProjectID, jsonErr)
+			slog.Warn("teamrelay: refresh key expiry parse settings failed", "project_id", pi.ProjectID, "error", jsonErr)
 			continue
 		}
 		if settings.ShareID == "" || pi.AgentKey == "" {
@@ -560,16 +560,16 @@ func (s *teamRelayMountService) RefreshSleepingKeyExpiries(ctx context.Context) 
 		}
 		relayURL, urlErr := s.relayURLFor(ctx, pi.ProjectID)
 		if urlErr != nil {
-			log.Printf("teamrelay: refresh key expiry for project %s: %v", pi.ProjectID, urlErr)
+			slog.Warn("teamrelay: refresh key expiry relay URL failed", "project_id", pi.ProjectID, "error", urlErr)
 			continue
 		}
 		desc, descErr := s.keyDescriber.DescribeAgentKey(ctx, relayURL, settings.ShareID, pi.AgentKey)
 		if descErr != nil {
-			log.Printf("teamrelay: refresh key expiry for project %s: %v", pi.ProjectID, descErr)
+			slog.Warn("teamrelay: refresh key expiry describe key failed", "project_id", pi.ProjectID, "error", descErr)
 			continue
 		}
 		if setErr := s.piRepo.SetKeyExpiry(ctx, pi.ProjectID, "team_relay", desc.ExpiresAt, "source"); setErr != nil {
-			log.Printf("teamrelay: refresh key expiry: set for project %s: %v", pi.ProjectID, setErr)
+			slog.Warn("teamrelay: refresh key expiry set failed", "project_id", pi.ProjectID, "error", setErr)
 			continue
 		}
 		updated++
@@ -685,7 +685,7 @@ func (s *teamRelayMountService) rewriteCopyBody(ctx context.Context, doc *domain
 	// turn it into a reported failure, and an unmarked pass retries on the next
 	// mount sync's backfill.
 	if ierr := s.importEmbedsForRefreshedCopy(ctx, doc, remote.Content, remote.SHA256, rs); ierr != nil {
-		log.Printf("teamrelay: refresh embeds for copy %s: %v", doc.ID, ierr)
+		slog.Warn("teamrelay: refresh embeds for copy failed", "doc_id", doc.ID, "error", ierr)
 	}
 	return nil
 }
@@ -798,7 +798,7 @@ func (s *teamRelayMountService) SyncDueMounts(ctx context.Context) (synced, skip
 	for _, pi := range integrations {
 		var settings domain.TeamRelaySettings
 		if jsonErr := json.Unmarshal(pi.Settings, &settings); jsonErr != nil {
-			log.Printf("teamrelay: scheduled sync: parse settings for project %s: %v", pi.ProjectID, jsonErr)
+			slog.Warn("teamrelay: scheduled sync parse settings failed", "project_id", pi.ProjectID, "error", jsonErr)
 			skipped++
 			continue
 		}
@@ -846,7 +846,7 @@ func (s *teamRelayMountService) SyncDueMounts(ctx context.Context) (synced, skip
 		// interval, no tighter retry loop (see the doc comment above).
 		s.markSynced(pi.ProjectID, interval)
 		if result != nil && result.Status != MountStatusOK && result.Status != MountStatusNotConfigured {
-			log.Printf("teamrelay: scheduled sync for project %s: status=%s err=%v", pi.ProjectID, resultStatus(result), result.Err)
+			slog.Warn("teamrelay: scheduled sync failed", "project_id", pi.ProjectID, "status", resultStatus(result), "error", result.Err)
 		}
 	}
 	return synced, skipped, nil
@@ -945,7 +945,7 @@ func (s *teamRelayMountService) syncMountLocked(ctx context.Context, projectID u
 			// abort the sweep over the rest of the share.
 			if existing.SourceSHA256 != nil && *existing.SourceSHA256 != entry.SHA256 {
 				if uerr := s.refreshChangedCopy(ctx, existing, entry.Path, rs); uerr != nil {
-					log.Printf("teamrelay: refresh changed copy %s (%s): %v", existing.ID, entry.Path, uerr)
+					slog.Warn("teamrelay: refresh changed copy failed", "doc_id", existing.ID, "path", entry.Path, "error", uerr)
 				} else {
 					result.Updated++
 					continue
@@ -964,11 +964,11 @@ func (s *teamRelayMountService) syncMountLocked(ctx context.Context, projectID u
 			if !s.embedsImported(existing, entry.SHA256) &&
 				existing.SourceSHA256 != nil && *existing.SourceSHA256 == entry.SHA256 {
 				if berr := s.backfillEmbeds(ctx, existing, entry.SHA256, rs, indexByPath); berr != nil {
-					log.Printf("teamrelay: backfill embeds for copy %s (%s): %v", existing.ID, entry.Path, berr)
+					slog.Warn("teamrelay: backfill embeds for copy failed", "doc_id", existing.ID, "path", entry.Path, "error", berr)
 				}
 			} else if s.attachmentRepo != nil {
 				if rerr := s.refreshEmbedAttachments(ctx, existing, rs, indexByPath); rerr != nil {
-					log.Printf("teamrelay: refresh embeds for copy %s (%s): %v", existing.ID, entry.Path, rerr)
+					slog.Warn("teamrelay: refresh embeds for copy failed", "doc_id", existing.ID, "path", entry.Path, "error", rerr)
 				}
 			}
 			continue
@@ -1046,8 +1046,7 @@ func (s *teamRelayMountService) archiveVanishedCopies(
 		return err
 	}
 	if len(entries) == 0 && len(live) > emptyIndexArchiveCap {
-		log.Printf("teamrelay: share %s files-index is empty but %d copies are live (cap %d): archiving none",
-			rs.settings.ShareID, len(live), emptyIndexArchiveCap)
+		slog.Warn("teamrelay: share files-index empty above cap, archiving none", "share_id", rs.settings.ShareID, "live_copies", len(live), "cap", emptyIndexArchiveCap)
 		return nil
 	}
 	indexed := make(map[string]struct{}, len(entries))
@@ -1153,7 +1152,7 @@ func (s *teamRelayMountService) importEmbeds(
 			}
 			done[cand] = true
 			if err := s.syncEmbedAttachment(ctx, doc, cand, entry, rs); err != nil {
-				log.Printf("teamrelay: import embed %q for copy %s: %v", cand, doc.ID, err)
+				slog.Warn("teamrelay: import embed failed", "embed_path", cand, "doc_id", doc.ID, "error", err)
 				transient = true
 			}
 			break
@@ -1229,7 +1228,7 @@ func (s *teamRelayMountService) syncEmbedAttachment(
 		return nil
 	}
 	if entry.Size > MaxTeamRelayEmbedBytes {
-		log.Printf("teamrelay: embed %q for copy %s is %d bytes, over the %d cap — skipped", sourcePath, doc.ID, entry.Size, MaxTeamRelayEmbedBytes)
+		slog.Warn("teamrelay: embed over size cap, skipped", "path", sourcePath, "doc_id", doc.ID, "size", entry.Size, "max_bytes", MaxTeamRelayEmbedBytes)
 		return nil
 	}
 
@@ -1239,7 +1238,7 @@ func (s *teamRelayMountService) syncEmbedAttachment(
 	}
 	contentType := http.DetectContentType(remote.Content)
 	if !isEmbeddableContentType(contentType) {
-		log.Printf("teamrelay: embed %q for copy %s sniffs as %q, not an image or pdf — skipped", sourcePath, doc.ID, contentType)
+		slog.Warn("teamrelay: embed is not an image or pdf, skipped", "path", sourcePath, "doc_id", doc.ID, "content_type", contentType)
 		return nil
 	}
 	// The index claimed a hash; the download produced bytes. If they disagree
@@ -1373,7 +1372,7 @@ func (s *teamRelayMountService) refreshEmbedAttachments(
 			if derr := s.attachmentRepo.SoftDelete(ctx, att.ID, timeNow()); derr != nil {
 				return derr
 			}
-			log.Printf("teamrelay: embed %q for copy %s vanished from the share — attachment archived", *att.SourcePath, doc.ID)
+			slog.Info("teamrelay: embed vanished from share, attachment archived", "path", *att.SourcePath, "doc_id", doc.ID)
 			continue
 		}
 		att := att
@@ -1582,7 +1581,7 @@ func (s *teamRelayMountService) createCopyDocument(ctx context.Context, projectI
 		return fmt.Errorf("teamrelay: download %q: %w", entry.Path, err)
 	}
 	if verr := rejectBinaryBody(remote.Content); verr != nil {
-		log.Printf("teamrelay: skipping %q — %v", entry.Path, verr)
+		slog.Info("teamrelay: skipping binary file", "path", entry.Path, "reason", verr)
 		return errBinaryFileEntry
 	}
 
@@ -1635,7 +1634,7 @@ func (s *teamRelayMountService) createCopyDocument(ctx context.Context, projectI
 		// must not abort the sweep over the whole share, so the copy takes a
 		// slug made unique by its own id.
 		doc.Slug = slug + "-" + id.String()[:8]
-		log.Printf("teamrelay: slug %q taken for %q, mounting as %q", slug, entry.Path, doc.Slug)
+		slog.Info("teamrelay: slug taken, mounting with unique slug", "slug", slug, "path", entry.Path, "mounted_slug", doc.Slug)
 		err = s.documentRepo.CreateExternalCopy(ctx, doc)
 	}
 	if err != nil {
@@ -1646,7 +1645,7 @@ func (s *teamRelayMountService) createCopyDocument(ctx context.Context, projectI
 	// by design — a copy that mounted is worth more than the image beside it,
 	// and an unmarked pass (importEmbeds's transient path) retries next sync.
 	if ierr := s.importEmbeds(ctx, doc, string(remote.Content), remote.SHA256, rs, indexByPath); ierr != nil {
-		log.Printf("teamrelay: import embeds for new copy %q: %v", entry.Path, ierr)
+		slog.Warn("teamrelay: import embeds for new copy failed", "path", entry.Path, "error", ierr)
 	}
 	return nil
 }

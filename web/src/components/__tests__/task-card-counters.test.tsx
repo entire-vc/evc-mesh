@@ -6,10 +6,10 @@ import type { Task } from "@/types";
 const base = { id: "t1", title: "Counter card", priority: "none", labels: [], assignee_type: "unassigned" };
 const card = (extra: Record<string, unknown>) =>
   render(<TaskCard task={{ ...base, ...extra } as unknown as Task} />).container.firstElementChild as HTMLElement;
-// Alex 25.10: the counters are their own row right under the title, not beside it.
+// Layout directive 25.10: the counters are their own row right under the title, not beside it.
 const titleRow = (el: HTMLElement) => el.firstElementChild!.nextElementSibling as HTMLElement;
 
-// Alex 24.10: «14 (1)», the bracket red; dependencies beside it as «5 (1)».
+// Layout directive 24.10: «14 (1)», the bracket red; dependencies beside it as «5 (1)».
 describe("board card subtask and dependency counters", () => {
   it("subtasks read «14 (1)» with the open count in the destructive tone and no word", () => {
     const row = titleRow(card({ subtask_count: 14, open_subtask_count: 1 }));

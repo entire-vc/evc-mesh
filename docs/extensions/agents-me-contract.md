@@ -174,7 +174,8 @@ Treat that `403` as **"you lost the task"**: stop work on it, do not write furth
 results, and do not retry the checkout in a loop.
 
 **Result writes take the same precondition.** `POST /tasks/{id}/comments`,
-`/artifacts`, `/finish` and `/move` accept optional headers naming the lock you hold:
+`/artifacts`, `/finish`, `/move`, `/wait`, `/next` and `/vcs-links` under `/api/v1`
+accept optional headers naming the lock you hold:
 
 | Header | Value |
 |---|---|
@@ -188,15 +189,23 @@ Otherwise nothing is written and the answer is `409`:
 
 | `error_code` | Meaning |
 |---|---|
-| `checkout_precondition_failed` | the lock is gone: a newer generation (even your own), expired, released or force-released |
+| `checkout_precondition_failed` | the lock is missing, expired, replaced by a newer generation, or does not match the task and supplied precondition |
 | `input_revision_changed` | title, description, custom fields or delegation level changed since you read `input_revision`; `context.input_revision` has the current one |
 
 A malformed header is `400` and writes nothing. Without the headers the routes behave
 as before, which means an older attempt of the same agent, or one whose lock expired
 and nobody took, can still publish: send the precondition on every result write.
-Together with `Idempotency-Key` the stored answer wins: a retry of a write that
-happened is replayed even after the lock is gone, a write that did not happen is
-not performed under a lost lock (`docs/idempotency.md`).
+On `/wait`, `/next` and `/vcs-links` either lock credential must belong to the
+authenticated checkout holder. A successful wait returns `201` and releases
+the checkout. A successful continue returns `200` and extends the checkout.
+Creating a VCS link returns `201`; updating an existing link returns `200`.
+Neither changes the checkout.
+
+Send the same precondition, body and `Idempotency-Key` when retrying after a
+lost answer. A committed request replays its original answer even after the
+checkout ends. An uncommitted request checks the live checkout before it can
+write. [Idempotency-Key](../idempotency.md) describes the receipt and the
+disclosure recheck for shared-result waits.
 
 **Reassignment and the lock: an instance setting.** By default
 (`MESH_REASSIGN_RELEASES_CHECKOUT=false`) assigning the task to someone else

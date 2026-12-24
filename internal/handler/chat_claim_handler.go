@@ -13,7 +13,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	mw "github.com/entire-vc/evc-mesh/internal/middleware"
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/internal/service"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
@@ -38,14 +38,14 @@ const (
 	chatRunnerIDHeader = "X-Chat-Runner-Id"
 )
 
-// ChatRunnerStore is the database half of the runner protocol (postgres.ChatRunnerRepo).
+// ChatRunnerStore is the database half of the runner protocol (repository.ChatRunnerRepository).
 type ChatRunnerStore interface {
-	ClaimTurns(ctx context.Context, p postgres.ChatClaimParams) ([]postgres.ChatClaimedTurn, error)
+	ClaimTurns(ctx context.Context, p repository.ChatClaimParams) ([]repository.ChatClaimedTurn, error)
 	RenewLease(ctx context.Context, workspaceID uuid.UUID, agentIDs []uuid.UUID, runnerID, turnID uuid.UUID,
-		claimToken string, leaseSeconds int) (*postgres.ChatLease, error)
-	ActiveTurns(ctx context.Context, workspaceID uuid.UUID, agentIDs []uuid.UUID, runnerID uuid.UUID) ([]postgres.ChatActiveTurn, error)
+		claimToken string, leaseSeconds int) (*repository.ChatLease, error)
+	ActiveTurns(ctx context.Context, workspaceID uuid.UUID, agentIDs []uuid.UUID, runnerID uuid.UUID) ([]repository.ChatActiveTurn, error)
 	HeldTurnAttachment(ctx context.Context, workspaceID uuid.UUID, agentIDs []uuid.UUID,
-		runnerID, turnID, attachmentID uuid.UUID) (*postgres.ChatTurnAttachment, error)
+		runnerID, turnID, attachmentID uuid.UUID) (*repository.ChatTurnAttachment, error)
 }
 
 // ChatClaimHandler serves /runner/chat/*: the runner side of Chat with Agent
@@ -208,9 +208,10 @@ func (h *ChatClaimHandler) Claim(c echo.Context) error {
 	defer tick.Stop()
 
 	for {
-		claimed, cerr := h.repo.ClaimTurns(ctx, postgres.ChatClaimParams{
+		claimed, cerr := h.repo.ClaimTurns(ctx, repository.ChatClaimParams{
 			WorkspaceID: caller.workspaceID, AgentIDs: agents, RunnerID: caller.runnerID, Max: maxTurns,
-			LeaseSeconds: postgres.ChatLeaseSeconds, MaxAttempts: postgres.ChatMaxAttempts,
+			LeaseSeconds: repository.ChatLeaseSeconds, MaxAttempts: repository.ChatMaxAttempts,
+			ACPReadOnly: c.QueryParam("acp_read_only") == "1",
 		})
 		if cerr != nil {
 			if ctx.Err() != nil {
@@ -234,7 +235,7 @@ func (h *ChatClaimHandler) Claim(c echo.Context) error {
 	}
 }
 
-func (h *ChatClaimHandler) claimResponse(c echo.Context, claimed []postgres.ChatClaimedTurn) map[string]any {
+func (h *ChatClaimHandler) claimResponse(c echo.Context, claimed []repository.ChatClaimedTurn) map[string]any {
 	turns := make([]map[string]any, 0, len(claimed))
 	for _, t := range claimed {
 		atts := make([]map[string]any, 0, len(t.Attachments))
@@ -249,16 +250,20 @@ func (h *ChatClaimHandler) claimResponse(c echo.Context, claimed []postgres.Chat
 			}
 			atts = append(atts, item)
 		}
-		turns = append(turns, map[string]any{
+		turn := map[string]any{
 			"turn_id": t.TurnID, "thread_id": t.ThreadID, "agent_id": t.AgentID, "project_id": t.ProjectID,
 			"workspace_id": t.WorkspaceID, "attempt": t.Attempt, "claim_token": t.ClaimToken,
-			"execution_epoch": t.ExecutionEpoch, "lease_seconds": postgres.ChatLeaseSeconds, "lease_until": t.LeaseUntil,
+			"execution_epoch": t.ExecutionEpoch, "lease_seconds": repository.ChatLeaseSeconds, "lease_until": t.LeaseUntil,
 			"created_at": t.CreatedAt, "expires_at": t.ExpiresAt,
 			"requested_by":   map[string]any{"user_id": t.RequestedBy, "display_name": t.DisplayName},
 			"message":        map[string]any{"message_id": t.MessageID, "body": t.Body, "attachments": atts},
 			"thread_runtime": runtimeForRunner(t.Runtime),
 			"settings":       map[string]any{"session_idle_minutes": 10, "max_attachment_mb": 25},
-		})
+		}
+		if t.ACPReadOnly {
+			turn["acp_read_only"] = true
+		}
+		turns = append(turns, turn)
 	}
 	c.Response().Header().Set("Cache-Control", "no-store")
 	return map[string]any{
@@ -283,14 +288,14 @@ func (h *ChatClaimHandler) RenewLease(c echo.Context) error {
 	turnID, perr := uuid.Parse(c.Param("id"))
 	if perr != nil || turnID == uuid.Nil {
 		// Same answer as an unknown turn: no existence oracle.
-		return c.JSON(http.StatusNotFound, &apierror.Error{Code: http.StatusNotFound, ErrorCode: postgres.ChatErrTurnNotFound, Message: "turn not found"})
+		return c.JSON(http.StatusNotFound, &apierror.Error{Code: http.StatusNotFound, ErrorCode: repository.ChatErrTurnNotFound, Message: "turn not found"})
 	}
 	var req chatLeaseRequest
 	if berr := c.Bind(&req); berr != nil || strings.TrimSpace(req.ClaimToken) == "" {
 		return runnerError(c, apierror.BadRequest("claim_token is required"))
 	}
 	lease, err := h.repo.RenewLease(c.Request().Context(), caller.workspaceID, []uuid.UUID{caller.agentID},
-		caller.runnerID, turnID, req.ClaimToken, postgres.ChatLeaseSeconds)
+		caller.runnerID, turnID, req.ClaimToken, repository.ChatLeaseSeconds)
 	if err != nil {
 		return runnerError(c, err)
 	}
@@ -338,7 +343,7 @@ func (h *ChatClaimHandler) AttachmentDownloadURL(c echo.Context) error {
 	attID, aerr := uuid.Parse(c.Param("attachment_id"))
 	if terr != nil || aerr != nil || turnID == uuid.Nil || attID == uuid.Nil {
 		// Same answer as an unknown turn: no existence oracle.
-		return c.JSON(http.StatusNotFound, &apierror.Error{Code: http.StatusNotFound, ErrorCode: postgres.ChatErrTurnNotFound, Message: "turn not found"})
+		return c.JSON(http.StatusNotFound, &apierror.Error{Code: http.StatusNotFound, ErrorCode: repository.ChatErrTurnNotFound, Message: "turn not found"})
 	}
 	if h.store == nil {
 		return runnerError(c, apierror.ServiceUnavailable("object storage is not configured"))

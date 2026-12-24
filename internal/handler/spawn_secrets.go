@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -86,7 +86,7 @@ func (h *SecretMaterializeHandler) Materialize(c echo.Context) error {
 	if err != nil {
 		var degraded *domain.SecretDegradedError
 		if errors.As(err, &degraded) {
-			log.Printf("[secrets] materialize for workspace %s: %v", req.WorkspaceID, degraded)
+			slog.Warn("secret materialization degraded", "workspace_id", req.WorkspaceID, "error", degraded)
 			return c.JSON(http.StatusServiceUnavailable, apierror.ServiceUnavailable(
 				"secret "+degraded.Name+" is held by Keep and could not be read: "+degraded.Reason+"; no secrets were returned"))
 		}
@@ -99,7 +99,7 @@ func (h *SecretMaterializeHandler) Materialize(c echo.Context) error {
 	// the secrets themselves — if this insert fails, the resolve above was
 	// already on borrowed time.
 	if err := h.writeAudit(buildMaterializationAudit(req, secrets, c.Response().Header().Get(echo.HeaderXRequestID), spawnerAgentID(c))); err != nil {
-		log.Printf("[secrets] REFUSED materialize for workspace %s: audit write failed: %v", req.WorkspaceID, err)
+		slog.Error("refused secret materialization: audit write failed", "workspace_id", req.WorkspaceID, "error", err)
 		return c.JSON(http.StatusServiceUnavailable, apierror.ServiceUnavailable(
 			"issuance could not be journaled; no secrets were returned"))
 	}

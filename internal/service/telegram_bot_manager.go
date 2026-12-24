@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -197,7 +197,7 @@ func (m *TelegramBotManager) Start(ctx context.Context) {
 
 	integrations, err := m.integrations.ListActiveByProvider(ctx, domain.IntegrationProviderTelegram)
 	if err != nil {
-		log.Printf("[telegram] failed to load active integrations at startup: %v", err)
+		slog.Warn("telegram: failed to load active integrations at startup", "error", err)
 	} else {
 		for i := range integrations {
 			m.EnsureRunning(integrations[i].ID)
@@ -319,7 +319,7 @@ func (m *TelegramBotManager) pollLoop(ctx context.Context, integrationID uuid.UU
 			if ctx.Err() != nil {
 				return
 			}
-			log.Printf("[telegram] getUpdates failed for integration %s: %v", integrationID, err)
+			slog.Warn("telegram: getUpdates failed", "integration_id", integrationID, "error", err)
 			select {
 			case <-time.After(backoff):
 			case <-ctx.Done():
@@ -373,7 +373,7 @@ func (m *TelegramBotManager) handleStart(ctx context.Context, workspaceID uuid.U
 
 	prefs, err := m.notifRepo.GetPreferencesByWorkspace(ctx, workspaceID)
 	if err != nil {
-		log.Printf("[telegram] /start: failed to load preferences for workspace %s: %v", workspaceID, err)
+		slog.Warn("telegram /start: failed to load workspace preferences", "workspace_id", workspaceID, "error", err)
 		return
 	}
 
@@ -412,12 +412,12 @@ func (m *TelegramBotManager) handleStart(ctx context.Context, workspaceID uuid.U
 	matchCfg.BindExpiresAt = nil
 	encoded, err := json.Marshal(matchCfg)
 	if err != nil {
-		log.Printf("[telegram] /start: failed to encode preference config: %v", err)
+		slog.Warn("telegram /start: failed to encode preference config", "error", err)
 		return
 	}
 	match.Config = encoded
 	if err := m.notifRepo.UpsertPreference(ctx, match); err != nil {
-		log.Printf("[telegram] /start: failed to persist chat binding for user %s: %v", *match.UserID, err)
+		slog.Warn("telegram /start: failed to persist chat binding", "user_id", *match.UserID, "error", err)
 		return
 	}
 
@@ -439,7 +439,7 @@ func (m *TelegramBotManager) replyNeutral(ctx context.Context, botToken string, 
 	sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if _, err := m.client.SendMessage(sendCtx, botToken, chatID, text); err != nil {
-		log.Printf("[telegram] failed to send neutral reply to chat %d: %v", chatID, err)
+		slog.Warn("telegram: failed to send neutral reply", "chat_id", chatID, "error", err)
 	}
 }
 
@@ -475,7 +475,7 @@ func (m *TelegramBotManager) sendWelcome(ctx context.Context, botToken string, c
 	sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if _, err := m.client.SendMessage(sendCtx, botToken, chatID, text); err != nil {
-		log.Printf("[telegram] failed to send welcome message to chat %d: %v", chatID, err)
+		slog.Warn("telegram: failed to send welcome message", "chat_id", chatID, "error", err)
 	}
 }
 

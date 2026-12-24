@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
+	"github.com/stretchr/testify/require"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
 	"github.com/entire-vc/evc-mesh/internal/repository"
@@ -496,7 +497,7 @@ func TestGetPreviousInstanceSummary_RuneSafeTruncation(t *testing.T) {
 }
 
 // AC#1 extra — softenTruncationBoundary must not cut a real word in half when a
-// whitespace boundary exists within the lookback window (an internal ticket: prior
+// whitespace boundary exists within the lookback window (task c9fa3b4b: prior
 // behavior cut "...дефектом ПОДАЧИ ... вместо ложного f" mid-word).
 func TestGetPreviousInstanceSummary_TruncationBacksOffToWordBoundary(t *testing.T) {
 	repo := NewMockRecurringRepository()
@@ -602,7 +603,7 @@ func TestCreateInstance_DescriptionBackstop(t *testing.T) {
 	}
 }
 
-// an internal ticket — the injected previous-instance report must be clearly framed
+// Task c9fa3b4b — the injected previous-instance report must be clearly framed
 // as historical context, never as an unlabeled continuation of the current
 // instance's instructions. Repro: instance 30's description ended with a bare
 // "…Recall@episodic оказался дефектом ПОДАЧИ … вместо ложного f" — the raw
@@ -685,7 +686,7 @@ func TestCreateInstance_PrevSummaryIsFramedAsContext(t *testing.T) {
 	}
 }
 
-// Robin's review on PR #358: two of six live schedules put
+// Robin's review on PR #358 (task c9fa3b4b): two of six live schedules put
 // {{.PrevSummary}} mid-template, not at the end. Without a closing marker,
 // everything after the placeholder falls inside the "NOT instructions for
 // this run" block — an inversion of the original bug: real instructions get
@@ -1756,4 +1757,128 @@ func TestRecurringService_Update_NativeAssigneeSucceeds_RealTaskService(t *testi
 	if updated.AssigneeType != domain.AssigneeTypeAgent {
 		t.Fatalf("Update() assignee_type = %v, want agent (resolved from directory)", updated.AssigneeType)
 	}
+}
+
+type errRecurringRepo struct {
+	*MockRecurringRepository
+	incErr        error
+	recordFailErr error
+	quarantineErr error
+	resetFailErr  error
+	recordMissErr error
+	recordMissVal int
+	resetMissErr  error
+}
+
+func (r *errRecurringRepo) IncrementInstance(ctx context.Context, id uuid.UUID, next *time.Time) error {
+	if r.incErr != nil {
+		return r.incErr
+	}
+	return r.MockRecurringRepository.IncrementInstance(ctx, id, next)
+}
+
+func (r *errRecurringRepo) RecordFailure(ctx context.Context, id uuid.UUID, next *time.Time, msg string) error {
+	if r.recordFailErr != nil {
+		return r.recordFailErr
+	}
+	return r.MockRecurringRepository.RecordFailure(ctx, id, next, msg)
+}
+
+func (r *errRecurringRepo) Quarantine(ctx context.Context, id uuid.UUID) error {
+	if r.quarantineErr != nil {
+		return r.quarantineErr
+	}
+	return r.MockRecurringRepository.Quarantine(ctx, id)
+}
+
+func (r *errRecurringRepo) ResetConsecutiveFailures(ctx context.Context, id uuid.UUID) error {
+	if r.resetFailErr != nil {
+		return r.resetFailErr
+	}
+	return r.MockRecurringRepository.ResetConsecutiveFailures(ctx, id)
+}
+
+func (r *errRecurringRepo) RecordMissedOutcome(ctx context.Context, id uuid.UUID) (int, error) {
+	if r.recordMissErr != nil {
+		return 0, r.recordMissErr
+	}
+	if r.recordMissVal > 0 {
+		return r.recordMissVal, nil
+	}
+	return r.MockRecurringRepository.RecordMissedOutcome(ctx, id)
+}
+
+func (r *errRecurringRepo) ResetConsecutiveMissedOutcomes(ctx context.Context, id uuid.UUID) error {
+	if r.resetMissErr != nil {
+		return r.resetMissErr
+	}
+	return r.MockRecurringRepository.ResetConsecutiveMissedOutcomes(ctx, id)
+}
+
+func TestRecurringService_ErrorAndSkipLoggingPaths(t *testing.T) {
+	ctx := context.Background()
+	past := time.Now().Add(-time.Hour)
+	maxOne := 1
+
+	baseRepo := NewMockRecurringRepository()
+	repo := &errRecurringRepo{MockRecurringRepository: baseRepo}
+	taskSvc := NewStubTaskService()
+	commentRepo := NewMockCommentRepository()
+	commentRepo.errToReturn = errors.New("comment boom")
+	svc := NewRecurringService(repo, taskSvc, WithCommentRepoForRecurring(commentRepo)).(*recurringService)
+
+	// 1. runOneSchedule skips past EndsAt and MaxInstances.
+	endsPast := newScheduleWithHistory("* * * * *", past)
+	endsPast.EndsAt = &past
+	created, err := svc.runOneSchedule(ctx, endsPast)
+	require.NoError(t, err)
+	require.False(t, created)
+
+	maxed := newScheduleWithHistory("* * * * *", past)
+	maxed.MaxInstances = &maxOne
+	maxed.InstanceCount = 1
+	created, err = svc.runOneSchedule(ctx, maxed)
+	require.NoError(t, err)
+	require.False(t, created)
+
+	// 2. RunDue logs errors when createInstance fails and RecordFailure / Quarantine fail.
+	badCron := newScheduleWithHistory("invalid cron", past)
+	require.NoError(t, baseRepo.Create(ctx, badCron))
+	taskSvc.createErr = errors.New("task create boom")
+	badCron.ConsecutiveFailures = maxConsecutiveFailures - 1
+	baseRepo.schedules[badCron.ID] = badCron
+	repo.recordFailErr = errors.New("record failure boom")
+	repo.quarantineErr = errors.New("quarantine boom")
+	_, err = svc.RunDue(ctx)
+	require.NoError(t, err)
+
+	// 3. runOneSchedule recovery paths: ResetConsecutiveFailures error, SupersedeRecurringInstances error,
+	//    and recordMissedOutcome errors (ResetConsecutiveMissedOutcomes, RecordMissedOutcome, commentRepo.Create).
+	taskSvc.createErr = nil
+	taskSvc.supersedeErr = errors.New("supersede boom")
+	repo.recordFailErr = nil
+	repo.quarantineErr = nil
+	repo.resetFailErr = errors.New("reset failures boom")
+	okSched := newScheduleWithHistory("* * * * *", past)
+	okSched.ConsecutiveFailures = 2
+	require.NoError(t, baseRepo.Create(ctx, okSched))
+	created, err = svc.runOneSchedule(ctx, okSched)
+	require.NoError(t, err)
+	require.True(t, created)
+
+	// TriggerNow: IncrementInstance error + SupersedeRecurringInstances error.
+	repo.incErr = errors.New("increment boom")
+	_, err = svc.TriggerNow(ctx, okSched.ID)
+	require.NoError(t, err)
+
+	repo.resetMissErr = errors.New("reset missed boom")
+	okSched.ConsecutiveMissedOutcomes = 2
+	svc.recordMissedOutcome(ctx, okSched, uuid.New(), 1, 0)
+
+	repo.recordMissErr = errors.New("record missed boom")
+	svc.recordMissedOutcome(ctx, okSched, uuid.New(), 0, 1)
+
+	repo.recordMissErr = nil
+	repo.recordMissVal = maxConsecutiveMissed
+	svc.recordMissedOutcome(ctx, okSched, uuid.New(), 0, 1)
 }

@@ -22,9 +22,14 @@ func checkoutGenerationFixture(t *testing.T) (repo *TaskRepo, taskID, owner uuid
 	db, err := sqlx.Connect("postgres", dsn)
 	require.NoError(t, err, "configured PostgreSQL controls must not silently skip")
 	t.Cleanup(func() { _ = db.Close() })
+	return checkoutGenerationFixtureInDB(t, db)
+}
+
+func checkoutGenerationFixtureInDB(t *testing.T, db *sqlx.DB) (repo *TaskRepo, taskID, owner uuid.UUID) {
+	t.Helper()
 	ws, project, status := uuid.New(), uuid.New(), uuid.New()
 	owner, taskID = uuid.New(), uuid.New()
-	_, err = db.Exec(`INSERT INTO workspaces(id,name,slug,owner_id) VALUES($1,'checkout fixture',$2,$3)`, ws, ws.String(), uuid.New())
+	_, err := db.Exec(`INSERT INTO workspaces(id,name,slug,owner_id) VALUES($1,'checkout fixture',$2,$3)`, ws, ws.String(), uuid.New())
 	require.NoError(t, err)
 	t.Cleanup(func() { _, _ = db.Exec("DELETE FROM workspaces WHERE id=$1", ws) })
 	_, err = db.Exec(`INSERT INTO projects(id,workspace_id,name,slug) VALUES($1,$2,'checkout fixture',$3)`, project, ws, project.String())

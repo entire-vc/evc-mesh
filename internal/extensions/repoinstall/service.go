@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -271,7 +271,12 @@ type UpdateInfo struct {
 	// ReportedVersions are the Agent Runner versions its controllers report
 	// running, oldest first; only the agent-runner row carries them.
 	ReportedVersions []string `json:"reported_versions,omitempty"`
-	Error            string   `json:"error,omitempty"`
+	// CurrentProvenance is populated when the installed row comes from a
+	// reviewed private bootstrap admission rather than a public catalog release.
+	CurrentProvenance *domain.PrivateProvenance `json:"current_provenance,omitempty"`
+	// PrivateOperation summarizes an active/owning private bootstrap operation.
+	PrivateOperation *domain.PrivateOperationInfo `json:"private_operation,omitempty"`
+	Error            string                       `json:"error,omitempty"`
 }
 
 type candidate struct {
@@ -324,7 +329,11 @@ func (s *Service) info(ctx context.Context, row *domain.InstalledExtension) Upda
 	in := UpdateInfo{
 		ExtensionID: row.ExtensionID, Name: cur.Name, RepoURL: row.RepoURL, CurrentVersion: row.Version,
 		CurrentRef: row.RepoRef, CurrentCommit: row.CommitSHA, NewCapabilities: []string{}, PreviousVersion: row.PreviousVersion,
-		CanRollback: row.PreviousVersion != "",
+		CanRollback: row.PreviousVersion != "" && !row.HasPrivateAdmissionPin(),
+		Pending:     row.PrivatePending, CurrentProvenance: row.PrivateProvenance,
+	}
+	if row.HasPrivateAdmissionPin() {
+		return in
 	}
 	token, err := s.Repo.GetToken(ctx, row.ExtensionID)
 	if err != nil {
@@ -423,6 +432,9 @@ func (s *Service) update(ctx context.Context, actor *uuid.UUID, id, consentSHA s
 	if err != nil {
 		return nil, err
 	}
+	if row.HasPrivateAdmissionPin() {
+		return nil, apierror.Conflict("the extension is pinned by a private admission; repository updates are refused")
+	}
 	token, err := s.Repo.GetToken(ctx, id)
 	if err != nil {
 		return nil, err
@@ -499,6 +511,9 @@ func (s *Service) Rollback(ctx context.Context, actor *uuid.UUID, id string) (*d
 	if err != nil {
 		return nil, err
 	}
+	if row.HasPrivateAdmissionPin() {
+		return nil, apierror.Conflict("the extension is pinned by a private admission; repository rollback is refused")
+	}
 	if err := s.Repo.Rollback(ctx, id); err != nil {
 		return nil, err
 	}
@@ -513,7 +528,7 @@ func (s *Service) Rollback(ctx context.Context, actor *uuid.UUID, id string) (*d
 func (s *Service) AutoUpdateOnce(ctx context.Context) {
 	cfg, err := s.Policy.GetConfig(ctx)
 	if err != nil {
-		log.Printf("[extensions] auto-update: read config: %v", err)
+		slog.Error("extension auto-update read config failed", "error", err)
 		return
 	}
 	if cfg == nil || !cfg.AutoUpdate {
@@ -522,7 +537,7 @@ func (s *Service) AutoUpdateOnce(ctx context.Context) {
 	res, err := s.updateAll(ctx, nil, true)
 	if err != nil {
 		// Independent of the catalog pass below.
-		log.Printf("[extensions] auto-update: %v", err)
+		slog.Error("extension auto-update repo pass failed", "error", err)
 	}
 	logAutoResults(res)
 	if s.CatalogUpdate == nil {
@@ -530,7 +545,7 @@ func (s *Service) AutoUpdateOnce(ctx context.Context) {
 	}
 	cres, cerr := s.CatalogUpdate(ctx)
 	if cerr != nil {
-		log.Printf("[extensions] auto-update catalog: %v", cerr)
+		slog.Error("extension auto-update catalog pass failed", "error", cerr)
 	}
 	logAutoResults(cres)
 }
@@ -538,7 +553,7 @@ func (s *Service) AutoUpdateOnce(ctx context.Context) {
 func logAutoResults(res []UpdateResult) {
 	for _, r := range res {
 		if r.Error != "" {
-			log.Printf("[extensions] auto-update %s: %s", r.ExtensionID, r.Error)
+			slog.Error("extension auto-update failed", "extension_id", r.ExtensionID, "error", r.Error)
 		}
 	}
 }
@@ -560,6 +575,6 @@ func (s *Service) RunAutoUpdate(ctx context.Context, interval time.Duration) {
 func (s *Service) journal(ctx context.Context, actor *uuid.UUID, extID, action string, details map[string]any) {
 	raw, _ := json.Marshal(details)
 	if err := s.Policy.AppendJournal(ctx, &domain.InstanceExtensionJournalEntry{ActorID: actor, ExtensionID: extID, Action: action, Details: raw}); err != nil {
-		log.Printf("[extensions] journal %s %s: %v", action, extID, err)
+		slog.Warn("extension journal append failed", "action", action, "extension_id", extID, "error", err)
 	}
 }

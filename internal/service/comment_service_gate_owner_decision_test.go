@@ -19,24 +19,24 @@ import (
 
 type gateDecisionEnv struct {
 	triageTestEnv
-	taskID        uuid.UUID
-	ownerID       uuid.UUID
-	coordinatorID uuid.UUID
-	leadID        uuid.UUID
-	userID        uuid.UUID
-	markerID      uuid.UUID
+	taskID   uuid.UUID
+	ownerID  uuid.UUID
+	billID   uuid.UUID
+	leadID   uuid.UUID
+	userID   uuid.UUID
+	markerID uuid.UUID
 }
 
 func setupGateDecisionEnv(t *testing.T) gateDecisionEnv {
 	t.Helper()
 	agents := NewMockAgentService()
 	env := setupTriageEnvWithOptions(t, true, WithCommentAgentService(agents))
-	e := gateDecisionEnv{triageTestEnv: env, ownerID: uuid.New(), coordinatorID: uuid.New(), leadID: uuid.New(), userID: uuid.New()}
+	e := gateDecisionEnv{triageTestEnv: env, ownerID: uuid.New(), billID: uuid.New(), leadID: uuid.New(), userID: uuid.New()}
 	agents.AddAgent(env.wsID, &domain.Agent{ID: e.ownerID, WorkspaceID: env.wsID, Slug: "crm-lane"})
-	agents.AddAgent(env.wsID, &domain.Agent{ID: e.coordinatorID, WorkspaceID: env.wsID, Slug: "coordinator"})
+	agents.AddAgent(env.wsID, &domain.Agent{ID: e.billID, WorkspaceID: env.wsID, Slug: "bill"})
 	agents.AddAgent(env.wsID, &domain.Agent{ID: e.leadID, WorkspaceID: env.wsID, Slug: "some-lead"})
 	e.taskID = env.seedGatedTask(env.inProgressID)
-	e.markerID = e.add(e.ownerID, domain.ActorTypeAgent, "❓ **Blocking @coordinator**: спам или клиент?", -3*time.Hour)
+	e.markerID = e.add(e.ownerID, domain.ActorTypeAgent, "❓ **Blocking @bill**: спам или клиент?", -3*time.Hour)
 	return e
 }
 
@@ -48,7 +48,7 @@ func (e gateDecisionEnv) add(author uuid.UUID, at domain.ActorType, body string,
 
 func TestGateDecision_AddresseeAnswer_IsPendingForOwner(t *testing.T) {
 	e := setupGateDecisionEnv(t)
-	did := e.add(e.coordinatorID, domain.ActorTypeAgent, "Это спам, отменяем карточку.", -2*time.Hour)
+	did := e.add(e.billID, domain.ActorTypeAgent, "Это спам, отменяем карточку.", -2*time.Hour)
 	info, err := e.svc.GetHumanGateOwner(context.Background(), e.taskID)
 	require.NoError(t, err)
 	assert.True(t, info.DecisionPending)
@@ -63,10 +63,10 @@ func TestGateDecision_NegativeControls(t *testing.T) {
 	cases := map[string]func(e gateDecisionEnv){
 		"lead who was not asked": func(e gateDecisionEnv) { e.add(e.leadID, domain.ActorTypeAgent, "resolved, спам", -2*time.Hour) },
 		"quote only": func(e gateDecisionEnv) {
-			e.add(e.coordinatorID, domain.ActorTypeAgent, "> это спам, отменяем", -2*time.Hour)
+			e.add(e.billID, domain.ActorTypeAgent, "> это спам, отменяем", -2*time.Hour)
 		},
 		"service comment": func(e gateDecisionEnv) {
-			e.add(e.coordinatorID, domain.ActorTypeAgent, "[balancer] спам, отменяем", -2*time.Hour)
+			e.add(e.billID, domain.ActorTypeAgent, "[balancer] спам, отменяем", -2*time.Hour)
 		},
 		"owner's own comment": func(e gateDecisionEnv) {
 			e.add(e.ownerID, domain.ActorTypeAgent, "Это спам, отменяем.", -2*time.Hour)
@@ -74,12 +74,10 @@ func TestGateDecision_NegativeControls(t *testing.T) {
 		"system comment": func(e gateDecisionEnv) {
 			e.add(uuid.Nil, domain.ActorTypeSystem, "Это спам, отменяем.", -2*time.Hour)
 		},
-		"decision older than marker": func(e gateDecisionEnv) {
-			e.add(e.coordinatorID, domain.ActorTypeAgent, "Это спам.", -4*time.Hour)
-		},
+		"decision older than marker": func(e gateDecisionEnv) { e.add(e.billID, domain.ActorTypeAgent, "Это спам.", -4*time.Hour) },
 		"answer then concurrent new marker": func(e gateDecisionEnv) {
-			e.add(e.coordinatorID, domain.ActorTypeAgent, "Это спам.", -2*time.Hour)
-			e.add(e.ownerID, domain.ActorTypeAgent, "❓ **Blocking @coordinator**: а точно?", -1*time.Hour)
+			e.add(e.billID, domain.ActorTypeAgent, "Это спам.", -2*time.Hour)
+			e.add(e.ownerID, domain.ActorTypeAgent, "❓ **Blocking @bill**: а точно?", -1*time.Hour)
 		},
 	}
 	for name, seed := range cases {
@@ -97,20 +95,20 @@ func TestGateDecision_NegativeControls(t *testing.T) {
 func TestGateDecision_HumanMustBeTheNamedAddressee(t *testing.T) {
 	agents := NewMockAgentService()
 	env := setupTriageEnvWithOptions(t, true, WithCommentAgentService(agents))
-	alex, _ := env.userRepo.GetByUsername(context.Background(), env.wsID, "alex")
-	require.NotNil(t, alex)
+	owner := &domain.User{ID: uuid.New(), Username: "owner", Name: "Workspace Owner"}
+	env.userRepo.AddUser(env.wsID, owner)
 	stranger := uuid.New()
 	env.userRepo.AddUser(env.wsID, &domain.User{ID: stranger, Username: "maria", Name: "Maria"})
 	e := gateDecisionEnv{triageTestEnv: env, ownerID: uuid.New()}
 	e.taskID = env.seedGatedTask(env.inProgressID)
-	e.add(e.ownerID, domain.ActorTypeAgent, "❓ **Blocking @alex**: спам или клиент?", -3*time.Hour)
+	e.add(e.ownerID, domain.ActorTypeAgent, "❓ **Blocking @owner**: спам или клиент?", -3*time.Hour)
 
 	e.add(stranger, domain.ActorTypeUser, "Это спам, отменяем.", -2*time.Hour)
 	info, err := e.svc.GetHumanGateOwner(context.Background(), e.taskID)
 	require.NoError(t, err)
 	assert.False(t, info.DecisionPending, "a human the marker does not name must not count")
 
-	did := e.add(alex.ID, domain.ActorTypeUser, "Спам, отменяем.", -1*time.Hour)
+	did := e.add(owner.ID, domain.ActorTypeUser, "Спам, отменяем.", -1*time.Hour)
 	info, err = e.svc.GetHumanGateOwner(context.Background(), e.taskID)
 	require.NoError(t, err)
 	require.True(t, info.DecisionPending)
@@ -119,8 +117,8 @@ func TestGateDecision_HumanMustBeTheNamedAddressee(t *testing.T) {
 
 func TestGateDecision_RepeatMapsToNewestDecisionOnly(t *testing.T) {
 	e := setupGateDecisionEnv(t)
-	e.add(e.coordinatorID, domain.ActorTypeAgent, "Это спам.", -2*time.Hour)
-	second := e.add(e.coordinatorID, domain.ActorTypeAgent, "Подтверждаю: спам.", -1*time.Hour)
+	e.add(e.billID, domain.ActorTypeAgent, "Это спам.", -2*time.Hour)
+	second := e.add(e.billID, domain.ActorTypeAgent, "Подтверждаю: спам.", -1*time.Hour)
 	info, err := e.svc.GetHumanGateOwner(context.Background(), e.taskID)
 	require.NoError(t, err)
 	require.NotNil(t, info.DecisionCommentID)
@@ -222,12 +220,12 @@ func TestRecordGateOwnerDelivery_WithoutMention_AndHonestWhenNotAssignee(t *test
 	repo := NewMockCommentDeliveryOutcomeRepository()
 	agents := NewMockAgentService()
 	env := setupTriageEnvWithOptions(t, true, WithCommentAgentService(agents), WithCommentDeliveryOutcomeRepo(repo))
-	e := gateDecisionEnv{triageTestEnv: env, ownerID: uuid.New(), coordinatorID: uuid.New()}
+	e := gateDecisionEnv{triageTestEnv: env, ownerID: uuid.New(), billID: uuid.New()}
 	agents.AddAgent(env.wsID, &domain.Agent{ID: e.ownerID, WorkspaceID: env.wsID, Slug: "crm-lane"})
-	agents.AddAgent(env.wsID, &domain.Agent{ID: e.coordinatorID, WorkspaceID: env.wsID, Slug: "coordinator"})
+	agents.AddAgent(env.wsID, &domain.Agent{ID: e.billID, WorkspaceID: env.wsID, Slug: "bill"})
 	e.taskID = env.seedGatedTask(env.inProgressID)
-	e.add(e.ownerID, domain.ActorTypeAgent, "❓ **Blocking @coordinator**: спам или клиент?", -3*time.Hour)
-	did := e.add(e.coordinatorID, domain.ActorTypeAgent, "Это спам, отменяем.", -2*time.Hour) // no @mention of the owner
+	e.add(e.ownerID, domain.ActorTypeAgent, "❓ **Blocking @bill**: спам или клиент?", -3*time.Hour)
+	did := e.add(e.billID, domain.ActorTypeAgent, "Это спам, отменяем.", -2*time.Hour) // no @mention of the owner
 	task := env.taskRepo.items[e.taskID]
 	ctx := context.Background()
 	answer := env.commentRepo.items[did]
@@ -248,8 +246,8 @@ func TestRecordGateOwnerDelivery_WithoutMention_AndHonestWhenNotAssignee(t *test
 	// owner is not the assignee: reported as not reached, never as delivered
 	other := uuid.New()
 	e.taskID = env.seedGatedTask(env.inProgressID)
-	e.add(e.ownerID, domain.ActorTypeAgent, "❓ **Blocking @coordinator**: спам или клиент?", -3*time.Hour)
-	did2 := e.add(e.coordinatorID, domain.ActorTypeAgent, "Это спам.", -2*time.Hour)
+	e.add(e.ownerID, domain.ActorTypeAgent, "❓ **Blocking @bill**: спам или клиент?", -3*time.Hour)
+	did2 := e.add(e.billID, domain.ActorTypeAgent, "Это спам.", -2*time.Hour)
 	task2 := env.taskRepo.items[e.taskID]
 	task2.AssigneeType, task2.AssigneeID = domain.AssigneeTypeAgent, &other
 	env.svc.recordGateOwnerDelivery(ctx, env.commentRepo.items[did2], task2)
@@ -260,7 +258,7 @@ func TestRecordGateOwnerDelivery_WithoutMention_AndHonestWhenNotAssignee(t *test
 
 func TestGateDecision_NonWakingNoteIsNeverAnAnswer(t *testing.T) {
 	e := setupGateDecisionEnv(t)
-	id := e.add(e.coordinatorID, domain.ActorTypeAgent, "Это спам, отменяем карточку.", -2*time.Hour)
+	id := e.add(e.billID, domain.ActorTypeAgent, "Это спам, отменяем карточку.", -2*time.Hour)
 	e.commentRepo.items[id].Metadata = json.RawMessage(`{"wakes":false}`)
 	info, err := e.svc.GetHumanGateOwner(context.Background(), e.taskID)
 	require.NoError(t, err)
@@ -274,25 +272,25 @@ func TestGateDecision_NonWakingNoteIsNeverAnAnswer(t *testing.T) {
 }
 
 // A marker slug that names a workspace agent is an agent address; a same-named human login
-// must not count as its addressee (same rule as firstResolvedUserSlug: developer-three, developer-four).
+// must not count as its addressee (same rule as firstResolvedUserSlug: hugh, ralph).
 func TestGateDecision_SameNamedHumanIsNotTheAgentAddressee(t *testing.T) {
 	agents := NewMockAgentService()
 	env := setupTriageEnvWithOptions(t, true, WithCommentAgentService(agents))
 	human := uuid.New()
-	env.userRepo.AddUser(env.wsID, &domain.User{ID: human, Username: "developer-three", Name: "Developer Three"})
+	env.userRepo.AddUser(env.wsID, &domain.User{ID: human, Username: "hugh", Name: "Hugh"})
 	e := gateDecisionEnv{triageTestEnv: env, ownerID: uuid.New()}
 	e.taskID = env.seedGatedTask(env.inProgressID)
-	e.add(e.ownerID, domain.ActorTypeAgent, "❓ **Blocking @developer-three**: спам или клиент?", -3*time.Hour)
+	e.add(e.ownerID, domain.ActorTypeAgent, "❓ **Blocking @hugh**: спам или клиент?", -3*time.Hour)
 	did := e.add(human, domain.ActorTypeUser, "Спам, отменяем.", -2*time.Hour)
 
-	// no agent called developer-three: the human login is the addressee (positive control)
+	// no agent called hugh: the human login is the addressee (positive control)
 	info, err := e.svc.GetHumanGateOwner(context.Background(), e.taskID)
 	require.NoError(t, err)
 	require.True(t, info.DecisionPending)
 	assert.Equal(t, did, *info.DecisionCommentID)
 
-	// an agent slug developer-three now exists: the marker addresses the agent, the human no longer counts
-	agents.AddAgent(env.wsID, &domain.Agent{ID: uuid.New(), WorkspaceID: env.wsID, Slug: "developer-three"})
+	// an agent slug hugh now exists: the marker addresses the agent, the human no longer counts
+	agents.AddAgent(env.wsID, &domain.Agent{ID: uuid.New(), WorkspaceID: env.wsID, Slug: "hugh"})
 	info, err = e.svc.GetHumanGateOwner(context.Background(), e.taskID)
 	require.NoError(t, err)
 	assert.False(t, info.DecisionPending)
@@ -302,13 +300,13 @@ func TestRecordGateOwnerDelivery_ScheduledCard_OnlyTheLiveDecisionToTheAssignee(
 	repo := NewMockCommentDeliveryOutcomeRepository()
 	agents := NewMockAgentService()
 	env := setupTriageEnvWithOptions(t, true, WithCommentAgentService(agents), WithCommentDeliveryOutcomeRepo(repo))
-	e := gateDecisionEnv{triageTestEnv: env, ownerID: uuid.New(), coordinatorID: uuid.New()}
+	e := gateDecisionEnv{triageTestEnv: env, ownerID: uuid.New(), billID: uuid.New()}
 	agents.AddAgent(env.wsID, &domain.Agent{ID: e.ownerID, WorkspaceID: env.wsID, Slug: "crm-lane"})
-	agents.AddAgent(env.wsID, &domain.Agent{ID: e.coordinatorID, WorkspaceID: env.wsID, Slug: "coordinator"})
+	agents.AddAgent(env.wsID, &domain.Agent{ID: e.billID, WorkspaceID: env.wsID, Slug: "bill"})
 	e.taskID = env.seedGatedTask(env.inProgressID)
-	e.add(e.ownerID, domain.ActorTypeAgent, "❓ **Blocking @coordinator**: спам или клиент?", -3*time.Hour)
-	old := e.add(e.coordinatorID, domain.ActorTypeAgent, "Это спам.", -2*time.Hour)
-	live := e.add(e.coordinatorID, domain.ActorTypeAgent, "Подтверждаю: спам, отменяем.", -1*time.Hour)
+	e.add(e.ownerID, domain.ActorTypeAgent, "❓ **Blocking @bill**: спам или клиент?", -3*time.Hour)
+	old := e.add(e.billID, domain.ActorTypeAgent, "Это спам.", -2*time.Hour)
+	live := e.add(e.billID, domain.ActorTypeAgent, "Подтверждаю: спам, отменяем.", -1*time.Hour)
 	ctx := context.Background()
 
 	task := env.taskRepo.items[e.taskID]
@@ -338,7 +336,7 @@ func TestRecordGateOwnerDelivery_ScheduledCard_OnlyTheLiveDecisionToTheAssignee(
 	other := uuid.New()
 	task.AssigneeID = &other
 	e.taskID = task.ID
-	live2 := e.add(e.coordinatorID, domain.ActorTypeAgent, "Всё же клиент, продолжаем.", -30*time.Minute)
+	live2 := e.add(e.billID, domain.ActorTypeAgent, "Всё же клиент, продолжаем.", -30*time.Minute)
 	env.svc.recordGateOwnerDelivery(ctx, env.commentRepo.items[live2], task)
 	rows, _ = repo.ListByCommentIDs(ctx, []uuid.UUID{live2})
 	require.Len(t, rows[live2], 1)
@@ -351,10 +349,10 @@ func TestGateDecision_AgentLookupError_FailsClosedForSameNamedHuman(t *testing.T
 	agents := NewMockAgentService()
 	env := setupTriageEnvWithOptions(t, true, WithCommentAgentService(agents))
 	human := uuid.New()
-	env.userRepo.AddUser(env.wsID, &domain.User{ID: human, Username: "developer-three", Name: "Developer Three"})
+	env.userRepo.AddUser(env.wsID, &domain.User{ID: human, Username: "hugh", Name: "Hugh"})
 	e := gateDecisionEnv{triageTestEnv: env, ownerID: uuid.New()}
 	e.taskID = env.seedGatedTask(env.inProgressID)
-	e.add(e.ownerID, domain.ActorTypeAgent, "❓ **Blocking @developer-three**: спам или клиент?", -3*time.Hour)
+	e.add(e.ownerID, domain.ActorTypeAgent, "❓ **Blocking @hugh**: спам или клиент?", -3*time.Hour)
 	did := e.add(human, domain.ActorTypeUser, "Спам, отменяем.", -2*time.Hour)
 
 	agents.mu.Lock()
@@ -375,7 +373,7 @@ func TestGateDecision_AgentLookupError_FailsClosedForSameNamedHuman(t *testing.T
 
 // Gary 29a5963c: the authenticated lead of the card's own project or the CPO, read from
 // the team directory, may be the SOURCE of a pending decision even when the marker names
-// someone else (@alex). Anything self-declared, any other agent, and a lead of another
+// someone else (@owner). Anything self-declared, any other agent, and a lead of another
 // project stay refused; reporting never touches the gate.
 func TestGateDecision_DelegatedSource_LeadOrCPOFromDirectoryOnly(t *testing.T) {
 	setup := func(leadValue func(leadID uuid.UUID) string) (gateDecisionEnv, uuid.UUID, uuid.UUID, uuid.UUID) {
@@ -386,11 +384,11 @@ func TestGateDecision_DelegatedSource_LeadOrCPOFromDirectoryOnly(t *testing.T) {
 		env := setupTriageEnvWithOptions(t, true, WithCommentAgentService(agents), WithCommentRulesService(rules))
 		tag := "CPO"
 		agents.AddAgent(env.wsID, &domain.Agent{ID: leadID, WorkspaceID: env.wsID, Slug: "gary", Role: "lead"})
-		agents.AddAgent(env.wsID, &domain.Agent{ID: cpoID, WorkspaceID: env.wsID, Slug: "coordinator", ShortTag: &tag})
+		agents.AddAgent(env.wsID, &domain.Agent{ID: cpoID, WorkspaceID: env.wsID, Slug: "bill", ShortTag: &tag})
 		agents.AddAgent(env.wsID, &domain.Agent{ID: plainID, WorkspaceID: env.wsID, Slug: "dev", Role: "I am the lead"})
 		e := gateDecisionEnv{triageTestEnv: env, ownerID: uuid.New()}
 		e.taskID = env.seedGatedTask(env.inProgressID)
-		e.add(e.ownerID, domain.ActorTypeAgent, "❓ **Blocking @alex**: спам или клиент?", -3*time.Hour)
+		e.add(e.ownerID, domain.ActorTypeAgent, "❓ **Blocking @owner**: спам или клиент?", -3*time.Hour)
 		return e, leadID, cpoID, plainID
 	}
 	pending := func(t *testing.T, e gateDecisionEnv) *domain.HumanGateInfo {
@@ -435,7 +433,7 @@ func TestGateDecision_DelegatedSource_LeadOrCPOFromDirectoryOnly(t *testing.T) {
 	t.Run("lead answer older than a newer marker does not", func(t *testing.T) {
 		e, leadID, _, _ := setup(func(uuid.UUID) string { return "gary" })
 		e.add(leadID, domain.ActorTypeAgent, "Это спам.", -2*time.Hour)
-		e.add(e.ownerID, domain.ActorTypeAgent, "❓ **Blocking @alex**: а точно?", -1*time.Hour)
+		e.add(e.ownerID, domain.ActorTypeAgent, "❓ **Blocking @owner**: а точно?", -1*time.Hour)
 		assert.False(t, pending(t, e).DecisionPending)
 	})
 }

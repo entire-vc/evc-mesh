@@ -11,7 +11,7 @@ type: spec
 tags:
   - contenthub
   - "mesh docs"
-source: https://mesh.entire.host/d/abc
+source: https://mesh.example.invalid/d/abc
 ---
 
 # PRD
@@ -36,7 +36,7 @@ describe("splitFrontmatter", () => {
     ]);
     expect(byKey.created).toBe("2026-10-01T17:50+03:00");
     expect(byKey.tags).toEqual(["contenthub", "mesh docs"]);
-    expect(byKey.source).toBe("https://mesh.entire.host/d/abc");
+    expect(byKey.source).toBe("https://mesh.example.invalid/d/abc");
   });
 
   it("reads a flow list", () => {

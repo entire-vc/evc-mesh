@@ -81,7 +81,7 @@ function PeriodPicker({ value, onChange, st, compact }: { value: StatsPeriod; on
               {presetLabel(p, st)}
             </option>
           ))}
-          <option value="custom">{typeof value === "string" ? st("period.pick", "Pick…") : periodParam(value).replace("..", " – ")}</option>
+          <option value="custom">{typeof value === "string" ? st("period.pick", "Pick…") : periodParam(value).split("..").join(" – ")}</option>
         </Pick>
         {custom && <>
           <input type="date" aria-label={st("period.from", "From")} className="h-9 rounded-full border border-border bg-background px-2 text-sm" value={from} max={to} onChange={(e) => { setFrom(e.target.value); apply(e.target.value, to); }} />

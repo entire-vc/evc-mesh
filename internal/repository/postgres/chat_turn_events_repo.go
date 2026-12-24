@@ -13,156 +13,75 @@ import (
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
 // Runner protocol §6 / §11 limits and defaults.
 const (
-	ChatMaxBatchEvents    = 200
-	ChatMaxBatchBytes     = 256 << 10
-	ChatMessageBodyCap    = 256 << 10
-	ChatToolLabelRunes    = 120
-	ChatDefaultOfflineTTL = 24 * time.Hour
+	ChatMaxBatchEvents    = repository.ChatMaxBatchEvents
+	ChatMaxBatchBytes     = repository.ChatMaxBatchBytes
+	ChatMessageBodyCap    = repository.ChatMessageBodyCap
+	ChatToolLabelRunes    = repository.ChatToolLabelRunes
+	ChatDefaultOfflineTTL = repository.ChatDefaultOfflineTTL
 )
 
 // Turn states (protocol §3).
 const (
-	ChatTurnQueued    = "queued"
-	ChatTurnClaimed   = "claimed"
-	ChatTurnStreaming = "streaming"
-	ChatTurnDone      = "done"
-	ChatTurnFailed    = "failed"
-	ChatTurnCancelled = "cancelled"
-	ChatTurnExpired   = "expired"
+	ChatTurnQueued    = repository.ChatTurnQueued
+	ChatTurnClaimed   = repository.ChatTurnClaimed
+	ChatTurnStreaming = repository.ChatTurnStreaming
+	ChatTurnDone      = repository.ChatTurnDone
+	ChatTurnFailed    = repository.ChatTurnFailed
+	ChatTurnCancelled = repository.ChatTurnCancelled
+	ChatTurnExpired   = repository.ChatTurnExpired
 )
 
 // Event types a runner sends.
 const (
-	ChatEvSession    = "session"
-	ChatEvTextDelta  = "text_delta"
-	ChatEvToolStatus = "tool_status"
-	ChatEvUsage      = "usage"
-	ChatEvFinal      = "final"
-	ChatEvError      = "error"
+	ChatEvSession    = repository.ChatEvSession
+	ChatEvTextDelta  = repository.ChatEvTextDelta
+	ChatEvToolStatus = repository.ChatEvToolStatus
+	ChatEvUsage      = repository.ChatEvUsage
+	ChatEvFinal      = repository.ChatEvFinal
+	ChatEvError      = repository.ChatEvError
 )
 
 // ChatTurnEvent is one entry of a runner batch. Fields are shared across types.
-type ChatTurnEvent struct {
-	Seq  int    `json:"seq"`
-	Type string `json:"type"`
-
-	// session
-	SessionID string `json:"session_id"`
-	Harness   string `json:"harness"`
-	Profile   string `json:"profile"`
-
-	// text_delta, final (full reply)
-	Text *string `json:"text"`
-
-	// tool_status
-	ToolCallID string `json:"tool_call_id"`
-	Label      string `json:"label"`
-	Status     string `json:"status"`
-
-	// usage, final
-	TokensIn  *int           `json:"tokens_in"`
-	TokensOut *int           `json:"tokens_out"`
-	CostUSD   *float64       `json:"cost_usd"`
-	Model     string         `json:"model"`
-	Usage     *ChatTurnUsage `json:"usage"`
-
-	// final
-	StopReason string `json:"stop_reason"`
-
-	// error
-	Code      string `json:"code"`
-	Message   string `json:"message"`
-	Retryable bool   `json:"retryable"`
-}
+type ChatTurnEvent = repository.ChatTurnEvent
 
 // ChatTurnUsage is the usage object a final event may carry.
-type ChatTurnUsage struct {
-	TokensIn  *int     `json:"tokens_in"`
-	TokensOut *int     `json:"tokens_out"`
-	CostUSD   *float64 `json:"cost_usd"`
-	Model     string   `json:"model"`
-}
+type ChatTurnUsage = repository.ChatTurnUsage
 
 // ChatEventsInput is one authenticated runner call.
-type ChatEventsInput struct {
-	TurnID      uuid.UUID
-	RunnerID    uuid.UUID
-	ServesAgent func(agentID uuid.UUID) bool
-	ClaimToken  string
-	Events      []ChatTurnEvent
-}
+type ChatEventsInput = repository.ChatEventsInput
 
 // ChatIgnoredEvent is an event that was acknowledged but not applied.
-type ChatIgnoredEvent struct {
-	Seq    int    `json:"seq"`
-	Reason string `json:"reason"`
-}
+type ChatIgnoredEvent = repository.ChatIgnoredEvent
 
 // ChatEventsResult is the 200 body of the events endpoint.
-type ChatEventsResult struct {
-	AppliedSeq      int                `json:"applied_seq"`
-	State           string             `json:"state"`
-	CancelRequested bool               `json:"cancel_requested"`
-	LeaseUntil      *time.Time         `json:"lease_until"`
-	ExecutionEpoch  int64              `json:"execution_epoch"`
-	Ignored         []ChatIgnoredEvent `json:"ignored"`
-}
+type ChatEventsResult = repository.ChatEventsResult
 
 // ChatMessageRow is the agent message as the WS payload needs it.
-type ChatMessageRow struct {
-	ID        uuid.UUID  `db:"id"`
-	ThreadID  uuid.UUID  `db:"thread_id"`
-	Role      string     `db:"role"`
-	Body      string     `db:"body"`
-	Status    string     `db:"status"`
-	Truncated bool       `db:"truncated"`
-	TurnID    *uuid.UUID `db:"turn_id"`
-	ErrorCode *string    `db:"error_code"`
-	CreatedAt time.Time  `db:"created_at"`
-}
+type ChatMessageRow = repository.ChatMessageRow
 
 // ChatToolEffect is one stored tool line to push to the owner.
-type ChatToolEffect struct{ Kind, Label string }
+type ChatToolEffect = repository.ChatToolEffect
 
 // ChatStateEffect is one turn state the owner must hear about.
-type ChatStateEffect struct {
-	State     string
-	ErrorCode *string
-}
+type ChatStateEffect = repository.ChatStateEffect
 
 // ChatEventEffects is what a committed batch obliges the service to publish.
 // The repository never touches WS: it only says what became true.
-type ChatEventEffects struct {
-	WorkspaceID uuid.UUID
-	ProjectID   uuid.UUID
-	ThreadID    uuid.UUID
-	OwnerID     uuid.UUID
-	TurnID      uuid.UUID
-
-	// Created is set when this batch inserted the agent message.
-	Created *ChatMessageRow
-	// Deltas are the stored text fragments, in order, and DeltaOffset the code
-	// points the body held before the first of them.
-	Deltas      []string
-	DeltaOffset int
-	// Tools are the stored tool lines, in order.
-	Tools []ChatToolEffect
-	// Terminal is set when the batch ended the turn; Message is the message row
-	// as it stands after the batch (nil when nothing about it changed).
-	Terminal *ChatStateEffect
-	Message  *ChatMessageRow
-}
+type ChatEventEffects = repository.ChatEventEffects
 
 // ChatTurnEventsRepo applies runner event batches and ends overdue turns.
 type ChatTurnEventsRepo struct {
 	db  *sqlx.DB
 	now func() time.Time
 }
+
+var _ repository.ChatTurnEventsRepository = (*ChatTurnEventsRepo)(nil)
 
 func NewChatTurnEventsRepo(db *sqlx.DB) *ChatTurnEventsRepo {
 	return &ChatTurnEventsRepo{db: db, now: time.Now}
@@ -207,7 +126,7 @@ func isTerminalChatState(s string) bool {
 // ApplyEvents is POST /runner/chat/turns/:id/events. The order of checks is the
 // protocol's: turn visible to this runner -> claim holder -> claim token ->
 // idempotent replay -> turn state -> payload (gap).
-func (r *ChatTurnEventsRepo) ApplyEvents(ctx context.Context, in ChatEventsInput) (*ChatEventsResult, *ChatEventEffects, error) {
+func (r *ChatTurnEventsRepo) ApplyEvents(ctx context.Context, in ChatEventsInput) (outRes *ChatEventsResult, outFx *ChatEventEffects, retErr error) {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return nil, nil, err

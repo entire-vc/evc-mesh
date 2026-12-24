@@ -1,6 +1,6 @@
 # Scenario: Board — drag between columns and search filter
 
-**Feature:** Board drag-and-drop (status change) + toolbar search filter
+**Feature:** Board drag-and-drop (status change) + legacy saved text filter
 **Scenario ID:** board-drag-filter
 **Owner:** Hugh
 **Created:** 2026-09-25
@@ -37,8 +37,9 @@ and `data-testid="task-card"` / `data-task-id` in `web/src/pages/board.tsx`
    `web/perf/counters.spec.ts`'s `board.drag` measurement already proved
    reliable against dnd-kit's `PointerSensor`/`closestCorners` on this exact
    page.
-3. The toolbar search box (`placeholder="Search tasks..."`) is filled with the
-   task's unique run-tag, then cleared again.
+3. Create an owned saved board view with `filters.search` equal to the task's
+   unique run-tag, re-read it from the API, then apply it through the project menu.
+   Clear the visible active-search chip. Delete the owned view during cleanup.
 
 ## Then
 
@@ -54,11 +55,31 @@ and `data-testid="task-card"` / `data-task-id` in `web/src/pages/board.tsx`
   would also satisfy.
 - **Filter, behavioral:** before filtering, the board shows more than one
   card (both owned tasks are visible before search — otherwise a search that
-  "returns everything" could pass by accident). After typing the run-tag,
+  "returns everything" could pass by accident). After applying the saved view,
   the board shows **exactly one** card, and its `data-task-id` is the
   throwaway task's — not `toBeVisible()` on a card already there, and not a
   bare "count went down".
-- After clearing the search box, the visible card count returns to exactly
+- There is one task search in the header and no toolbar search input. The saved
+  query is visible in an active-filter chip with an accessible clear action.
+- Mobile regression (`web/board-e2e/board-toolbar.spec.ts`, HTTP boundary fixture):
+  ru/en at 393×852 and 1440×900, 35 named assignees and a full-title saved search.
+  At the list's scroll end the last complete label is inside the viewport before
+  clicking it, window scroll remains zero, and selecting it leaves exactly the
+  assigned target. Resizing an open mobile panel to 600px high keeps that row
+  reachable; deselecting restores all 39 open cards. Escape restores trigger focus.
+  Applying the long saved search leaves exactly the target, keeps the full-query
+  title/accessible clear action, the clear icon and New Task inside the viewport,
+  and does not widen main. Clicking the clear icon restores the exact original
+  card IDs; New Task still opens its dialog.
+- Assignee label activation regression (the same ru/en and 393/1440 matrix):
+  click the last member's name text, not its checkbox. The popup stays open and
+  exactly the assigned target remains. Select a second name by text, then remove
+  the last name by text: both selections persist independently and the board is
+  empty for the remaining unassigned fixture member. A direct checkbox click is
+  the positive control. Clear restores the exact original IDs. Clicking the type
+  label text also selects it without dismissing the popup. Keyboard selection,
+  Tab out, Escape with trigger focus restored, and an outside click still work.
+- After clearing that chip, the visible card count returns to exactly
   the pre-filter count — proves the filter is reversible state, not a
   one-way navigation.
 - F1 harness, unconditional through the whole scenario: zero failed
@@ -110,7 +131,7 @@ failing `/api/v1/*` calls, resource-timing `responseStatus >= 500`.
 
 Run against a deliberately inverted server-side assertion (`.toBe(sourceStatusId)`
 instead of `targetStatusId`), captured in the closing comment: pipeline
-[#6055, job `authed-e2e` (92675)](https://gitlab.example.invalid/entire-vc/evc-mesh/-/jobs/92675),
+[#6055, job `authed-e2e` (92675)](https://git.example.invalid/entire-vc/evc-mesh/-/jobs/92675),
 **failed** for the expected reason:
 
 ```

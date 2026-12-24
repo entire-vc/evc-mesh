@@ -59,6 +59,17 @@ func (r *TurnCommandRepo) CommitTurn(ctx context.Context, cmd *domain.TurnComman
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if cmd.Kind == domain.TurnOutcomeWait && cmd.Wait != nil &&
+		(cmd.Wait.Kind == domain.TaskWaitResult || cmd.Wait.ResultName != nil || cmd.Wait.ResultHeadSHA != nil ||
+			cmd.Wait.ResultPreviewRef != nil || cmd.Wait.ResultPublisherID != nil) {
+		cmd.Wait.TaskID = cmd.TaskID
+		if validationErr := cmd.Wait.Validate(time.Now()); validationErr != nil {
+			return nil, validationErr
+		}
+		if lockErr := lockResultSource(ctx, tx, cmd); lockErr != nil {
+			return nil, lockErr
+		}
+	}
 
 	var waitScopes map[uuid.UUID]bool
 	if cmd.Kind == domain.TurnOutcomeWait && cmd.Wait != nil && cmd.Wait.Kind == domain.TaskWaitCard {
@@ -98,6 +109,11 @@ func (r *TurnCommandRepo) CommitTurn(ctx context.Context, cmd *domain.TurnComman
 	if err != nil {
 		return nil, err
 	}
+	// The source row is locked already. Use the same fence as other result writes
+	// without upgrading the lock, so dependency inserts can still take KEY SHARE.
+	if fenceErr := checkResultFence(ctx, tx, cmd.Fence, ""); fenceErr != nil {
+		return nil, fenceErr
+	}
 	if task.CheckedOutBy == nil || *task.CheckedOutBy != cmd.AgentID ||
 		task.CheckoutExpires == nil || !task.CheckoutExpires.After(time.Now()) {
 		return nil, apierror.Conflict("the caller does not hold this card's checkout")
@@ -107,6 +123,7 @@ func (r *TurnCommandRepo) CommitTurn(ctx context.Context, cmd *domain.TurnComman
 	outcome := &domain.TurnOutcome{TaskID: cmd.TaskID, AgentID: cmd.AgentID, SessionID: cmd.SessionID,
 		TurnID: cmd.TurnID, Kind: cmd.Kind, Note: cmd.Note}
 	var runtimeState any // nil leaves runtime_state alone in the next/handoff branches below
+	var handoffStatus uuid.UUID
 
 	switch cmd.Kind {
 	case domain.TurnOutcomeWait:
@@ -118,6 +135,11 @@ func (r *TurnCommandRepo) CommitTurn(ctx context.Context, cmd *domain.TurnComman
 		// The id is fixed before the edge is read: the receipt and the edge's
 		// owner both name this wait.
 		w.ID = uuid.New()
+		if w.Kind == domain.TaskWaitResult {
+			if sourceErr := validateResultSource(ctx, tx, task.WorkspaceID, cmd.DenySameWorkspaceTarget, w); sourceErr != nil {
+				return nil, sourceErr
+			}
+		}
 		if w.Kind == domain.TaskWaitCard {
 			err = linkWaitTarget(ctx, tx, task.WorkspaceID, waitScopes, cmd.DenySameWorkspaceTarget, w)
 			if err != nil {
@@ -169,6 +191,9 @@ func (r *TurnCommandRepo) CommitTurn(ctx context.Context, cmd *domain.TurnComman
 		}
 		runtimeState = raw
 	case domain.TurnOutcomeHandoff:
+		if handoffErr := supersedePrechangeOnHandoff(ctx, tx, cmd, task); handoffErr != nil {
+			return nil, handoffErr
+		}
 		if cmd.HandoffTo == nil {
 			return nil, fmt.Errorf("handoff command without an addressee")
 		}
@@ -189,6 +214,13 @@ func (r *TurnCommandRepo) CommitTurn(ctx context.Context, cmd *domain.TurnComman
 		if err != nil {
 			return nil, err
 		}
+		err = tx.GetContext(ctx, &handoffStatus, `SELECT id FROM task_statuses WHERE project_id = $1 AND category = 'todo'
+			ORDER BY position, is_default DESC, id LIMIT 1`, task.ProjectID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, apierror.Unprocessable("the project has no todo status", "add a todo status to the project")
+		} else if err != nil {
+			return nil, err
+		}
 	case domain.TurnOutcomeNext:
 		// The caller is working the card again: a wait it still has here is
 		// over, whether or not the runner resolved it on waking it.
@@ -201,11 +233,7 @@ func (r *TurnCommandRepo) CommitTurn(ctx context.Context, cmd *domain.TurnComman
 		return nil, fmt.Errorf("unsupported turn command %q", cmd.Kind)
 	}
 
-	err = tx.QueryRowxContext(ctx, `
-		INSERT INTO turn_outcomes (task_id, agent_id, session_id, turn_id, kind, wait_id, result_kind, note)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id, created_at`,
-		outcome.TaskID, outcome.AgentID, outcome.SessionID, outcome.TurnID, outcome.Kind, outcome.WaitID,
-		outcome.ResultKind, outcome.Note).Scan(&outcome.ID, &outcome.CreatedAt)
+	err = insertTurnOutcome(ctx, tx, outcome)
 	if err != nil {
 		return nil, err
 	}
@@ -218,11 +246,7 @@ func (r *TurnCommandRepo) CommitTurn(ctx context.Context, cmd *domain.TurnComman
 	if cmd.CommentID != nil {
 		res.CommentID = *cmd.CommentID
 	} else {
-		meta := map[string]any{"typed_outcome": map[string]any{"kind": outcome.Kind, "outcome_id": outcome.ID}}
-		if outcome.WaitID != nil {
-			meta["typed_outcome"].(map[string]any)["wait_id"] = *outcome.WaitID
-		}
-		if res.CommentID, err = insertComment(ctx, tx, cmd.TaskID, cmd.AgentID, domain.ActorTypeAgent, cmd.CommentBody, meta); err != nil {
+		if res.CommentID, err = insertTurnOutcomeComment(ctx, tx, outcome, cmd.CommentBody, make(map[string]any)); err != nil {
 			return nil, err
 		}
 	}
@@ -241,20 +265,7 @@ func (r *TurnCommandRepo) CommitTurn(ctx context.Context, cmd *domain.TurnComman
 		_, err = tx.ExecContext(ctx, `UPDATE tasks SET checkout_expires = GREATEST(checkout_expires, now() + $2::interval),
 			updated_at = now() WHERE id = $1`, cmd.TaskID, fmt.Sprintf("%d seconds", int(NextCheckoutExtension.Seconds())))
 	case domain.TurnOutcomeHandoff:
-		var todo uuid.UUID
-		err = tx.GetContext(ctx, &todo, `SELECT id FROM task_statuses WHERE project_id = $1 AND category = 'todo'
-			ORDER BY position, is_default DESC, id LIMIT 1`, task.ProjectID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, apierror.Unprocessable("the project has no todo status", "add a todo status to the project")
-		} else if err != nil {
-			return nil, err
-		}
-		_, err = tx.ExecContext(ctx, `UPDATE tasks SET assignee_id = $2, assignee_type = 'agent', assigned_by = 'system',
-			status_changed_at = CASE WHEN status_id = $3 THEN status_changed_at ELSE now() END,
-			status_id = $3, completed_at = NULL,
-			checked_out_by = NULL, checkout_token = NULL, checkout_expires = NULL, checkout_acquired_at = NULL,
-			runtime_state = NULL, updated_at = now()
-			WHERE id = $1`, cmd.TaskID, *cmd.HandoffTo, todo)
+		err = updateHandoffTask(ctx, tx, outcome, *cmd.HandoffTo, handoffStatus, nil)
 		res.Released = true
 	}
 	if err != nil {
@@ -265,11 +276,44 @@ func (r *TurnCommandRepo) CommitTurn(ctx context.Context, cmd *domain.TurnComman
 	if err != nil {
 		return nil, err
 	}
+	if receiptErr := recordReceiptTx(ctx, tx, cmd.Receipt, outcome.ID, res); receiptErr != nil {
+		return nil, receiptErr
+	}
 	err = tx.Commit()
 	if err != nil {
 		return nil, err
 	}
 	return res, nil
+}
+
+func insertTurnOutcome(ctx context.Context, tx *sqlx.Tx, outcome *domain.TurnOutcome) error {
+	return tx.QueryRowxContext(ctx, `
+		INSERT INTO turn_outcomes (task_id, agent_id, session_id, turn_id, kind, wait_id, result_kind, note)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id, created_at`,
+		outcome.TaskID, outcome.AgentID, outcome.SessionID, outcome.TurnID, outcome.Kind, outcome.WaitID,
+		outcome.ResultKind, outcome.Note).Scan(&outcome.ID, &outcome.CreatedAt)
+}
+
+func insertTurnOutcomeComment(ctx context.Context, tx *sqlx.Tx, outcome *domain.TurnOutcome, body string, meta map[string]any) (uuid.UUID, error) {
+	typed := map[string]any{"kind": outcome.Kind, "outcome_id": outcome.ID}
+	if outcome.WaitID != nil {
+		typed["wait_id"] = *outcome.WaitID
+	}
+	meta["typed_outcome"] = typed
+	return insertComment(ctx, tx, outcome.TaskID, outcome.AgentID, domain.ActorTypeAgent, body, meta)
+}
+
+// A supplied version fences the lease-free handback to the current assignment.
+func updateHandoffTask(ctx context.Context, tx *sqlx.Tx, outcome *domain.TurnOutcome, owner, todo uuid.UUID, version *int64) error {
+	var newVersion int64
+	return tx.GetContext(ctx, &newVersion, `UPDATE tasks SET assignee_id = $2, assignee_type = 'agent', assigned_by = 'system',
+		status_changed_at = CASE WHEN status_id = $3 THEN status_changed_at ELSE now() END,
+		status_id = $3, completed_at = NULL,
+		checked_out_by = NULL, checkout_token = NULL, checkout_expires = NULL, checkout_acquired_at = NULL,
+		runtime_state = NULL, updated_at = now()
+		WHERE id = $1 AND ($4::bigint IS NULL OR (version = $4 AND assignee_id = $5
+			AND assignee_type = 'agent' AND checked_out_by IS NULL))
+		RETURNING version`, outcome.TaskID, owner, todo, version, outcome.AgentID)
 }
 
 // AddNote writes a comment that wakes nobody (metadata.wakes=false). No
@@ -490,10 +534,11 @@ func declareWaitWithIDTx(ctx context.Context, tx *sqlx.Tx, w *domain.TaskWait) e
 			 event_ref, evidence_source, evidence_why, until_at_offset, evidence_status,
 			 after_sha, after_pipeline_id, after_status, registration, registration_ref,
 			 addressee, question, server_observed,
-			 id, dependency_id, dependency_generation, dependency_owned, criterion)
+			 id, dependency_id, dependency_generation, dependency_owned, criterion,
+			 result_name, result_head_sha, result_preview_ref, result_publisher_id, result_observer_grant_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
 			$18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,
-			$31, $32, $33, $34, $35)
+			$31, $32, $33, $34, $35, $36, $37, $38, $39, $40)
 		RETURNING id, created_at`,
 		w.TaskID, w.AgentID, w.SessionID, w.Kind, w.TargetTaskID, w.TargetCondition,
 		w.VCSLinkID, w.Provider, w.ProjectPath, w.MRIID, w.PipelineID, w.RequiredJobs,
@@ -502,6 +547,7 @@ func declareWaitWithIDTx(ctx context.Context, tx *sqlx.Tx, w *domain.TaskWait) e
 		w.AfterSHA, w.AfterPipelineID, w.AfterStatus, w.Registration, w.RegistrationRef,
 		w.Addressee, w.Question, w.ServerObserved,
 		w.ID, w.DependencyID, w.DependencyGeneration, w.DependencyOwned, w.Criterion,
+		w.ResultName, w.ResultHeadSHA, w.ResultPreviewRef, w.ResultPublisherID, w.ResultObserverGrantID,
 	).Scan(&w.ID, &w.CreatedAt)
 }
 

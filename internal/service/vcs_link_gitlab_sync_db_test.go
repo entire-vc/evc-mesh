@@ -27,9 +27,9 @@ import (
 // Postgres; only the GitLab API (a true external boundary) is faked.
 
 const (
-	syncHeadSHA  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	syncHeadSHA  = "35ef52eb021ff02a0c90c539533bba1b7fc5cebb"
 	syncOtherSHA = "1111111111111111111111111111111111111111"
-	syncMRURL    = "https://git.example.org/example/product/-/merge_requests/4242"
+	syncMRURL    = "https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/1753"
 )
 
 // fakeMREvidence is the GitLab API: answers per "project!iid".
@@ -109,7 +109,7 @@ func (g *gitlabSyncFixture) lateLink(t *testing.T, taskID uuid.UUID, url, iid st
 	meta := `{"status_declared_manually":{"status":"merged","actor_type":"agent"},` +
 		`"implementation_sha":"` + syncHeadSHA + `",` +
 		`"ci_verdict":{"sha":"` + syncHeadSHA + `","status":"success"},` +
-		`"acceptance":{"result":"passed","by":"Reviewer"},` +
+		`"acceptance":{"result":"passed","by":"Bill"},` +
 		`"deployed":{"sha":"` + syncHeadSHA + `","environment":"prod","at":"2026-11-03T10:00:00Z"}}`
 	l := domain.VCSLink{
 		ID: uuid.New(), TaskID: taskID, Provider: domain.VCSProviderGitLab, LinkType: domain.VCSLinkTypePR,
@@ -149,16 +149,16 @@ func assertEvidenceKept(t *testing.T, before, after domain.VCSLink) {
 
 func TestSyncLink_LateLinkWithoutWebhook_FillsHeadAndPipelineOnlyOnTarget(t *testing.T) {
 	g := newGitLabSyncFixture(t)
-	g.src.byRef["example/product!4242"] = mergedEvidence(syncMRURL, syncHeadSHA, &gitlabapi.HeadPipeline{ID: 123, Status: "success", SHA: syncHeadSHA})
+	g.src.byRef["entire-vc/evc-mesh!1753"] = mergedEvidence(syncMRURL, syncHeadSHA, &gitlabapi.HeadPipeline{ID: 26519, Status: "success", SHA: syncHeadSHA})
 
 	taskID := g.task(t, g.f, "late link")
-	target := g.lateLink(t, taskID, syncMRURL, "4242")
+	target := g.lateLink(t, taskID, syncMRURL, "1753")
 	// Same iid elsewhere: another repo on the same task, another card of the
 	// same workspace, the same URL in another workspace.
-	otherRepo := g.lateLink(t, taskID, "https://git.example.org/example/other-product/-/merge_requests/4242", "4242")
-	sibling := g.lateLink(t, g.task(t, g.f, "sibling"), syncMRURL, "4242")
+	otherRepo := g.lateLink(t, taskID, "https://git.example.invalid/entire-vc/evc-spark/-/merge_requests/1753", "1753")
+	sibling := g.lateLink(t, g.task(t, g.f, "sibling"), syncMRURL, "1753")
 	foreign := newRecurringActorTypeFixture(t)
-	foreignLink := g.lateLink(t, g.task(t, foreign, "foreign"), syncMRURL, "4242")
+	foreignLink := g.lateLink(t, g.task(t, foreign, "foreign"), syncMRURL, "1753")
 
 	var statusBefore uuid.UUID
 	require.NoError(t, g.f.db.Get(&statusBefore, `SELECT status_id FROM tasks WHERE id=$1`, taskID))
@@ -173,7 +173,7 @@ func TestSyncLink_LateLinkWithoutWebhook_FillsHeadAndPipelineOnlyOnTarget(t *tes
 	require.NotNil(t, after.PipelineStatus)
 	assert.Equal(t, "success", *after.PipelineStatus)
 	assertEvidenceKept(t, target, after)
-	assert.Equal(t, []string{"example/product!4242"}, g.src.calls, "exactly one GitLab read, for the link's own project and iid")
+	assert.Equal(t, []string{"entire-vc/evc-mesh!1753"}, g.src.calls, "exactly one GitLab read, for the link's own project and iid")
 
 	for _, other := range []domain.VCSLink{otherRepo, sibling, foreignLink} {
 		got := g.get(t, other.ID)
@@ -207,9 +207,9 @@ func TestSyncLink_LateLinkWithoutWebhook_FillsHeadAndPipelineOnlyOnTarget(t *tes
 
 func TestSyncLink_ScopedToTheLinksTask(t *testing.T) {
 	g := newGitLabSyncFixture(t)
-	g.src.byRef["example/product!4242"] = mergedEvidence(syncMRURL, syncHeadSHA, &gitlabapi.HeadPipeline{ID: 123, Status: "success", SHA: syncHeadSHA})
+	g.src.byRef["entire-vc/evc-mesh!1753"] = mergedEvidence(syncMRURL, syncHeadSHA, &gitlabapi.HeadPipeline{ID: 26519, Status: "success", SHA: syncHeadSHA})
 	taskID := g.task(t, g.f, "owner")
-	l := g.lateLink(t, taskID, syncMRURL, "4242")
+	l := g.lateLink(t, taskID, syncMRURL, "1753")
 
 	// A task of another workspace naming this link id.
 	foreign := newRecurringActorTypeFixture(t)
@@ -233,9 +233,9 @@ func TestSyncLink_ScopedToTheLinksTask(t *testing.T) {
 
 func TestSyncLink_PipelineOfAnotherSHAIsNotBound(t *testing.T) {
 	g := newGitLabSyncFixture(t)
-	g.src.byRef["example/product!4242"] = mergedEvidence(syncMRURL, syncHeadSHA, &gitlabapi.HeadPipeline{ID: 122, Status: "success", SHA: syncOtherSHA})
+	g.src.byRef["entire-vc/evc-mesh!1753"] = mergedEvidence(syncMRURL, syncHeadSHA, &gitlabapi.HeadPipeline{ID: 26400, Status: "success", SHA: syncOtherSHA})
 	taskID := g.task(t, g.f, "mismatch")
-	l := g.lateLink(t, taskID, syncMRURL, "4242")
+	l := g.lateLink(t, taskID, syncMRURL, "1753")
 
 	res, err := g.svc.SyncLink(g.ctx, taskID, l.ID)
 	require.NoError(t, err)
@@ -259,7 +259,7 @@ func TestSyncLink_NoConfirmedDataWritesNothing(t *testing.T) {
 		{name: "unknown state", ev: &gitlabapi.MergeRequestEvidence{State: "unknown", SHA: syncHeadSHA, WebURL: syncMRURL, HeadPipeline: &gitlabapi.HeadPipeline{ID: 1, Status: "success", SHA: syncHeadSHA}}, reason: GitLabSyncReasonNotMerged},
 		{name: "merged without sha", ev: &gitlabapi.MergeRequestEvidence{State: "merged", WebURL: syncMRURL}, reason: GitLabSyncReasonNoHeadSHA},
 		{name: "another host", ev: func() *gitlabapi.MergeRequestEvidence {
-			e := mergedEvidence("https://gitlab.example.com/example/product/-/merge_requests/4242", syncHeadSHA, &gitlabapi.HeadPipeline{ID: 1, Status: "success", SHA: syncHeadSHA})
+			e := mergedEvidence("https://gitlab.example.com/entire-vc/evc-mesh/-/merge_requests/1753", syncHeadSHA, &gitlabapi.HeadPipeline{ID: 1, Status: "success", SHA: syncHeadSHA})
 			return &e
 		}(), reason: GitLabSyncReasonURLMismatch},
 		{name: "no pipeline", ev: func() *gitlabapi.MergeRequestEvidence { e := mergedEvidence(syncMRURL, syncHeadSHA, nil); return &e }(), reason: GitLabSyncReasonNoPipeline, head: syncHeadSHA},
@@ -269,11 +269,11 @@ func TestSyncLink_NoConfirmedDataWritesNothing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newGitLabSyncFixture(t)
 			if tc.ev != nil {
-				g.src.byRef["example/product!4242"] = *tc.ev
+				g.src.byRef["entire-vc/evc-mesh!1753"] = *tc.ev
 			}
 			g.src.err = tc.err
 			taskID := g.task(t, g.f, tc.name)
-			l := g.lateLink(t, taskID, syncMRURL, "4242")
+			l := g.lateLink(t, taskID, syncMRURL, "1753")
 
 			res, err := g.svc.SyncLink(g.ctx, taskID, l.ID)
 			if tc.err != nil {
@@ -298,7 +298,7 @@ func TestSyncLink_WorkspaceWithoutGitLabIs503(t *testing.T) {
 	g := newGitLabSyncFixture(t)
 	foreign := newRecurringActorTypeFixture(t)
 	taskID := g.task(t, foreign, "no integration")
-	l := g.lateLink(t, taskID, syncMRURL, "4242")
+	l := g.lateLink(t, taskID, syncMRURL, "1753")
 
 	_, err := g.svc.SyncLink(g.ctx, taskID, l.ID)
 	var apiErr *apierror.Error
@@ -310,12 +310,12 @@ func TestSyncLink_WorkspaceWithoutGitLabIs503(t *testing.T) {
 
 func TestCreate_MergedGitLabLinkGetsHeadAndPipeline(t *testing.T) {
 	g := newGitLabSyncFixture(t)
-	g.src.byRef["example/product!4242"] = mergedEvidence(syncMRURL, syncHeadSHA, &gitlabapi.HeadPipeline{ID: 123, Status: "success", SHA: syncHeadSHA})
+	g.src.byRef["entire-vc/evc-mesh!1753"] = mergedEvidence(syncMRURL, syncHeadSHA, &gitlabapi.HeadPipeline{ID: 26519, Status: "success", SHA: syncHeadSHA})
 	taskID := g.task(t, g.f, "create merged")
 
 	link, created, err := g.svc.Create(g.ctx, domain.CreateVCSLinkInput{
 		TaskID: taskID, Provider: domain.VCSProviderGitLab, LinkType: domain.VCSLinkTypePR,
-		ExternalID: "4242", URL: syncMRURL, Status: domain.VCSLinkStatusMerged,
+		ExternalID: "1753", URL: syncMRURL, Status: domain.VCSLinkStatusMerged,
 	})
 	require.NoError(t, err)
 	assert.True(t, created)
@@ -336,7 +336,7 @@ func TestCreate_GitLabFailureDoesNotFailCreation(t *testing.T) {
 
 	link, created, err := g.svc.Create(g.ctx, domain.CreateVCSLinkInput{
 		TaskID: taskID, Provider: domain.VCSProviderGitLab, LinkType: domain.VCSLinkTypePR,
-		ExternalID: "4242", URL: syncMRURL, Status: domain.VCSLinkStatusMerged,
+		ExternalID: "1753", URL: syncMRURL, Status: domain.VCSLinkStatusMerged,
 	})
 	require.NoError(t, err)
 	assert.True(t, created)

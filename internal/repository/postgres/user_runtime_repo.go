@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
@@ -22,59 +23,26 @@ const (
 
 // UserRuntimeActor is who calls an operator-level runtime route. It comes from
 // authentication middleware, never from request JSON.
-type UserRuntimeActor struct {
-	UserID    uuid.UUID
-	AgentID   uuid.UUID
-	Connector bool
-}
+type UserRuntimeActor = repository.UserRuntimeActor
 
 // UserRuntimeConfig is the operator's "My Runner" document.
-type UserRuntimeConfig struct {
-	UserID    uuid.UUID       `json:"user_id" db:"user_id"`
-	Revision  int64           `json:"revision" db:"revision"`
-	Config    json.RawMessage `json:"config" db:"config"`
-	UpdatedAt time.Time       `json:"updated_at" db:"updated_at"`
-}
+type UserRuntimeConfig = repository.UserRuntimeConfig
 
 // UserRuntimeSave is the body of PUT .../runtime.
-type UserRuntimeSave struct {
-	IfRevision int64           `json:"if_revision"`
-	Config     json.RawMessage `json:"config"`
-}
+type UserRuntimeSave = repository.UserRuntimeSave
 
-type UserRuntimeHistory struct {
-	ID         int64           `json:"id" db:"id"`
-	Revision   int64           `json:"revision" db:"revision"`
-	Kind       string          `json:"kind" db:"kind"`
-	Detail     json.RawMessage `json:"detail" db:"detail"`
-	AuthorType string          `json:"author_type" db:"author_type"`
-	AuthorID   uuid.UUID       `json:"author_id" db:"author_id"`
-	CreatedAt  time.Time       `json:"created_at" db:"created_at"`
-}
+type UserRuntimeHistory = repository.UserRuntimeHistory
 
-type UserRuntimeManager struct {
-	AgentID   uuid.UUID `json:"agent_id" db:"agent_id"`
-	AgentName string    `json:"agent_name" db:"agent_name"`
-	GrantedAt time.Time `json:"granted_at" db:"granted_at"`
-}
+type UserRuntimeManager = repository.UserRuntimeManager
 
 // AgentRuntimeView is the answer of GET /agents/me/runtime.
-type AgentRuntimeView struct {
-	AgentID          uuid.UUID       `json:"agent_id"`
-	OperatorUserID   *uuid.UUID      `json:"operator_user_id"`
-	Revision         int64           `json:"revision"`
-	Profile          json.RawMessage `json:"profile"`
-	Resources        json.RawMessage `json:"resources"`
-	Limits           AgentRuntimeLim `json:"limits"`
-	RuntimeManager   bool            `json:"runtime_manager"`
-	OperatorResolved bool            `json:"operator_resolved"`
-}
+type AgentRuntimeView = repository.AgentRuntimeView
 
-type AgentRuntimeLim struct {
-	MaxConcurrentTasks int `json:"max_concurrent_tasks"`
-}
+type AgentRuntimeLim = repository.AgentRuntimeLim
 
 type UserRuntimeRepo struct{ db *sqlx.DB }
+
+var _ repository.UserRuntimeRepository = (*UserRuntimeRepo)(nil)
 
 func NewUserRuntimeRepo(db *sqlx.DB) *UserRuntimeRepo { return &UserRuntimeRepo{db: db} }
 
@@ -562,53 +530,20 @@ func referencedResources(doc map[string]json.RawMessage, profile json.RawMessage
 }
 
 // RuntimeController is the live-or-lapsed lease of the runner that drives an agent.
-type RuntimeController struct {
-	RunnerID       string    `json:"runner_id"`
-	Name           string    `json:"name"`
-	Host           string    `json:"host"`
-	Version        string    `json:"version"`
-	LeaseExpiresAt time.Time `json:"lease_expires_at"`
-	Live           bool      `json:"live"`
-}
+type RuntimeController = repository.RuntimeController
 
 // OperatorAgent is one row of GET /me/runtime/agents.
-type OperatorAgent struct {
-	AgentID            uuid.UUID          `json:"agent_id"`
-	Name               string             `json:"name"`
-	OperatorUserID     *uuid.UUID         `json:"operator_user_id"`
-	MaxConcurrentTasks int                `json:"max_concurrent_tasks"`
-	RuntimeManager     bool               `json:"runtime_manager"`
-	Controller         *RuntimeController `json:"controller"`
-	// Receiving points at the pool owner's binding that admits this agent when the
-	// pool belongs to another workspace; the reader resolves the permitted profiles
-	// through GET /workspaces/:ws/runtime/bindings/:ref, which re-checks admission
-	// and grant. It carries no catalog content. Only for the receiving workspace's admin.
-	Receiving *ReceivingBindingRef `json:"receiving,omitempty"`
-}
+type OperatorAgent = repository.OperatorAgent
 
-type ReceivingBindingRef struct {
-	ResourceOwnerWorkspaceID uuid.UUID `json:"resource_owner_workspace_id"`
-	BindingRef               string    `json:"binding_ref"`
-}
+type ReceivingBindingRef = repository.ReceivingBindingRef
 
-type RunnerAgent struct {
-	AgentID uuid.UUID `json:"agent_id"`
-	Name    string    `json:"name"`
-}
+type RunnerAgent = repository.RunnerAgent
 
 // OperatorRunner is one row of GET /me/runtime/runners: the operator's agents
 // grouped by the runner that holds their lease. The controller table keeps only
 // the lease expiry (renewed by heartbeats), so that is the freshness signal;
 // live = the lease has not lapsed.
-type OperatorRunner struct {
-	RunnerID       string        `json:"runner_id"`
-	Name           string        `json:"name"`
-	Host           string        `json:"host"`
-	Version        string        `json:"version"`
-	LeaseExpiresAt time.Time     `json:"lease_expires_at"`
-	Live           bool          `json:"live"`
-	Agents         []RunnerAgent `json:"agents"`
-}
+type OperatorRunner = repository.OperatorRunner
 
 type operatorAgentRow struct {
 	AgentID        uuid.UUID  `db:"agent_id"`

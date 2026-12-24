@@ -2,8 +2,12 @@ package handler
 
 import (
 	"context"
+	"encoding/base64"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
@@ -22,7 +26,12 @@ const (
 // decisionRequestInbox is the read the handler needs from
 // postgres.DecisionRequestRepo.
 type decisionRequestInbox interface {
-	ListOpenForAgent(ctx context.Context, agentID, workspaceID uuid.UUID, limit int) ([]domain.InboxDecisionRequest, error)
+	ListOpenForAgent(ctx context.Context, agentID, workspaceID uuid.UUID, limit int, after *domain.DecisionInboxCursor) ([]domain.InboxDecisionRequest, error)
+}
+
+type decisionInboxPage struct {
+	Items      []domain.InboxDecisionRequest `json:"items"`
+	NextCursor *string                       `json:"next_cursor"`
 }
 
 // DecisionRequestInboxHandler lets an addressee's runner discover the open
@@ -37,7 +46,7 @@ func NewDecisionRequestInboxHandler(inbox decisionRequestInbox) *DecisionRequest
 	return &DecisionRequestInboxHandler{inbox: inbox}
 }
 
-// ListMine handles GET /agents/me/decision-requests?state=open&limit=N.
+// ListMine handles GET /agents/me/decision-requests?state=open&limit=N&cursor=....
 //
 // The workspace is the one the presented agent key authenticated into, never a
 // request parameter: a key issued for one workspace lists only that
@@ -56,12 +65,17 @@ func (h *DecisionRequestInboxHandler) ListMine(c echo.Context) error {
 		return c.JSON(http.StatusForbidden, apierror.Forbidden("workspace access denied"))
 	}
 
-	if state := c.QueryParam("state"); state != "" && state != string(domain.DecisionOpen) {
+	params, err := url.ParseQuery(c.Request().URL.RawQuery)
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, apierror.ValidationError(map[string]string{
+			"query": "invalid query encoding"}))
+	}
+	if state := params.Get("state"); state != "" && state != string(domain.DecisionOpen) {
 		return c.JSON(http.StatusBadRequest, apierror.ValidationError(map[string]string{
 			"state": "only open is supported"}))
 	}
 	limit := DefaultDecisionInboxLimit
-	if raw := c.QueryParam("limit"); raw != "" {
+	if raw := params.Get("limit"); raw != "" {
 		n, convErr := strconv.Atoi(raw)
 		if convErr != nil || n < 1 {
 			return c.JSON(http.StatusBadRequest, apierror.ValidationError(map[string]string{
@@ -70,12 +84,55 @@ func (h *DecisionRequestInboxHandler) ListMine(c echo.Context) error {
 		limit = min(n, MaxDecisionInboxLimit)
 	}
 
-	items, err := h.inbox.ListOpenForAgent(c.Request().Context(), agentID, workspaceID, limit)
+	var after *domain.DecisionInboxCursor
+	if cursors := params["cursor"]; len(cursors) > 0 {
+		after = decodeDecisionInboxCursor(cursors[0])
+		if len(cursors) != 1 || after == nil {
+			return c.JSON(http.StatusBadRequest, apierror.ValidationError(map[string]string{
+				"cursor": "invalid cursor"}))
+		}
+	}
+
+	// One extra row distinguishes a full last page from a page with more rows.
+	items, err := h.inbox.ListOpenForAgent(c.Request().Context(), agentID, workspaceID, limit+1, after)
 	if err != nil {
 		return handleError(c, err)
 	}
 	if items == nil {
 		items = []domain.InboxDecisionRequest{}
 	}
-	return c.JSON(http.StatusOK, map[string]any{"items": items})
+	page := decisionInboxPage{Items: items}
+	if len(items) > limit {
+		page.Items = items[:limit]
+		last := page.Items[limit-1]
+		next := encodeDecisionInboxCursor(domain.DecisionInboxCursor{CreatedAt: last.CreatedAt, ID: last.ID})
+		page.NextCursor = &next
+	}
+	return c.JSON(http.StatusOK, page)
+}
+
+func encodeDecisionInboxCursor(cursor domain.DecisionInboxCursor) string {
+	raw := cursor.CreatedAt.UTC().Format(time.RFC3339Nano) + "|" + cursor.ID.String()
+	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+}
+
+func decodeDecisionInboxCursor(cursor string) *domain.DecisionInboxCursor {
+	raw, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		return nil
+	}
+	timestamp, requestID, ok := strings.Cut(string(raw), "|")
+	if !ok {
+		return nil
+	}
+	at, timeErr := time.Parse(time.RFC3339Nano, timestamp)
+	id, idErr := uuid.Parse(requestID)
+	if timeErr != nil || idErr != nil {
+		return nil
+	}
+	boundary := domain.DecisionInboxCursor{CreatedAt: at, ID: id}
+	if encodeDecisionInboxCursor(boundary) != cursor {
+		return nil
+	}
+	return &boundary
 }

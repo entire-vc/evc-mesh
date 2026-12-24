@@ -2,7 +2,8 @@ package main
 
 import (
 	"context"
-	"log"
+	"fmt"
+	"log/slog"
 	"os"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/entire-vc/evc-mesh/internal/reconciler"
 	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
 	"github.com/entire-vc/evc-mesh/internal/service"
+	"github.com/entire-vc/evc-mesh/internal/telemetry"
 	"github.com/entire-vc/evc-mesh/internal/themes"
 )
 
@@ -85,7 +87,9 @@ func wireCoreServices(deps *apiDeps) {
 			return regErr
 		},
 		Getenv: os.Getenv,
-		Logf:   log.Printf,
+		Logf: func(format string, v ...any) {
+			slog.Info(fmt.Sprintf(format, v...))
+		},
 	})
 
 	// 6. Create all service instances.
@@ -115,7 +119,7 @@ func wireCoreServices(deps *apiDeps) {
 
 	// Embedding provider for vector search (optional; degrades to keyword-only when "none").
 	embedder := embedding.NewEmbedder(cfg.Embedding)
-	log.Printf("Embedding provider: %s", cfg.Embedding.Provider)
+	slog.Info("Embedding provider configured", "provider", cfg.Embedding.Provider)
 
 	// Memory reconciler (P1-C): drives the freshness lifecycle (expire/stale/supersede).
 	// RECONCILER_EPOCH gates the cold-start stale avalanche — only memories created after
@@ -126,7 +130,7 @@ func wireCoreServices(deps *apiDeps) {
 		if t, parseErr := time.Parse(time.RFC3339, envEpoch); parseErr == nil {
 			reconcilerEpochTime = t
 		} else {
-			log.Printf("RECONCILER_EPOCH parse error (ignored, using build time): %v", parseErr)
+			slog.Warn("RECONCILER_EPOCH parse error (ignored, using build time)", "error", parseErr)
 		}
 	} else if reconcilerEpoch != "unknown" {
 		if t, parseErr := time.Parse(time.RFC3339, reconcilerEpoch); parseErr == nil {
@@ -228,7 +232,7 @@ func wireCoreServices(deps *apiDeps) {
 	}
 	agentKeyService := service.NewAgentKeyService(agentRepo, workspaceRepo, agentAPIKeyRepo, activityLogRepo, webhookService, agentService.(service.AgentCacheInvalidator))
 	agentKeyHandler := handler.NewAgentKeyHandler(agentKeyService)
-	// Hierarchy export + agents.sponsor_user_id, plus the project and member
+	// Hierarchy export + agents.sponsor_user_id (W3.5), plus the project and member
 	// events extensions subscribe to.
 	workspaceExportRepo := postgres.NewWorkspaceExportRepo(db)
 	workspaceExportHandler := handler.NewWorkspaceExportHandler(workspaceExportRepo).WithProjectScope(extensionProjectScopeRepo)
@@ -272,6 +276,7 @@ func wireCoreServices(deps *apiDeps) {
 		Password: cfg.Redis.Password,
 		DB:       cfg.Redis.DB,
 	})
+	telemetry.InstrumentRedis(agentNotifyRedis, cfg.OTel)
 	agentEventsRepo := postgres.NewAgentEventsRepo(db)
 	agentNotifySvc := service.NewAgentNotifyService(agentService, agentNotifyRedis, agentEventsRepo)
 
@@ -282,6 +287,7 @@ func wireCoreServices(deps *apiDeps) {
 		Password: cfg.Redis.Password,
 		DB:       cfg.Redis.DB,
 	})
+	telemetry.InstrumentRedis(ctxCacheRedis, cfg.OTel)
 	ctxCacheSvc := service.NewContextCacheService(ctxCacheRedis)
 
 	// WS badge publisher — dedicated Redis client so it can be injected into commentService
@@ -291,6 +297,7 @@ func wireCoreServices(deps *apiDeps) {
 		Password: cfg.Redis.Password,
 		DB:       cfg.Redis.DB,
 	})
+	telemetry.InstrumentRedis(wsBadgeRedis, cfg.OTel)
 	wsPublisher := service.NewRedisWSPublisher(wsBadgeRedis)
 	chatEvents := service.NewChatEventPublisher(wsPublisher, service.NewRedisChatSeq(wsBadgeRedis))
 
@@ -308,7 +315,7 @@ func wireCoreServices(deps *apiDeps) {
 	pushSubRepo := postgres.NewPushSubscriptionRepo(db)
 	pushService := service.NewPushService(pushSubRepo, notificationRepo, cfg.VAPID.PublicKey, cfg.VAPID.PrivateKey, cfg.VAPID.Subject)
 	if cfg.VAPID.PublicKey != "" {
-		log.Printf("Web Push VAPID enabled (public key length: %d)", len(cfg.VAPID.PublicKey))
+		slog.Info("Web Push VAPID enabled", "public_key_length", len(cfg.VAPID.PublicKey))
 	}
 
 	// Email service — shared by the invite flow (below) and the email
@@ -324,9 +331,9 @@ func wireCoreServices(deps *apiDeps) {
 	}
 	emailSvc := service.NewEmailService(cfg.Email, service.WithBrandSource(mailThemes))
 	if emailSvc.Enabled() {
-		log.Printf("Email ready: sending via %s:%d as %q", cfg.Email.Host, cfg.Email.Port, cfg.Email.From)
+		slog.Info("Email ready", "host", cfg.Email.Host, "port", cfg.Email.Port, "from", cfg.Email.From)
 	} else {
-		log.Printf("Email is not configured (SMTP_HOST is empty) — no invitation or notification emails will be sent. Invites still work: the invite link is shown in the UI for you to pass on. Set SMTP_HOST/SMTP_FROM to send email instead.")
+		slog.Info("Email is not configured (SMTP_HOST is empty) — no invitation or notification emails will be sent. Invites still work: the invite link is shown in the UI for you to pass on. Set SMTP_HOST/SMTP_FROM to send email instead.")
 	}
 
 	// Telegram — bot API client + the manager that long-polls every active
@@ -344,7 +351,8 @@ func wireCoreServices(deps *apiDeps) {
 	telegramProvider, telegramRegistered := extensionRegistry.Get(telegramext.ID)
 	telegramProv, telegramIsProvider := telegramProvider.(*telegramext.Provider)
 	if !telegramRegistered || !telegramIsProvider {
-		log.Fatalf("[extensions] telegram provider is not registered") //nolint:gocritic // startup: the Telegram channel cannot be gated without it
+		slog.Error("[extensions] telegram provider is not registered")
+		os.Exit(1) //nolint:gocritic // startup: the Telegram channel cannot be gated without it
 	}
 	// The instance switch is read at the moment of use (poll iteration,
 	// dispatch, Integrations request), so flipping it needs no restart.
@@ -354,7 +362,7 @@ func wireCoreServices(deps *apiDeps) {
 		telegramClient, integrationRepo, notificationRepo, userRepo, projectRepo, workspaceRepo,
 	).WithGate(telegramGate).WithBotResolver(telegramProv.ResolveBot)
 	if !telegramProv.InstanceEnabled(context.Background()) {
-		log.Println("Telegram channel switched off on this instance (instance setting / MESH_TELEGRAM_ENABLED=false): no bot polling, no Telegram notifications, and the Integrations page refuses to connect a bot. Workspace integration_configs rows are left untouched; switch the extension on to resume.")
+		slog.Info("Telegram channel switched off on this instance (instance setting / MESH_TELEGRAM_ENABLED=false): no bot polling, no Telegram notifications, and the Integrations page refuses to connect a bot. Workspace integration_configs rows are left untouched; switch the extension on to resume.")
 	}
 
 	// Notification service for in-app push notifications to workspace users.
@@ -393,7 +401,8 @@ func wireCoreServices(deps *apiDeps) {
 	// level (MESH_GITHUB_* is bootstrapped into it), then off.
 	githubProv, ghOK := extensionRegistry.Get("github")
 	if !ghOK {
-		log.Fatal("[extensions] github extension is not registered")
+		slog.Error("[extensions] github extension is not registered")
+		os.Exit(1)
 	}
 	githubExt := githubProv.(*githubext.Provider)
 	vcsIntegrationResolver.WithGitHubExtension(githubExt)
@@ -401,19 +410,20 @@ func wireCoreServices(deps *apiDeps) {
 	// (MESH_GITLAB_* is bootstrapped into it), then off.
 	gitlabProv, glOK := extensionRegistry.Get("gitlab")
 	if !glOK {
-		log.Fatal("[extensions] gitlab extension is not registered")
+		slog.Error("[extensions] gitlab extension is not registered")
+		os.Exit(1)
 	}
 	gitlabExt := gitlabProv.(*gitlabext.Provider)
 	vcsIntegrationResolver.WithGitLabExtension(gitlabExt)
 	if cfg.Webhook.GitHubToken != "" {
-		log.Printf("[config] GitHub env fallback: live PR-status check available when no workspace has its own GitHub integration configured")
+		slog.Info("[config] GitHub env fallback: live PR-status check available when no workspace has its own GitHub integration configured")
 	} else {
-		log.Printf("[config] MESH_GITHUB_TOKEN not set — GitHub env fallback has no live PR-status check; a workspace can still enable one via its own integration")
+		slog.Info("[config] MESH_GITHUB_TOKEN not set — GitHub env fallback has no live PR-status check; a workspace can still enable one via its own integration")
 	}
 	if cfg.Webhook.GitLabURL != "" && cfg.Webhook.GitLabToken != "" {
-		log.Printf("[config] GitLab env fallback: live MR-status check available when no workspace has its own GitLab integration configured (%s)", cfg.Webhook.GitLabURL)
+		slog.Info("[config] GitLab env fallback: live MR-status check available when no workspace has its own GitLab integration configured", "gitlab_url", cfg.Webhook.GitLabURL)
 	} else {
-		log.Printf("[config] MESH_GITLAB_URL/MESH_GITLAB_TOKEN not set — GitLab env fallback has no live MR-status check; a workspace can still enable one via its own integration")
+		slog.Info("[config] MESH_GITLAB_URL/MESH_GITLAB_TOKEN not set — GitLab env fallback has no live MR-status check; a workspace can still enable one via its own integration")
 	}
 
 	// The runtime asks the team-relay extension (workspace row, then instance
@@ -421,12 +431,13 @@ func wireCoreServices(deps *apiDeps) {
 	teamRelayProvider, teamRelayRegistered := extensionRegistry.Get(teamrelayext.ID)
 	teamRelayExt, teamRelayIsProvider := teamRelayProvider.(*teamrelayext.Provider)
 	if !teamRelayRegistered || !teamRelayIsProvider {
-		log.Fatalf("[extensions] team-relay provider is not registered") //nolint:gocritic // startup: Team Relay cannot resolve its relay URL without it
+		slog.Error("[extensions] team-relay provider is not registered")
+		os.Exit(1) //nolint:gocritic // startup: Team Relay cannot resolve its relay URL without it
 	}
 	if cfg.TeamRelay.RelayURL != "" {
-		log.Printf("[config] Team Relay seed: relay URL available to initialize the instance setting (%s)", cfg.TeamRelay.RelayURL)
+		slog.Info("[config] Team Relay seed: relay URL available to initialize the instance setting", "relay_url", cfg.TeamRelay.RelayURL)
 	} else {
-		log.Printf("[config] Team Relay seed has no relay URL; a workspace can still enable one via its own integration")
+		slog.Info("[config] Team Relay seed has no relay URL; a workspace can still enable one via its own integration")
 	}
 
 	// sparkIntegrationResolver replaces the process-start-only cfg.Spark.Enabled
@@ -439,17 +450,19 @@ func wireCoreServices(deps *apiDeps) {
 	runnerProvider, runnerRegistered := extensionRegistry.Get(runnerext.ID)
 	runnerProv, runnerIsProvider := runnerProvider.(*runnerext.Provider)
 	if !runnerRegistered || !runnerIsProvider {
-		log.Fatalf("[extensions] runner provider is not registered") //nolint:gocritic // startup: the runtime write guard needs it
+		slog.Error("[extensions] runner provider is not registered")
+		os.Exit(1) //nolint:gocritic // startup: the runtime write guard needs it
 	}
 	sparkProvider, sparkRegistered := extensionRegistry.Get(sparkext.ID)
 	sparkIntegrationResolver, sparkIsProvider := sparkProvider.(*sparkext.Provider)
 	if !sparkRegistered || !sparkIsProvider {
-		log.Fatalf("[extensions] spark provider is not registered") //nolint:gocritic // startup: Spark routes cannot work without it
+		slog.Error("[extensions] spark provider is not registered")
+		os.Exit(1) //nolint:gocritic // startup: Spark routes cannot work without it
 	}
 	if sparkIntegrationResolver.InstanceAvailable(context.Background()) {
-		log.Printf("[config] Spark instance level: catalog URL available when no workspace has its own spark integration configured")
+		slog.Info("[config] Spark instance level: catalog URL available when no workspace has its own spark integration configured")
 	} else {
-		log.Printf("[config] Spark instance level not configured (no instance setting, no MESH_SPARK_URL/MESH_SPARK_ENABLED) — a workspace can still enable one via its own integration")
+		slog.Info("[config] Spark instance level not configured (no instance setting, no MESH_SPARK_URL/MESH_SPARK_ENABLED) — a workspace can still enable one via its own integration")
 	}
 
 	// Append-only record of gate-arming predicate evaluations. The

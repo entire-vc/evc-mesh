@@ -70,7 +70,7 @@ Before your first release, edit `mesh-extension.json`:
 | `name`, `publisher`, `description` | Your extension's name, organization and concise purpose. |
 | `repository` | Your own HTTPS repository root, without a branch/file suffix. |
 | `version` | Plain `major.minor.patch`, initially `0.1.0`. |
-| `mesh_api` | Supported integer API range, such as `>=1 <2`. |
+| `mesh_api` | Supported API range, such as `>=1 <2` or `>=1.1 <2`. Terms without a minor compare the major; terms with a minor compare both numbers. |
 | `levels` | The scopes where installation is supported. |
 | `capabilities` | Only the API scopes, events, inbound webhooks, network domains and UI slots your code uses. |
 
@@ -330,7 +330,7 @@ a fresh exact signed receipt, follows the ordinary artifact endpoint, verifies
 SHA256 before creating the output file, and refuses an existing output path.
 
 API: `GET /api/v1/mesh-extensions/catalog.json?scope=scoped&slug=YOUR_ID&version=0.1.1`
-optionally accepts `mesh_api=1`. Its signed JSON has
+optionally accepts `mesh_api=1` or `mesh_api=1.1` (also available via CLI `--mesh-api`). Each number must be at most 2147483647; major starts at 1 and minor at 0. A major-only client selector means minor 0. Its signed JSON has
 `selection: {scope: "scoped", slug: "YOUR_ID", version: "0.1.1"}` and exactly
 one entry/release binding ID, version, commit and artifact SHA256. Exact
 selection also works for existing default releases. `latest` in this receipt

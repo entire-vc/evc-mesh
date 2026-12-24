@@ -165,7 +165,7 @@ func TestParkedServiceVerifiesPipelineAndFailsClosed(t *testing.T) {
 }
 
 func TestParkedServiceHumanPoliciesUseExactVersion(t *testing.T) {
-	for _, label := range []string{"blocked-on-pavel", "needs:human", "decision", "kind:human-verify"} {
+	for _, label := range []string{"blocked-on-owner", "needs:human", "decision", "kind:human-verify"} {
 		t.Run(label, func(t *testing.T) {
 			s, r, c, id, input := setupParkedService(t)
 			r.items[id].Labels = []string{label}
@@ -176,7 +176,7 @@ func TestParkedServiceHumanPoliciesUseExactVersion(t *testing.T) {
 		})
 	}
 	s, r, c, id, input := setupParkedService(t)
-	r.items[id].Description = "❓ **Blocking @pavel**: нужен ответ"
+	r.items[id].Description = "❓ **Blocking @owner**: нужен ответ"
 	_, err := s.ReleaseParkedWait(context.Background(), id, input)
 	require.Error(t, err)
 	require.Zero(t, c.calls)

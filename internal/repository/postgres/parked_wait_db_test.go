@@ -28,6 +28,11 @@ type parkedFixture struct {
 func newParkedFixture(t *testing.T) *parkedFixture {
 	t.Helper()
 	r, id, owner := checkoutGenerationFixture(t)
+	return setupParkedFixture(t, r, id, owner)
+}
+
+func setupParkedFixture(t *testing.T, r *TaskRepo, id, owner uuid.UUID) *parkedFixture {
+	t.Helper()
 	task, err := r.GetByID(context.Background(), id)
 	require.NoError(t, err)
 	f := &parkedFixture{repo: r, id: id, owner: owner, todo: task.StatusID, backlog: uuid.New(), done: uuid.New(), ctx: actorctx.WithActor(context.Background(), owner, domain.ActorTypeAgent)}
@@ -83,9 +88,13 @@ func parked409(t *testing.T, err error) {
 }
 
 func TestParkedWaitRegisterAfterCheckoutRelease(t *testing.T) {
+	// ReleaseExpiredCheckouts sweeps the entire database. Keep its exact
+	// count assertion independent of other packages creating expired leases.
+	db := namedResultTestDB(t)
 	for _, release := range []string{"explicit", "expired"} {
 		t.Run(release, func(t *testing.T) {
-			f := newParkedFixture(t)
+			repo, id, owner := checkoutGenerationFixtureInDB(t, db)
+			f := setupParkedFixture(t, repo, id, owner)
 			scope := generationScope()
 			expires := time.Now().Add(time.Hour)
 			if release == "expired" {

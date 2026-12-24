@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -85,13 +85,13 @@ func (s *autoTransitionService) EvaluateOnTaskMove(ctx context.Context, taskID u
 		// Check parent subtask completion.
 		if task.ParentTaskID != nil {
 			if err := s.checkSubtaskCompletion(ctx, *task.ParentTaskID, taskID); err != nil {
-				log.Printf("[auto-transition] WARNING: CheckSubtaskCompletion for parent %s failed: %v", *task.ParentTaskID, err)
+				slog.Warn("auto-transition: CheckSubtaskCompletion failed", "parent_id", *task.ParentTaskID, "error", err)
 			}
 		}
 
 		// Check if tasks that depend on this task can now be unblocked.
 		if err := s.CheckDependencyResolution(ctx, taskID); err != nil {
-			log.Printf("[auto-transition] WARNING: CheckDependencyResolution for task %s failed: %v", taskID, err)
+			slog.Warn("auto-transition: CheckDependencyResolution failed", "task_id", taskID, "error", err)
 		}
 	}
 	return nil
@@ -115,7 +115,7 @@ func (s *autoTransitionService) parentTransitionCandidate(ctx context.Context, t
 		return nil, uuid.Nil, err
 	}
 	if reason := autoTransitionGate(parent, timeNow()); reason != "" {
-		log.Printf("[auto-transition] holding parent %s: %s", taskID, reason)
+		slog.Info("auto-transition: holding parent", "task_id", taskID, "reason", reason)
 		return nil, uuid.Nil, nil
 	}
 	status, err := s.statusRepo.GetByID(ctx, parent.StatusID)
@@ -130,7 +130,7 @@ func (s *autoTransitionService) parentTransitionCandidate(ctx context.Context, t
 	// remaining delivery checks. An explicit handoff to review stays available.
 	if !fromReview {
 		if match := postMergeACMatch(parent); match != "" {
-			log.Printf("[auto-transition] holding parent %s: post_merge_ac_pending (%s)", taskID, match)
+			slog.Info("auto-transition: holding parent, post_merge_ac_pending", "task_id", taskID, "match", match)
 			return nil, uuid.Nil, nil
 		}
 	}
@@ -156,7 +156,17 @@ func (s *autoTransitionService) parentTransitionCandidate(ctx context.Context, t
 	// acceptance card, a defect fix to re-check), and handing the card to
 	// review would cancel the wait that is to wake the owner.
 	if parent.HasActiveWait {
-		log.Printf("[auto-transition] holding parent %s: owner has an active wait", taskID)
+		slog.Info("auto-transition: holding parent, owner has active wait", "task_id", taskID)
+		return nil, uuid.Nil, nil
+	}
+	// A live checkout is a turn in progress on the parent. Moving it to
+	// review/done releases that checkout mid-turn, so the turn's own outcome
+	// (wait_for, finish_task) is refused on a lost lock and the unfinished
+	// parent goes to acceptance. The holder decides when its turn ends; an
+	// expired lease protects nobody and the rule still applies. A lease taken
+	// after this read fails moveAutomatic's ExpectedUpdatedAt check.
+	if hasLiveCheckout(parent) {
+		slog.Info("auto-transition: holding parent, live checkout held", "task_id", taskID, "checked_out_by", slogUUID(parent.CheckedOutBy))
 		return nil, uuid.Nil, nil
 	}
 	// The parent's own typed card wait on a subtask means that subtask was
@@ -169,7 +179,7 @@ func (s *autoTransitionService) parentTransitionCandidate(ctx context.Context, t
 			return nil, uuid.Nil, depErr
 		}
 		if dep := ownerWaitOnSubtask(deps, subtasks); dep != nil {
-			log.Printf("[auto-transition] holding parent %s: owner wait %s on subtask %s", taskID, *dep.OwnerWaitID, dep.DependsOnTaskID)
+			slog.Info("auto-transition: holding parent, owner wait on subtask", "task_id", taskID, "wait_id", *dep.OwnerWaitID, "subtask_id", dep.DependsOnTaskID)
 			return nil, uuid.Nil, nil
 		}
 	}
@@ -231,7 +241,7 @@ func (s *autoTransitionService) moveAutomatic(ctx context.Context, taskID, trigg
 		return err
 	}
 	if fresh == nil || freshTarget != target || fresh.StatusID != initial.StatusID || !fresh.UpdatedAt.Equal(initial.UpdatedAt) {
-		log.Printf("[auto-transition] holding task %s: candidate changed before move", taskID)
+		slog.Info("auto-transition: holding task, candidate changed before move", "task_id", taskID)
 		return nil
 	}
 	sysCtx := actorctx.WithActor(ctx, uuid.Nil, domain.ActorTypeSystem)
@@ -306,7 +316,7 @@ func (s *autoTransitionService) postUmbrellaCloseComment(ctx context.Context, pa
 		UpdatedAt:    now,
 	}
 	if err := s.commentRepo.Create(ctx, sysComment); err != nil {
-		log.Printf("[auto-transition] WARNING: create umbrella-close comment on task %s failed: %v", parent.ID, err)
+		slog.Warn("auto-transition: create umbrella-close comment failed", "task_id", parent.ID, "error", err)
 	}
 }
 
@@ -327,7 +337,7 @@ func (s *autoTransitionService) CheckDependencyResolution(ctx context.Context, r
 		}
 
 		if err := s.tryUnblockTask(ctx, dep.TaskID, resolvedTaskID); err != nil {
-			log.Printf("[auto-transition] WARNING: tryUnblockTask for task %s failed: %v", dep.TaskID, err)
+			slog.Warn("auto-transition: tryUnblockTask failed", "task_id", dep.TaskID, "error", err)
 		}
 	}
 	return nil
@@ -352,7 +362,7 @@ func (s *autoTransitionService) dependencyTransitionCandidate(ctx context.Contex
 		return nil, uuid.Nil, nil
 	}
 	if reason := dependencyParkIneligibility(task, timeNow()); reason != "" {
-		log.Printf("[auto-transition] holding task %s: %s", taskID, reason)
+		slog.Info("auto-transition: holding task", "task_id", taskID, "reason", reason)
 		return nil, uuid.Nil, nil
 	}
 	deps, err := s.depRepo.ListByTask(ctx, taskID)
@@ -493,7 +503,7 @@ func ensureTriageStatusID(ctx context.Context, statusRepo repository.TaskStatusR
 		order = append(order, st.ID)
 	}
 	if reorderErr := statusRepo.Reorder(ctx, projectID, order); reorderErr != nil {
-		log.Printf("[triage-stage] WARNING: reorder after adding triage to project %s failed: %v", projectID, reorderErr)
+		slog.Warn("triage stage: reorder after adding triage failed", "project_id", projectID, "error", reorderErr)
 	}
 	return created.ID, nil
 }

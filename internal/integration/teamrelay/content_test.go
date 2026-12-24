@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/entire-vc/evc-mesh/internal/netutil"
 )
 
 // Reading a document's source from a Team Relay share.
@@ -18,6 +20,7 @@ import (
 // something was.
 
 func TestFetchDocument_CallsFilesAndSendsTheKeyAsAHeader(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	var gotPath, gotQuery, gotHeader, gotRawURL string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath, gotQuery = r.URL.Path, r.URL.Query().Get("path")
@@ -45,6 +48,7 @@ func TestFetchDocument_CallsFilesAndSendsTheKeyAsAHeader(t *testing.T) {
 }
 
 func TestFetchDocument_MissingIsNilNotAnError(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
@@ -59,6 +63,7 @@ func TestFetchDocument_MissingIsNilNotAnError(t *testing.T) {
 }
 
 func TestFetchDocument_RejectedKeyIsAnError(t *testing.T) {
+	t.Setenv(netutil.AllowCIDRsEnv, "127.0.0.1/32,::1/128")
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(status)

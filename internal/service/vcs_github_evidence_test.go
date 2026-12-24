@@ -5,8 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
-	"os"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -201,8 +200,9 @@ func TestSyncGitHubLinks_LogsURLQuoted(t *testing.T) {
 	l.URL = "https://github.com/o/r/pull/x\n2026/10/31 00:00:00 [forged] entry"
 
 	var buf bytes.Buffer
-	log.SetOutput(&buf)
-	defer log.SetOutput(os.Stderr)
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
 	syncGitHubLinks(context.Background(), repo, &fakeGitHubEvidence{}, []domain.VCSLink{*l}, true)
 
 	assert.Equal(t, 1, strings.Count(buf.String(), "\n"), "a control character in the URL must not start a second log line")

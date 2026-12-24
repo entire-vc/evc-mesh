@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -264,11 +264,11 @@ func (s *agentService) Register(ctx context.Context, input RegisterAgentInput) (
 
 	slug := slugify(input.Name)
 
-	// agents.slug and users.username live in separate namespaces
+	// Task fee35355: agents.slug and users.username live in separate namespaces
 	// that nothing else keeps disjoint. If a member of this workspace already
 	// answers to this handle, a new agent taking the same slug would make
 	// @<slug> in a comment here ambiguous between the two — the exact class of
-	// collision an internal ticket stopped from being a SILENT loss (both branches
+	// collision task f4f47938 stopped from being a SILENT loss (both branches
 	// now resolve and get their own delivery) without stopping it from being
 	// created. Fail before spending a bcrypt hash on a request we're about to
 	// reject. userRepo is nil in tests that don't care about this.
@@ -565,7 +565,7 @@ func (s *agentService) Authenticate(ctx context.Context, workspaceSlug, apiKey s
 		// Transitional: no connection row for this (workspace, prefix) at
 		// all — fall back to the legacy path and log it, so the fallback can
 		// be retired once this line stops firing (see task U2 description).
-		log.Printf("agent auth fallback: workspace_id=%s prefix=%s — no agent_workspace_grants connection, using legacy agents-table lookup", ws.ID, prefix)
+		slog.Info("agent auth fallback: no agent_workspace_grants connection, using legacy agents-table lookup", "workspace_id", ws.ID, "prefix", prefix)
 	}
 
 	return s.authenticateLegacy(ctx, ws.ID, prefix, apiKey)

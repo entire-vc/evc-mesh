@@ -9,7 +9,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"github.com/entire-vc/evc-mesh/internal/hostlocalqa"
-	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
+	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
@@ -24,18 +24,18 @@ const hostLocalQAMaxBody = 32 * 1024
 // authenticated caller 403 host_local_qa_disabled before it reads the body or
 // touches state.
 type HostLocalQAHandler struct {
-	repo    *postgres.HostLocalQARepo
-	runners *postgres.ChatRunnerRepo
+	repo    repository.HostLocalQARepository
+	runners repository.ChatRunnerAuthenticator
 	policy  *hostlocalqa.Policy
 	enabled bool
 }
 
-func NewHostLocalQAHandler(repo *postgres.HostLocalQARepo, runners *postgres.ChatRunnerRepo, policy *hostlocalqa.Policy, enabled bool) *HostLocalQAHandler {
+func NewHostLocalQAHandler(repo repository.HostLocalQARepository, runners repository.ChatRunnerAuthenticator, policy *hostlocalqa.Policy, enabled bool) *HostLocalQAHandler {
 	return &HostLocalQAHandler{repo: repo, runners: runners, policy: policy, enabled: enabled}
 }
 
 func (h *HostLocalQAHandler) disabled() error {
-	if h.enabled {
+	if h.enabled && h.policy != nil {
 		return nil
 	}
 	return apierror.ForbiddenWithDetails("host-local QA assignment is not enabled", "host_local_qa_disabled")

@@ -14,7 +14,7 @@ const agent = (ra?: Agent["repository_access"]): Agent => ({
   ...(ra === undefined ? {} : { repository_access: ra }),
 });
 const repo = { provider: "gitlab", host: "gitlab.com", project_path: "g/p" };
-const history = { items: [{ id: "h1", created_at: "2026-11-11T10:00:00Z", actor: { type: "user", id: "u1", name: "Alex" }, old: null, new: { revision: 1, repositories: [repo] } }] };
+const history = { items: [{ id: "h1", created_at: "2026-11-11T10:00:00Z", actor: { type: "user", id: "u1", name: "Alice" }, old: null, new: { revision: 1, repositories: [repo] } }] };
 
 type RA = Agent["repository_access"];
 // `server` is what GET /agents/:id returns: the list never carries repository_access.

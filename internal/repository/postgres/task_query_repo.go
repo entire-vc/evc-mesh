@@ -78,10 +78,20 @@ func (r *TaskRepo) QueryTasks(ctx context.Context, q repository.TaskQuery, pg pa
 	if q.DueBefore != nil {
 		conds = append(conds, "t.due_date IS NOT NULL", "t.due_date < "+arg(*q.DueBefore))
 	}
-	if q.HardGatesOnly {
+	if len(q.RuntimeKinds) > 0 {
+		kinds := make([]string, len(q.RuntimeKinds))
+		for i, k := range q.RuntimeKinds {
+			kinds[i] = string(k)
+		}
+		conds = append(conds, runtimeKindsCondition(arg(pq.Array(kinds))))
+	}
+	switch {
+	case q.HardGatesOnly:
 		conds = append(conds, "t.human_gate = true", "t.human_gate_class = 'hard'",
 			"NOT (ts.category::text = ANY("+arg(closed)+"))")
-	} else if q.Gated {
+	case q.GatesOnly:
+		conds = append(conds, "t.human_gate = true", "NOT (ts.category::text = ANY("+arg(closed)+"))")
+	case q.Gated:
 		conds = append(conds, "(ts.category = "+arg(domain.StatusCategoryTriage)+
 			" OR (t.human_gate = true AND NOT (ts.category::text = ANY("+arg(closed)+"))))")
 	}
@@ -106,6 +116,7 @@ func (r *TaskRepo) QueryTasks(ctx context.Context, q repository.TaskQuery, pg pa
 		t.recurring_schedule_id, t.recurring_instance_number,
 		t.delegation_level, t.human_gate, t.human_gate_class, t.human_gate_armed_at,
 		t.gate_author, t.gate_author_type, t.gate_reason, t.recommended_default, t.gate_deadline,
+		t.runtime_state, t.checked_out_by, t.checkout_expires, t.checkout_acquired_at,
 		` + taskComputedColsAliased + where + `
 		ORDER BY ` + order + `
 		LIMIT ` + limit + ` OFFSET ` + offset
@@ -114,4 +125,13 @@ func (r *TaskRepo) QueryTasks(ctx context.Context, q repository.TaskQuery, pg pa
 		return nil, err
 	}
 	return pagination.NewPage(taskRowsToSlice(rows), total, pg), nil
+}
+
+// runtimeKindsCondition is runtimeKindCondition for a list of kinds: param is the
+// placeholder of a text[] of kinds. A stored kind matches by value; `working` in
+// the list also matches a card with nothing usable stored but a live checkout,
+// which domain.ResolveRuntimeState reports as working.
+func runtimeKindsCondition(param string) string {
+	return fmt.Sprintf(`(t.runtime_state->>'kind' = ANY(%[1]s) OR ('working' = ANY(%[1]s) AND (t.runtime_state IS NULL OR t.runtime_state->>'kind' IS NULL)
+		AND t.checked_out_by IS NOT NULL AND (t.checkout_expires IS NULL OR t.checkout_expires > NOW())))`, param)
 }

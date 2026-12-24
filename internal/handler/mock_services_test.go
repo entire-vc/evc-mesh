@@ -150,7 +150,7 @@ func (m *MockTaskStatusService) Create(ctx context.Context, status *domain.TaskS
 	return nil
 }
 
-func (m *MockTaskStatusService) Update(ctx context.Context, status *domain.TaskStatus) error {
+func (m *MockTaskStatusService) Update(ctx context.Context, status *domain.TaskStatus, defaultChange ...bool) error {
 	if m.UpdateFunc != nil {
 		return m.UpdateFunc(ctx, status)
 	}

@@ -2,7 +2,7 @@ package middleware
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -251,7 +251,7 @@ func (t *ToolBreakdownTracker) flush(ctx context.Context) {
 			deltas = append(deltas, d)
 		}
 		if err := dailySink.IncrementToolCallsDaily(ctx, deltas); err != nil {
-			log.Printf("[tool-breakdown] daily counters flush failed (%d buckets): %v", len(deltas), err)
+			slog.Error("tool-breakdown daily counters flush failed", "buckets", len(deltas), "error", err)
 		}
 	}
 
@@ -265,7 +265,7 @@ func (t *ToolBreakdownTracker) flush(ctx context.Context) {
 			taskID = &id
 		}
 		if err := t.sessionRepo.IncrementToolBreakdown(ctx, key.AgentID, key.WorkspaceID, taskID, counts); err != nil {
-			log.Printf("[tool-breakdown] flush failed for agent %s: %v", key.AgentID, err)
+			slog.Error("tool-breakdown flush failed", "agent_id", key.AgentID, "error", err)
 		}
 	}
 }

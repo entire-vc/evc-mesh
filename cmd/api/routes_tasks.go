@@ -6,8 +6,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/entire-vc/evc-mesh/internal/handler"
-	githubapi "github.com/entire-vc/evc-mesh/internal/integration/github"
-	gitlabapi "github.com/entire-vc/evc-mesh/internal/integration/gitlab"
 	mw "github.com/entire-vc/evc-mesh/internal/middleware"
 	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
 	"github.com/entire-vc/evc-mesh/internal/service"
@@ -48,6 +46,14 @@ func registerTaskRoutes(deps *apiDeps) {
 	api.DELETE("/tasks/:task_id", taskHandler.Delete, wsAccess, rbac(mw.PermDeleteTask))
 	api.POST("/tasks/:task_id/move", taskHandler.MoveTask, wsAccess, rbac(mw.PermUpdateTask), idempotent)
 	api.POST("/tasks/:task_id/transitions/product-done", transitionReceiptHandler.ProductDone, wsAccess, rbac(mw.PermUpdateTask))
+	prechangeHandback := handler.NewPrechangeHandbackHandler(
+		service.NewPrechangeHandbackService(postgres.NewTurnCommandRepo(db), service.TurnHooksFor(taskService)), taskService)
+	api.GET("/tasks/:task_id/transitions/prechange-handback", prechangeHandback.Inspect, wsAccess)
+	api.POST("/tasks/:task_id/transitions/prechange-handback", prechangeHandback.Commit, wsAccess, rbac(mw.PermUpdateTask))
+	prechangeRoute := handler.NewPrechangeRouteHandler(deps.taskRepo, taskService)
+	api.GET("/tasks/:task_id/prechange-route", prechangeRoute.Get, wsAccess)
+	api.PUT("/tasks/:task_id/prechange-route", prechangeRoute.Put, wsAccess, rbac(mw.PermUpdateTask))
+	api.POST("/tasks/:task_id/prechange-route/transition", prechangeRoute.Transition, wsAccess, rbac(mw.PermUpdateTask))
 	api.GET("/tasks/:task_id/transition-receipts", transitionReceiptHandler.ListReceipts, wsAccess)
 	api.POST("/native-review/receipts", nativeReviewHandler.IssueReceipt)
 	api.GET("/native-review/receipts/:receipt_id", nativeReviewHandler.GetReceipt)
@@ -101,17 +107,34 @@ func registerTaskRoutes(deps *apiDeps) {
 	api.GET("/tasks/:task_id/external-ref", taskExternalRefHandler.Get, wsAccess)
 	api.PUT("/tasks/:task_id/external-ref", taskExternalRefHandler.Put, wsAccess, rbac(mw.PermUpdateTask))
 	// Runner reads of typed turn outcomes: latest outcomes of a session, the active wait.
+	shared := handler.NewSharedResultHandler(postgres.NewSharedResultRepo(db,
+		deps.cfg.SharedResult.CapabilityEnabled, deps.cfg.SharedResult.ExposureEnabled), taskService,
+		deps.cfg.SharedResult.CapabilityEnabled, deps.cfg.SharedResult.ExposureEnabled)
+	api.GET("/shared-result-capabilities", shared.Capabilities)
+	api.POST("/tasks/:task_id/result-exports", shared.Stage, wsAccess, rbac(mw.PermUpdateTask))
+	api.GET("/result-exports/:export_id/preview", shared.Preview)
+	api.GET("/result-exports/:export_id/preview-content/:export_artifact_id", shared.PreviewContent)
+	api.POST("/result-exports/:export_id/disclosures", shared.Authorize)
+	api.POST("/result-disclosures/:disclosure_id/activate", shared.Activate)
+	api.POST("/result-disclosures/:disclosure_id/revoke", shared.Revoke)
+	api.GET("/result-disclosures/:disclosure_id", shared.Inspect)
+	api.GET("/result-disclosures/:disclosure_id/content/:export_artifact_id", shared.Content)
+	api.POST("/tasks/:task_id/waits/:wait_id/delivery", shared.Delivery, wsAccess, rbac(mw.PermUpdateTask))
 	typedOutcomeHandler := handler.NewTypedOutcomeHandler(
 		service.NewTypedOutcomeService(postgres.NewTaskWaitRepo(db), postgres.NewTurnOutcomeRepo(db),
 			service.WithControllerCheck(func(ctx context.Context, ws uuid.UUID, by service.WaitResolver) (bool, error) {
 				return runtimeRepo.IsController(ctx, ws, postgres.RuntimeActor{
 					AgentID: by.AgentID, AuthWorkspaceID: by.AuthWorkspaceID, Connector: by.Connector})
-			})), taskService)
+			})), taskService).WithSharedResults(shared)
 	api.GET("/tasks/:task_id/turn-outcomes", typedOutcomeHandler.ListTurnOutcomes, wsAccess)
 	api.GET("/tasks/:task_id/wait", typedOutcomeHandler.GetActiveWait, wsAccess)
 	// The runner (the wait's own agent, or the workspace's controller) marks a
 	// wait ended by the event it observed.
 	api.POST("/tasks/:task_id/waits/:wait_id/resolve", typedOutcomeHandler.ResolveWait, wsAccess, rbac(mw.PermUpdateTask))
+	observerGrantHandler := handler.NewResultObserverGrantHandler(postgres.NewResultObserverGrantRepo(db), taskService)
+	api.POST("/tasks/:task_id/result-observer-grants", observerGrantHandler.Create, wsAccess, rbac(mw.PermUpdateTask))
+	api.GET("/tasks/:task_id/result-observer-grants/:observer_grant_id", observerGrantHandler.Get, wsAccess)
+	api.DELETE("/tasks/:task_id/result-observer-grants/:observer_grant_id", observerGrantHandler.Revoke, wsAccess, rbac(mw.PermUpdateTask))
 	// Turn-ending commands: ask an agent, answer it, finish a card with a typed result.
 	if cmds, ok := taskService.(service.TypedOutcomeCommands); ok {
 		typedCommandHandler := handler.NewTypedOutcomeCommandHandler(cmds, taskService)
@@ -123,21 +146,13 @@ func registerTaskRoutes(deps *apiDeps) {
 	// the comment and the checkout change in one transaction.
 	turnCommandHandler := handler.NewTurnCommandHandler(service.NewTurnCommandService(
 		postgres.NewTurnCommandRepo(db), vcsLinkRepo, service.TurnHooksFor(taskService),
-		func(ctx context.Context, ws uuid.UUID) (gitlabapi.MergeRequestChecker, bool) {
-			cfg, _, ok := vcsIntegrationResolver.ResolveGitLab(ctx, ws)
-			if !ok || cfg.BaseURL == "" || cfg.Token == "" {
-				return nil, false
-			}
-			return gitlabapi.NewClient(cfg.BaseURL, cfg.Token), true
-		}).WithGitHub(func(ctx context.Context, ws uuid.UUID) (githubapi.PullRequestChecker, bool) {
-		cfg, _, ok := vcsIntegrationResolver.ResolveGitHub(ctx, ws)
-		if !ok || cfg.Token == "" {
-			return nil, false
-		}
-		return githubapi.NewClient(cfg.Token), true
-	}).WithHumanGate(commentService, taskService), taskService)
-	api.POST("/tasks/:task_id/wait", turnCommandHandler.WaitFor, wsAccess, rbac(mw.PermUpdateTask))
-	api.POST("/tasks/:task_id/next", turnCommandHandler.ContinueNext, wsAccess, rbac(mw.PermUpdateTask))
+		vcsIntegrationResolver.GitLabWaitChecker).
+		WithGitHub(vcsIntegrationResolver.GitHubWaitChecker).
+		WithHumanGate(commentService, taskService), taskService).WithSharedResults(shared)
+	// Shared-result waits revalidate disclosure on every replay and own their receipt.
+	fencedReceipts := mw.IdempotencyReceipts(deps.idempotencyRepo, 16<<20, handler.HasResultFence)
+	api.POST("/tasks/:task_id/wait", turnCommandHandler.WaitFor, wsAccess, rbac(mw.PermUpdateTask), fencedReceipts)
+	api.POST("/tasks/:task_id/next", turnCommandHandler.ContinueNext, wsAccess, rbac(mw.PermUpdateTask), fencedReceipts)
 	api.POST("/tasks/:task_id/handoff", turnCommandHandler.HandOff, wsAccess, rbac(mw.PermUpdateTask))
 	api.POST("/tasks/:task_id/notes", turnCommandHandler.AddNote, wsAccess, rbac(mw.PermAddComment))
 	api.POST("/tasks/:task_id/ask-human", turnCommandHandler.AskHuman, wsAccess, rbac(mw.PermUpdateTask))

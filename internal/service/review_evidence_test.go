@@ -74,14 +74,14 @@ func (h *evidenceHarness) comment(body string) {
 }
 
 func (h *evidenceHarness) passes() bool {
-	ok, _ := h.svc.passesReviewEvidenceGate(context.Background(), h.task)
+	ok, _ := h.svc.passesReviewEvidenceGate(context.Background(), h.task, nil)
 	return ok
 }
 
 // strictReported is what the 422 will claim decided the refusal. It must match
 // the condition that actually ran.
 func (h *evidenceHarness) strictReported() bool {
-	_, strict := h.svc.passesReviewEvidenceGate(context.Background(), h.task)
+	_, strict := h.svc.passesReviewEvidenceGate(context.Background(), h.task, nil)
 	return strict
 }
 
@@ -140,8 +140,8 @@ func TestReviewEvidence_Strict_NoCommentsAtAllRefused(t *testing.T) {
 
 func TestReviewEvidence_Strict_CommentWithURLPasses(t *testing.T) {
 	for _, body := range []string{
-		"MR: https://gitlab.example.invalid/entire-vc/evc-mesh/-/merge_requests/12",
-		"пайплайн зелёный, лог http://example.invalid/job/9",
+		"MR: https://git.example.invalid/entire-vc/evc-mesh/-/merge_requests/12",
+		"пайплайн зелёный, лог http://ci.internal/job/9",
 		"see HTTPS://EXAMPLE.COM/proof for the run",
 		"multi\nline\nwith https://x.test/y buried in it",
 	} {

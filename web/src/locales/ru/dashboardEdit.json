@@ -31,6 +31,28 @@
     "noMatch": "Ничего не найдено",
     "empty": "Вам не доступно ни одного виджета"
   },
+  "runnerQuota": {
+    "title": "Остатки пулов Runner",
+    "description": "Остатки квот и ближайшие сбросы по пулам Runner",
+    "remaining": "Остаток",
+    "missingValue": "—",
+    "credits": "{{value}} кредитов",
+    "observed": "Наблюдение",
+    "reset": "Сброс",
+    "nextReset": "Ближайший сброс",
+    "stale": "Просрочено",
+    "errorKind": "Причина: {{kind}}",
+    "poolEmpty": "Наблюдений пока нет",
+    "empty": "В этом рабочем пространстве нет пулов квот Runner.",
+    "loadError": "Не удалось загрузить остатки пулов Runner.",
+    "status": {
+      "available": "Доступно",
+      "exhausted": "Исчерпано",
+      "unknown": "Нет показания",
+      "auth_error": "Ошибка авторизации",
+      "network_error": "Ошибка сети"
+    }
+  },
   "settingsForm": {
     "title": "Заголовок",
     "titleHint": "Заменяет название виджета",
