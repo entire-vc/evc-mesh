@@ -188,8 +188,8 @@ func (h *ExtensionAuthorizeHandler) decide(c echo.Context, wsID uuid.UUID, projI
 	var wsRole string
 	var active bool
 	err = h.db.QueryRowxContext(ctx, `
-		SELECT m.role::text, u.is_active FROM workspace_members m JOIN users u ON u.id = m.user_id
-		WHERE m.workspace_id = $1 AND m.user_id = $2`, wsID, userID).Scan(&wsRole, &active)
+		SELECT m.role::text, u.is_active FROM users u CROSS JOIN LATERAL mesh_workspace_member_role($1, u.id) m(role)
+		WHERE u.id = $2 AND m.role IS NOT NULL`, wsID, userID).Scan(&wsRole, &active)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, extAuthzNotMember, nil
 	}

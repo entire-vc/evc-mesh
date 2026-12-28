@@ -122,7 +122,7 @@ func runtimeAdmin(ctx context.Context, q sqlx.QueryerContext, ws uuid.UUID, acto
 	var allowed bool
 	err := sqlx.GetContext(ctx, q, &allowed, `SELECT EXISTS (
 		SELECT 1 FROM workspaces w WHERE w.id=$1 AND w.deleted_at IS NULL
-		AND (w.owner_id=$2 OR EXISTS (SELECT 1 FROM workspace_members m WHERE m.workspace_id=w.id AND m.user_id=$2 AND m.role IN ('owner','admin'))))`, ws, actor.UserID)
+		AND (w.owner_id=$2 OR COALESCE(mesh_workspace_member_role(w.id, $2) IN ('owner','admin'),false)))`, ws, actor.UserID)
 	if err != nil {
 		return err
 	}
@@ -159,8 +159,7 @@ func runtimeCatalogEditor(ctx context.Context, q sqlx.QueryerContext, ws uuid.UU
 	}
 	err := sqlx.GetContext(ctx, q, &row, `SELECT m.operator_user_id AS operator,
 		EXISTS (SELECT 1 FROM workspaces w WHERE w.id=$2 AND w.deleted_at IS NULL
-			AND (w.owner_id=m.operator_user_id OR EXISTS (SELECT 1 FROM workspace_members wm
-				WHERE wm.workspace_id=w.id AND wm.user_id=m.operator_user_id AND wm.role IN ('owner','admin')))) AS admin,
+			AND (w.owner_id=m.operator_user_id OR COALESCE(mesh_workspace_member_role(w.id, m.operator_user_id) IN ('owner','admin'),false))) AS admin,
 		(a.workspace_id=$2 OR EXISTS (SELECT 1 FROM agent_workspace_grants g
 			WHERE g.agent_id=a.id AND g.workspace_id=$2 AND g.revoked_at IS NULL)) AS connected
 		FROM agents a LEFT JOIN user_runtime_managers m

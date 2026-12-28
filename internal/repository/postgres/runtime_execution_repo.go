@@ -401,8 +401,8 @@ func executionReader(ctx context.Context, q sqlx.QueryerContext, ws uuid.UUID, a
 		Admin  bool `db:"admin"`
 	}
 	err = sqlx.GetContext(ctx, q, &role, `SELECT
-		(w.owner_id=$2 OR EXISTS (SELECT 1 FROM workspace_members m WHERE m.workspace_id=w.id AND m.user_id=$2)) AS member,
-		(w.owner_id=$2 OR EXISTS (SELECT 1 FROM workspace_members m WHERE m.workspace_id=w.id AND m.user_id=$2 AND m.role IN ('owner','admin'))) AS admin
+		(w.owner_id=$2 OR mesh_workspace_member_role(w.id, $2) IS NOT NULL) AS member,
+		(w.owner_id=$2 OR COALESCE(mesh_workspace_member_role(w.id, $2) IN ('owner','admin'),false)) AS admin
 		FROM workspaces w WHERE w.id=$1 AND w.deleted_at IS NULL`, ws, actor.UserID)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !role.Member) {
 		return false, false, uuid.Nil, apierror.Forbidden("not a member of this workspace")

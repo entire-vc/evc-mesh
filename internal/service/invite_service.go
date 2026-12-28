@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -20,6 +21,21 @@ import (
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
+type inviteAcceptTxRepo interface {
+	AcceptWithMembership(ctx context.Context, invite *domain.WorkspaceInvite, userID uuid.UUID) error
+}
+
+// InviteServiceOption customizes inviteService behavior.
+type InviteServiceOption func(*inviteService)
+
+// WithInviteSSOOnly disables password-based invite acceptance when true while
+// keeping authenticated passwordless invite acceptance enabled.
+func WithInviteSSOOnly(ssoOnly bool) InviteServiceOption {
+	return func(s *inviteService) {
+		s.ssoOnly = ssoOnly
+	}
+}
+
 type inviteService struct {
 	inviteRepo    repository.WorkspaceInviteRepository
 	userRepo      repository.UserRepository
@@ -28,6 +44,13 @@ type inviteService struct {
 	emailSvc      EmailService
 	authSvc       *auth.Service
 	baseURL       string
+	ssoOnly       bool
+	quotaSvc      QuotaService
+}
+
+// SetQuotaService wires optional quota enforcement into invite creation.
+func (s *inviteService) SetQuotaService(q QuotaService) {
+	s.quotaSvc = q
 }
 
 // NewInviteService creates a new WorkspaceInviteService.
@@ -39,8 +62,9 @@ func NewInviteService(
 	emailSvc EmailService,
 	authSvc *auth.Service,
 	baseURL string,
+	opts ...InviteServiceOption,
 ) WorkspaceInviteService {
-	return &inviteService{
+	s := &inviteService{
 		inviteRepo:    inviteRepo,
 		userRepo:      userRepo,
 		memberRepo:    memberRepo,
@@ -49,6 +73,12 @@ func NewInviteService(
 		authSvc:       authSvc,
 		baseURL:       baseURL,
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
 }
 
 // deliver sends an invitation email and classifies the outcome.
@@ -121,7 +151,13 @@ func (s *inviteService) CreateInvite(ctx context.Context, input CreateInviteInpu
 		CreatedAt:   now,
 	}
 
-	if err := s.inviteRepo.Create(ctx, invite); err != nil {
+	if s.quotaSvc != nil {
+		if err := s.quotaSvc.WithAddUserQuota(ctx, input.WorkspaceID, input.Email, func(txCtx context.Context) error {
+			return s.inviteRepo.Create(txCtx, invite)
+		}); err != nil {
+			return nil, err
+		}
+	} else if err := s.inviteRepo.Create(ctx, invite); err != nil {
 		return nil, fmt.Errorf("invite_service.CreateInvite: %w", err)
 	}
 
@@ -192,6 +228,14 @@ func (s *inviteService) GetByToken(ctx context.Context, token string) (*domain.W
 }
 
 func (s *inviteService) AcceptInvite(ctx context.Context, input AcceptInviteInput) (accessToken, refreshToken string, err error) {
+	if s.ssoOnly && input.AuthenticatedUserID == uuid.Nil {
+		return "", "", &apierror.Error{
+			Code:      http.StatusForbidden,
+			ErrorCode: "sso_only",
+			Message:   "password invite acceptance is disabled; sign in with SSO",
+		}
+	}
+
 	invite, err := s.inviteRepo.GetByToken(ctx, input.Token)
 	if err != nil {
 		return "", "", fmt.Errorf("invite_service.AcceptInvite: %w", err)
@@ -200,17 +244,41 @@ func (s *inviteService) AcceptInvite(ctx context.Context, input AcceptInviteInpu
 		return "", "", apierror.BadRequest("invite is invalid or has expired")
 	}
 
+	// Invites created before email normalization landed may still carry a
+	// mixed-case or padded address; canonicalize on read so lookup, creation
+	// and the closing login all agree on one identity.
+	email := auth.NormalizeEmail(invite.Email)
+
+	// Authenticated (e.g. SSO) passwordless acceptance: caller must already
+	// hold a valid interactive user session whose canonical email matches the
+	// invite email.
+	if input.AuthenticatedUserID != uuid.Nil {
+		user, getErr := s.userRepo.GetByID(ctx, input.AuthenticatedUserID)
+		if getErr != nil {
+			return "", "", fmt.Errorf("invite_service.AcceptInvite: %w", getErr)
+		}
+		if user == nil || !user.IsActive {
+			return "", "", auth.ErrUserInactive
+		}
+		if auth.NormalizeEmail(user.Email) != email {
+			return "", "", apierror.Forbidden("signed-in account email does not match this invitation")
+		}
+		if acceptErr := s.acceptForUser(ctx, invite, email, user, false); acceptErr != nil {
+			return "", "", acceptErr
+		}
+		tokens, tokErr := s.authSvc.IssueTokensForUser(ctx, user)
+		if tokErr != nil {
+			return "", "", fmt.Errorf("invite_service.AcceptInvite: %w", tokErr)
+		}
+		return tokens.AccessToken, tokens.RefreshToken, nil
+	}
+
 	if input.Password == "" {
 		return "", "", apierror.ValidationError(map[string]string{"password": "password is required"})
 	}
 	if validateErr := auth.ValidatePassword(input.Password); validateErr != nil {
 		return "", "", validateErr
 	}
-
-	// Invites created before email normalization landed may still carry a
-	// mixed-case or padded address; canonicalize on read so lookup, creation
-	// and the closing login all agree on one identity.
-	email := auth.NormalizeEmail(invite.Email)
 
 	// Falling back to the address is a last resort, not the normal path. It is
 	// how a whole instance ends up with every member displayed as their own
@@ -233,7 +301,8 @@ func (s *inviteService) AcceptInvite(ctx context.Context, input AcceptInviteInpu
 		return "", "", fmt.Errorf("invite_service.AcceptInvite: %w", err)
 	}
 
-	if user == nil {
+	createUser := user == nil
+	if createUser {
 		hash, hashErr := bcrypt.GenerateFromPassword([]byte(input.Password), userPasswordBcryptCost)
 		if hashErr != nil {
 			return "", "", apierror.InternalError("failed to hash password")
@@ -259,41 +328,10 @@ func (s *inviteService) AcceptInvite(ctx context.Context, input AcceptInviteInpu
 			CreatedAt:          now,
 			UpdatedAt:          now,
 		}
-		if createErr := s.userRepo.Create(ctx, user); createErr != nil {
-			// Never surface the raw driver/constraint text to the client.
-			var pqErr *pq.Error
-			if errors.As(createErr, &pqErr) && pqErr.Code == "23505" {
-				return "", "", apierror.Conflict("an account with this email or username already exists")
-			}
-			slog.Error("invite: create user failed", "email", email, "error", createErr)
-			return "", "", apierror.InternalError("could not create an account for this invite")
-		}
 	}
 
-	// Add to workspace if not already a member.
-	existing, err := s.memberRepo.GetByWorkspaceAndUser(ctx, invite.WorkspaceID, user.ID)
-	if err != nil {
-		return "", "", fmt.Errorf("invite_service.AcceptInvite: %w", err)
-	}
-	if existing == nil {
-		now := time.Now()
-		member := &domain.WorkspaceMember{
-			ID:          uuid.New(),
-			WorkspaceID: invite.WorkspaceID,
-			UserID:      user.ID,
-			Role:        invite.Role,
-			InvitedBy:   invite.InvitedBy,
-			CreatedAt:   now,
-			UpdatedAt:   now,
-		}
-		if createErr := s.memberRepo.Create(ctx, member); createErr != nil {
-			return "", "", fmt.Errorf("invite_service.AcceptInvite: %w", createErr)
-		}
-	}
-
-	// Mark invite accepted.
-	if acceptErr := s.inviteRepo.Accept(ctx, invite.ID); acceptErr != nil {
-		return "", "", fmt.Errorf("invite_service.AcceptInvite: %w", acceptErr)
+	if acceptErr := s.acceptForUser(ctx, invite, email, user, createUser); acceptErr != nil {
+		return "", "", acceptErr
 	}
 
 	// Issue JWT via login.
@@ -302,6 +340,86 @@ func (s *inviteService) AcceptInvite(ctx context.Context, input AcceptInviteInpu
 		return "", "", fmt.Errorf("invite_service.AcceptInvite: %w", err)
 	}
 	return tokens.AccessToken, tokens.RefreshToken, nil
+}
+
+// Both password and SSO acceptance must check read-only mode under the same
+// workspace lock that protects the pending seat and the membership write.
+func (s *inviteService) acceptForUser(ctx context.Context, invite *domain.WorkspaceInvite, email string, user *domain.User, createUser bool) error {
+	applyAccept := func(txCtx context.Context) error {
+		if !createUser {
+			return s.acceptAndEnsureMembership(txCtx, invite, user.ID)
+		}
+
+		// Mark invite accepted conditionally inside the workspace lock so
+		// concurrent revoke + re-invite + accept cannot exceed max_users.
+		if acceptErr := s.inviteRepo.Accept(txCtx, invite.ID); acceptErr != nil {
+			var apiErr *apierror.Error
+			if errors.As(acceptErr, &apiErr) {
+				return acceptErr
+			}
+			return fmt.Errorf("invite_service.AcceptInvite: %w", acceptErr)
+		}
+
+		if createErr := s.userRepo.Create(txCtx, user); createErr != nil {
+			// Never surface the raw driver/constraint text to the client.
+			var pqErr *pq.Error
+			if errors.As(createErr, &pqErr) && pqErr.Code == "23505" {
+				return apierror.Conflict("an account with this email or username already exists")
+			}
+			slog.Error("invite: create user failed", "email", email, "error", createErr)
+			return apierror.InternalError("could not create an account for this invite")
+		}
+		return s.ensureInviteMembership(txCtx, invite, user.ID)
+	}
+	if s.quotaSvc == nil {
+		return applyAccept(ctx)
+	}
+	return s.quotaSvc.WithAddUserQuota(ctx, invite.WorkspaceID, email, applyAccept)
+}
+
+func (s *inviteService) acceptAndEnsureMembership(ctx context.Context, invite *domain.WorkspaceInvite, userID uuid.UUID) error {
+	if txRepo, ok := s.inviteRepo.(inviteAcceptTxRepo); ok {
+		if err := txRepo.AcceptWithMembership(ctx, invite, userID); err != nil {
+			var apiErr *apierror.Error
+			if errors.As(err, &apiErr) {
+				return apiErr
+			}
+			return fmt.Errorf("invite_service.AcceptInvite: %w", err)
+		}
+		return nil
+	}
+	if acceptErr := s.inviteRepo.Accept(ctx, invite.ID); acceptErr != nil {
+		var apiErr *apierror.Error
+		if errors.As(acceptErr, &apiErr) {
+			return apiErr
+		}
+		return fmt.Errorf("invite_service.AcceptInvite: %w", acceptErr)
+	}
+	return s.ensureInviteMembership(ctx, invite, userID)
+}
+
+func (s *inviteService) ensureInviteMembership(ctx context.Context, invite *domain.WorkspaceInvite, userID uuid.UUID) error {
+	existing, err := s.memberRepo.GetByWorkspaceAndUser(ctx, invite.WorkspaceID, userID)
+	if err != nil {
+		return fmt.Errorf("invite_service.AcceptInvite: %w", err)
+	}
+	if existing != nil {
+		return nil
+	}
+	now := time.Now()
+	member := &domain.WorkspaceMember{
+		ID:          uuid.New(),
+		WorkspaceID: invite.WorkspaceID,
+		UserID:      userID,
+		Role:        invite.Role,
+		InvitedBy:   invite.InvitedBy,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	if createErr := s.memberRepo.Create(ctx, member); createErr != nil {
+		return fmt.Errorf("invite_service.AcceptInvite: %w", createErr)
+	}
+	return nil
 }
 
 func generateToken() (string, error) {

@@ -278,13 +278,16 @@ func (h *RuleHandler) EvaluateRules(c echo.Context) error {
 		req.WorkspaceID = wsID
 	}
 
-	// A dry run over a task or project the caller may not open would tell them
-	// about it all the same.
-	if req.TaskID != nil && !mw.MayAccessTask(c, *req.TaskID) {
-		return c.JSON(http.StatusNotFound, apierror.NotFound("Task"))
+	// This POST takes its project scope from the body.
+	if req.TaskID != nil {
+		if denied := mw.CheckTaskWrite(c, *req.TaskID, apierror.NotFound("Task")); denied != nil {
+			return c.JSON(denied.Code, denied)
+		}
 	}
-	if req.ProjectID != nil && !mw.MayAccessProject(c, *req.ProjectID) {
-		return c.JSON(http.StatusForbidden, apierror.Forbidden("not a member of this project"))
+	if req.ProjectID != nil {
+		if denied := mw.CheckProjectWrite(c, *req.ProjectID, apierror.Forbidden("not a member of this project")); denied != nil {
+			return c.JSON(denied.Code, denied)
+		}
 	}
 
 	actorID, actorType := actorctx.FromContext(c.Request().Context())

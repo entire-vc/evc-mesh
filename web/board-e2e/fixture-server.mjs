@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 const project = { id: "pagination-project", name: "ContentHub fixture", slug: "contenthub", workspace_id: "pagination-workspace", settings: {} };
 const otherProject = { ...project, id: "other-project", name: "Other project", slug: "other" };
 const workspace = { id: project.workspace_id, name: "Board regression", slug: "board-fixture", settings: {} };
-const user = { id: "fixture-user", name: "Board reviewer", email: "reviewer@example.test", role: "owner" };
+const user = { id: "fixture-user", name: "Board reviewer", email: "reviewer@example.test", role: "owner", is_instance_admin: true };
 const statuses = [
   ["backlog", "Backlog", "#94a3b8"], ["todo", "Todo", "#3b82f6"], ["in_progress", "In Progress", "#eab308"],
   ["review", "Review", "#a855f7"], ["done", "Done", "#22c55e"], ["cancelled", "Cancelled", "#64748b"],
@@ -102,11 +102,13 @@ const broadcast = (event) => {
 // Extensions catalog (U4): every installed theme is listed as a kind=theme extension next to one connected integration.
 const extSummary = (t) => ({
   id: t.id, name: t.name, version: t.version, kind: "theme", runtime: "builtin", publisher: t.publisher, description: t.description,
-  category: "documents", source: t.source, trust_level: t.trust_level, blocked: false, blocked_reason: "", allowed: true, manifest: { capabilities: {} },
+  category: "documents", source: t.source, trust_level: t.trust_level, blocked: false, blocked_reason: "", allowed: true,
+  levels: { instance: true, workspace: true, project: false }, manifest: { capabilities: {} },
 });
 const gitlabExt = {
   id: "gitlab", name: "GitLab", version: "1.0.0", kind: "integration", runtime: "builtin", publisher: "Entire VC", description: "Merge requests and pipelines on tasks",
   category: "development", source: "builtin", trust_level: "builtin", blocked: false, blocked_reason: "", allowed: true,
+  levels: { instance: true, workspace: true, project: true },
   manifest: { capabilities: {}, settings: { instance: { type: "object", properties: { base_url: { type: "string", title: "Base URL" }, token: { type: "string", title: "Access token", "x-secret": true } }, required: ["base_url"] } } },
 };
 let installed = [graphite, forge, meshDefault], instTheme = { theme_id: null, settings: {}, version: 1, contrast_warnings: [] };

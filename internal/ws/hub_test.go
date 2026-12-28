@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -100,11 +101,36 @@ func TestHub_FanOut_DashboardUpdatedReachesWorkspaceSubscribers(t *testing.T) {
 	assert.False(t, received(otherWorkspace), "another workspace must not get it")
 }
 
-func TestHub_FanOut_InvalidPayloadAndSlowClient(t *testing.T) {
-	var buf bytes.Buffer
+// The default logger can receive writes from other goroutines while the test
+// reads the captured output. Use the same lock for writes and snapshots.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func captureHubLogs(t *testing.T) *logBuffer {
+	t.Helper()
+	buf := &logBuffer{}
 	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	slog.SetDefault(slog.New(slog.NewTextHandler(buf, nil)))
 	t.Cleanup(func() { slog.SetDefault(prev) })
+	return buf
+}
+
+func TestHub_FanOut_InvalidPayloadAndSlowClient(t *testing.T) {
+	buf := captureHubLogs(t)
 
 	h := NewHub(nil)
 	h.fanOut(&redis.Message{Channel: "ws:ws-mine", Payload: `{not-json`})
@@ -126,10 +152,7 @@ func TestHub_FanOut_InvalidPayloadAndSlowClient(t *testing.T) {
 }
 
 func TestHub_Run_LifecycleAndSubscribeFailure(t *testing.T) {
-	var buf bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(prev) })
+	buf := captureHubLogs(t)
 
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
@@ -142,7 +165,6 @@ func TestHub_Run_LifecycleAndSubscribeFailure(t *testing.T) {
 	hErr.Run(cctx)
 	assert.Contains(t, buf.String(), "ws hub failed to subscribe to Redis pub/sub")
 
-	buf.Reset()
 	h := NewHub(rdb)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -150,6 +172,10 @@ func TestHub_Run_LifecycleAndSubscribeFailure(t *testing.T) {
 		h.Run(ctx)
 		close(done)
 	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
 
 	c1 := NewClient(nil, h, Principal{UserID: uuid.New(), WorkspaceSlug: "ws-mine"}, nil)
 	c2 := NewClient(nil, h, Principal{UserID: uuid.New(), WorkspaceSlug: "ws-mine"}, nil)

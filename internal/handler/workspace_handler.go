@@ -45,11 +45,23 @@ type IconStorage interface {
 type WorkspaceHandler struct {
 	workspaceService service.WorkspaceService
 	storage          IconStorage // nil when S3 is not configured
+	admins           InstanceAdminChecker
+	checkAdminCreate bool
+	checkAdminDelete bool
 }
 
 // NewWorkspaceHandler creates a new WorkspaceHandler with the given service.
 func NewWorkspaceHandler(ws service.WorkspaceService) *WorkspaceHandler {
 	return &WorkspaceHandler{workspaceService: ws}
+}
+
+// WithInstanceAdminChecker wires the instance-admin check used to bypass
+// MESH_ALLOW_WORKSPACE_CREATE / MESH_ALLOW_WORKSPACE_DELETE for human instance
+// admins. Checks only execute when the corresponding flag is false.
+func (h *WorkspaceHandler) WithInstanceAdminChecker(admins InstanceAdminChecker, allowCreate, allowDelete bool) {
+	h.admins = admins
+	h.checkAdminCreate = !allowCreate
+	h.checkAdminDelete = !allowDelete
 }
 
 // WithStorage attaches a storage client for icon uploads.
@@ -193,7 +205,17 @@ func (h *WorkspaceHandler) Create(c echo.Context) error {
 		DefaultLocale: domain.DefaultLocale,
 	}
 
-	if err := h.workspaceService.Create(c.Request().Context(), workspace); err != nil {
+	ctx := c.Request().Context()
+	if h.checkAdminCreate && h.admins != nil && ownerID != uuid.Nil {
+		isAdmin, err := h.admins.IsInstanceAdmin(ctx, ownerID)
+		if err != nil {
+			return handleError(c, err)
+		}
+		if isAdmin {
+			ctx = service.WithInstanceAdmin(ctx, true)
+		}
+	}
+	if err := h.workspaceService.Create(ctx, workspace); err != nil {
 		return handleError(c, err)
 	}
 
@@ -268,7 +290,19 @@ func (h *WorkspaceHandler) Delete(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, apierror.BadRequest("invalid workspace_id"))
 	}
 
-	if err := h.workspaceService.Delete(c.Request().Context(), wsID); err != nil {
+	ctx := c.Request().Context()
+	if h.checkAdminDelete && h.admins != nil && !mw.IsAgent(c) {
+		if userID, err := mw.GetUserID(c); err == nil && userID != uuid.Nil {
+			isAdmin, adminErr := h.admins.IsInstanceAdmin(ctx, userID)
+			if adminErr != nil {
+				return handleError(c, adminErr)
+			}
+			if isAdmin {
+				ctx = service.WithInstanceAdmin(ctx, true)
+			}
+		}
+	}
+	if err := h.workspaceService.Delete(ctx, wsID); err != nil {
 		return handleError(c, err)
 	}
 

@@ -6,11 +6,13 @@ import { useLocation, useNavigate, useParams } from "react-router";
 import {
   Bell,
   ChevronRight,
+  ExternalLink,
   LayoutGrid,
   Loader2,
   LogOut,
   Network,
   Search as SearchIcon,
+  X,
 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { useAuthStore } from "@/stores/auth";
@@ -19,6 +21,7 @@ import { useProjectStore } from "@/stores/project";
 import { useTaskStore } from "@/stores/task";
 import { useNotificationStore } from "@/stores/notification";
 import { useDashboardsStore } from "@/stores/dashboards";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Avatar } from "@/components/ui/avatar";
 import { ProjectLabel } from "@/components/ui/project-label";
@@ -242,17 +245,37 @@ function useTaskSearch() {
 // TaskSearchBox — the actual search input + dropdown
 // ---------------------------------------------------------------------------
 
-function TaskSearchBox({ wsSlug }: { wsSlug: string | undefined }) {
+function TaskSearchBox({
+  wsSlug,
+  compactOnMobile = false,
+  resetKey,
+}: {
+  wsSlug: string | undefined;
+  compactOnMobile?: boolean;
+  resetKey?: string;
+}) {
   const { t } = useTranslation("shell");
   const navigate = useNavigate();
   const { query, handleQueryChange, results, isLoading, clear } =
     useTaskSearch();
   const [open, setOpen] = useState(false);
+  const [mobileExpanded, setMobileExpanded] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [activeIndex, setActiveIndex] = useState(-1);
 
   const showDropdown = open && query.trim().length >= 2;
+
+  useEffect(() => {
+    setMobileExpanded(false);
+  }, [compactOnMobile, resetKey]);
+
+  const collapseMobileSearch = useCallback(() => {
+    setMobileExpanded(false);
+    setOpen(false);
+    setActiveIndex(-1);
+    inputRef.current?.blur();
+  }, []);
 
   // Close on outside click
   useEffect(() => {
@@ -279,6 +302,7 @@ function TaskSearchBox({ wsSlug }: { wsSlug: string | undefined }) {
       navigate(`/w/${wsSlug}/p/${result.projectSlug}/t/${result.task.id}`);
       clear();
       setOpen(false);
+      setMobileExpanded(false);
       setActiveIndex(-1);
       inputRef.current?.blur();
     },
@@ -287,14 +311,20 @@ function TaskSearchBox({ wsSlug }: { wsSlug: string | undefined }) {
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLInputElement>) => {
-      if (!showDropdown) return;
-
       if (e.key === "Escape") {
-        setOpen(false);
-        setActiveIndex(-1);
-        inputRef.current?.blur();
-        return;
+        if (showDropdown) {
+          setOpen(false);
+          setActiveIndex(-1);
+          inputRef.current?.blur();
+          return;
+        }
+        if (compactOnMobile && mobileExpanded) {
+          collapseMobileSearch();
+          return;
+        }
       }
+
+      if (!showDropdown) return;
 
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -314,44 +344,88 @@ function TaskSearchBox({ wsSlug }: { wsSlug: string | undefined }) {
         return;
       }
     },
-    [showDropdown, results, activeIndex, handleSelect],
+    [showDropdown, results, activeIndex, handleSelect, compactOnMobile, mobileExpanded, collapseMobileSearch],
   );
 
+  const showMobileToggle = compactOnMobile && !mobileExpanded;
+
   return (
-    <div ref={containerRef} className="relative order-2 w-full md:order-none md:w-64">
-      <SearchIcon className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground pointer-events-none" />
-      {isLoading && (
-        <Loader2 className="absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground animate-spin pointer-events-none" />
+    <>
+      {showMobileToggle && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          onClick={() => {
+            setMobileExpanded(true);
+            requestAnimationFrame(() => inputRef.current?.focus());
+          }}
+          aria-label={t("header.search.placeholder")}
+          title={t("header.search.placeholder")}
+          data-testid="mobile-search-toggle"
+          className="shrink-0 md:hidden"
+        >
+          <SearchIcon className="h-4 w-4" />
+        </Button>
       )}
-      {/* No type="search": it adds 3 DOM mutations to view.switch (perf budget). */}
-      <Input
-        ref={inputRef}
-        name="mesh-task-search"
-        data-1p-ignore
-        data-bwignore
-        placeholder={t("header.search.placeholder")}
-        aria-label={t("header.search.placeholder")}
-        className="pl-8 pr-8"
-        value={query}
-        onChange={(e) => {
-          const uuid = extractUUIDFromURL(e.target.value);
-          if (uuid) {
-            navigate(`/t/${uuid}`);
-            clear();
-            setOpen(false);
-            return;
-          }
-          handleQueryChange(normalizeSearchQuery(e.target.value));
-          setOpen(true);
-        }}
-        onFocus={() => setOpen(true)}
-        onKeyDown={handleKeyDown}
-        autoComplete="off"
-        spellCheck={false}
-        role="combobox"
-        aria-expanded={showDropdown}
-        aria-autocomplete="list"
-      />
+      <div
+        ref={containerRef}
+        className={cn(
+          "relative order-2 w-full md:order-none md:w-64",
+          showMobileToggle && "hidden md:block",
+        )}
+      >
+        <SearchIcon className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground pointer-events-none" />
+        {isLoading && (
+          <Loader2
+            className={cn(
+              "absolute top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground animate-spin pointer-events-none",
+              compactOnMobile && mobileExpanded ? "right-11 md:right-2.5" : "right-2.5",
+            )}
+          />
+        )}
+        {/* No type="search": it adds 3 DOM mutations to view.switch (perf budget). */}
+        <Input
+          ref={inputRef}
+          name="mesh-task-search"
+          data-1p-ignore
+          data-bwignore
+          placeholder={t("header.search.placeholder")}
+          aria-label={t("header.search.placeholder")}
+          className={cn("pl-8", compactOnMobile && mobileExpanded ? "pr-11 md:pr-8" : "pr-8")}
+          value={query}
+          onChange={(e) => {
+            const uuid = extractUUIDFromURL(e.target.value);
+            if (uuid) {
+              navigate(`/t/${uuid}`);
+              clear();
+              setOpen(false);
+              setMobileExpanded(false);
+              return;
+            }
+            handleQueryChange(normalizeSearchQuery(e.target.value));
+            setOpen(true);
+          }}
+          onFocus={() => setOpen(true)}
+          onKeyDown={handleKeyDown}
+          autoComplete="off"
+          spellCheck={false}
+          role="combobox"
+          aria-expanded={showDropdown}
+          aria-autocomplete="list"
+        />
+        {compactOnMobile && mobileExpanded && (
+          <button
+            type="button"
+            onClick={collapseMobileSearch}
+            aria-label={t("header.search.close")}
+            title={t("header.search.close")}
+            data-testid="mobile-search-close"
+            className="absolute right-0 top-1/2 flex -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:text-foreground md:hidden"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        )}
 
       {showDropdown && (
         <div
@@ -405,7 +479,8 @@ function TaskSearchBox({ wsSlug }: { wsSlug: string | undefined }) {
           )}
         </div>
       )}
-    </div>
+      </div>
+    </>
   );
 }
 
@@ -628,18 +703,36 @@ function TeamTabs() {
 
 function Search() {
   const { wsSlug } = useParams();
-  return <TaskSearchBox wsSlug={wsSlug} />;
+  const { pathname } = useLocation();
+  const isDocView = /\/docs\/[^/]+\/?$/.test(pathname) || /^\/d\/[^/]+\/?$/.test(pathname);
+  return <TaskSearchBox wsSlug={wsSlug} compactOnMobile={isDocView} resetKey={pathname} />;
 }
 
 // User menu — name and email open the profile screen, where theme,
 // language and app access live.
 function UserMenu() {
-  const { t } = useTranslation("shell");
+  const { t, i18n } = useTranslation("shell");
   const { wsSlug } = useParams();
   const navigate = useNavigate();
   const { user, logout } = useAuthStore();
   const { currentWorkspace } = useWorkspaceStore();
   const profileSlug = wsSlug ?? currentWorkspace?.slug;
+  const [portal, setPortal] = useState<{ url: string; title: string | { en?: string; ru?: string } | null } | null>(null);
+  useEffect(() => {
+    let ok = true;
+    void import("@/lib/runtime-config")
+      .then((m) => m.loadRuntimeConfig())
+      .then((cfg) => ok && setPortal(cfg.profilePortal));
+    return () => {
+      ok = false;
+    };
+  }, []);
+  const portalLabel =
+    typeof portal?.title === "string"
+      ? portal.title
+      : i18n.language.startsWith("ru")
+        ? (portal?.title?.ru ?? portal?.title?.en)
+        : (portal?.title?.en ?? portal?.title?.ru);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger>
@@ -673,6 +766,20 @@ function UserMenu() {
             <Bell className="mr-2 h-4 w-4" />
             {t("header.userMenu.notifications")}
           </DropdownMenuItem>
+        )}
+        {portal && (
+          <a
+            href={portal.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="user-menu-profile-portal"
+            className="block"
+          >
+            <DropdownMenuItem>
+              <ExternalLink className="mr-2 h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="truncate">{portalLabel ?? t("header.userMenu.portalFallback")}</span>
+            </DropdownMenuItem>
+          </a>
         )}
         <DropdownMenuItem onClick={logout}>
           <LogOut className="mr-2 h-4 w-4" />

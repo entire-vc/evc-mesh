@@ -10,6 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
+	"github.com/entire-vc/evc-mesh/internal/extensions"
 	"github.com/entire-vc/evc-mesh/internal/presence"
 	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/pagination"
@@ -24,6 +25,7 @@ type rulesService struct {
 	memberRepo     repository.WorkspaceMemberRepository
 	workspaceRepo  repository.WorkspaceRepository
 	projectRepo    repository.ProjectRepository
+	events         PublicEventDispatcher
 	ruleRepo       repository.RuleRepository                // optional; used for task count queries in team directory
 	statusRepo     repository.TaskStatusRepository          // optional; used to expand my_permissions.can_transition for empty configs
 	agentGrantRepo repository.AgentWorkspaceGrantRepository // optional; adds guest agents (task U3) to GetTeamDirectory
@@ -71,6 +73,11 @@ func WithRulesStatusRepo(sr repository.TaskStatusRepository) func(*rulesService)
 // agents.workspace_id filter, which is exactly the gap this option closes.
 func WithRulesAgentGrantRepo(r repository.AgentWorkspaceGrantRepository) func(*rulesService) {
 	return func(s *rulesService) { s.agentGrantRepo = r }
+}
+
+// WithRulesMemberEvents wires public events for member roles changed by team imports.
+func WithRulesMemberEvents(events PublicEventDispatcher) func(*rulesService) {
+	return func(s *rulesService) { s.events = events }
 }
 
 // applyRulesOptions applies functional options to a rulesService.
@@ -1072,6 +1079,7 @@ func (s *rulesService) importTeamConfig(ctx context.Context, workspaceID uuid.UU
 				result.Errors = append(result.Errors, fmt.Sprintf("human %q: update role error: %v", hc.Name, err))
 				continue
 			}
+			publishWorkspaceMemberEvent(ctx, s.events, extensions.EventWorkspaceMemberUpdated, workspaceID, m.User.ID, hc.Role)
 		}
 		// Profile fields: like the role, an empty value in the YAML means
 		// "not given" and keeps what is stored.

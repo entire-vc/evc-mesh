@@ -64,10 +64,15 @@ export const DocViewMeshDefault: DocViewView = ({ data, actions }) => {
     data.components;
 
   return (
-    <>
-      {/* Breadcrumbs, title and actions stay put while the body scrolls:
-          Edit must not be something you have to scroll back up to find. */}
-      <div className="shrink-0 pb-4">
+    // Below `md` the entire document view (breadcrumbs, title, actions, meta
+    // and body) shares one scroller so a multi-line heading never pins half the
+    // phone viewport. From `md` up the header stays fixed and only the article
+    // pane below it scrolls.
+    <div
+      data-testid="doc-view-scroll"
+      className="flex min-h-0 flex-1 flex-col overflow-y-auto md:overflow-hidden"
+    >
+      <div data-testid="doc-view-header" className="shrink-0 pb-3 md:pb-4">
         <Breadcrumbs />
 
         {/* One row from `md` up. On a phone the four actions leave the
@@ -76,13 +81,13 @@ export const DocViewMeshDefault: DocViewView = ({ data, actions }) => {
             `w-full md:flex-1` on the title below rather than by `flex-col` on
             this row, so the row keeps the `flex-wrap` that stops a long
             save message (the 409 conflict notice) from overflowing. */}
-        <div className="mt-2 flex flex-wrap items-center gap-y-2 gap-x-3">
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-2 md:mt-2">
           {/* Mobile titles wrap so touch users can read the full name.
               Desktop truncation needs min-w-0 to leave room for actions;
               the title attribute preserves the full name on hover. */}
           <h1
             title={open.title}
-            className="w-full min-w-0 break-words text-2xl font-semibold tracking-tight md:flex-1 md:truncate md:text-3xl"
+            className="w-full min-w-0 break-words text-xl font-semibold leading-snug tracking-tight md:flex-1 md:truncate md:text-3xl md:leading-tight"
           >
             {open.title}
           </h1>
@@ -125,15 +130,17 @@ export const DocViewMeshDefault: DocViewView = ({ data, actions }) => {
 
         <Meta />
       </div>
-      {/* Outside the scroll container: the notice explains why the page did
+      {/* Outside the desktop scroll container: the notice explains why the page did
           not jump where the link promised, and scrolling it out of sight
           would take the explanation away with it. */}
       {!data.editing && data.anchorNotice && <AnchorNotice kind={data.anchorNotice} />}
 
-      {/* The one scroller for the document area. Everything below grows
-          rather than scrolling on its own, so a long page moves this box
-          and nothing else — no scrollbar inside a scrollbar. */}
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      {/* On desktop, the one scroller for the document area. Below `md`, grows
+          naturally inside `doc-view-scroll` so there is no scrollbar inside a scrollbar. */}
+      <div
+        data-testid="doc-view-body"
+        className="flex flex-1 flex-col md:min-h-0 md:overflow-y-auto"
+      >
         {/* Beside the article on a wide screen, under it on a narrow one:
             a 320px rail and a readable column do not both fit below lg.
             `min-h-full` lets the editor reach the bottom of the viewport on
@@ -147,7 +154,7 @@ export const DocViewMeshDefault: DocViewView = ({ data, actions }) => {
           {data.layout.commentsOpen && <CommentsRail />}
         </div>
       </div>
-    </>
+    </div>
   );
 };
 

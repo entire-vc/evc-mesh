@@ -283,6 +283,7 @@ type teamRelayMountService struct {
 	// before the extension existed.
 	relayResolver TeamRelayURLResolver
 	projectRepo   repository.ProjectRepository
+	quotaSvc      QuotaService
 
 	// mountLocks carries one *sync.Mutex per project that has ever been synced.
 	// It is what makes the two sync producers — a human's "Sync now" (SyncMount,
@@ -298,6 +299,26 @@ type teamRelayMountService struct {
 	// re-walk every share in its first minute.
 	syncMu      sync.Mutex
 	nextSyncDue map[uuid.UUID]time.Time
+}
+
+// SetQuotaService wires optional workspace document quota enforcement into
+// Team Relay mount creation paths.
+func (s *teamRelayMountService) SetQuotaService(q QuotaService) {
+	s.quotaSvc = q
+}
+
+func (s *teamRelayMountService) workspaceIDForProject(ctx context.Context, projectID uuid.UUID) (uuid.UUID, error) {
+	if s.projectRepo == nil {
+		return uuid.Nil, fmt.Errorf("teamrelay: project repository not configured for quota check")
+	}
+	proj, err := s.projectRepo.GetByID(ctx, projectID)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if proj == nil {
+		return uuid.Nil, apierror.NotFound("Project")
+	}
+	return proj.WorkspaceID, nil
 }
 
 // TeamRelayMountServiceOption configures optional collaborators, the same
@@ -1531,6 +1552,17 @@ func (s *teamRelayMountService) createFolderPlaceholder(ctx context.Context, pro
 	if s.storage == nil {
 		return nil, fmt.Errorf("teamrelay: storage not configured, cannot mount folder %q", title)
 	}
+	var wsID uuid.UUID
+	if s.quotaSvc != nil {
+		var wErr error
+		wsID, wErr = s.workspaceIDForProject(ctx, projectID)
+		if wErr != nil {
+			return nil, wErr
+		}
+		if err := s.quotaSvc.CheckDocQuotaPrecheck(ctx, wsID); err != nil {
+			return nil, err
+		}
+	}
 	id := uuid.New()
 	storageKey := documentStorageKey(projectID, id)
 	if err := s.storage.Upload(ctx, storageKey, strings.NewReader(""), 0, documentContentType); err != nil {
@@ -1559,9 +1591,17 @@ func (s *teamRelayMountService) createFolderPlaceholder(ctx context.Context, pro
 		// round-trip re-read to see what the database defaulted it to.
 		SourceKind: domain.DocumentSourceOwn,
 	}
-	if err := s.documentRepo.Create(ctx, doc); err != nil {
+	var createErr error
+	if s.quotaSvc != nil {
+		createErr = s.quotaSvc.WithCreateDocQuota(ctx, wsID, func(txCtx context.Context) error {
+			return s.documentRepo.Create(txCtx, doc)
+		})
+	} else {
+		createErr = s.documentRepo.Create(ctx, doc)
+	}
+	if createErr != nil {
 		_ = s.storage.Delete(ctx, storageKey)
-		return nil, fmt.Errorf("teamrelay: create folder placeholder %q: %w", title, err)
+		return nil, fmt.Errorf("teamrelay: create folder placeholder %q: %w", title, createErr)
 	}
 	return &doc.ID, nil
 }
@@ -1574,6 +1614,17 @@ func (s *teamRelayMountService) createFolderPlaceholder(ctx context.Context, pro
 func (s *teamRelayMountService) createCopyDocument(ctx context.Context, projectID uuid.UUID, parentID *uuid.UUID, name string, entry teamrelay.SyncIndexEntry, rs *relaySettings, indexByPath map[string]teamrelay.SyncIndexEntry) error {
 	if s.storage == nil {
 		return fmt.Errorf("teamrelay: storage not configured, cannot mount %q", entry.Path)
+	}
+	var wsID uuid.UUID
+	if s.quotaSvc != nil {
+		var wErr error
+		wsID, wErr = s.workspaceIDForProject(ctx, projectID)
+		if wErr != nil {
+			return wErr
+		}
+		if err := s.quotaSvc.CheckDocQuotaPrecheck(ctx, wsID); err != nil {
+			return err
+		}
 	}
 
 	remote, err := s.client.Download(ctx, rs.relayURL, rs.settings.ShareID, entry.Path, rs.agentKey)
@@ -1627,7 +1678,15 @@ func (s *teamRelayMountService) createCopyDocument(ctx context.Context, projectI
 		SourceSHA256: &sha,
 		SyncedAt:     &now,
 	}
-	err = s.documentRepo.CreateExternalCopy(ctx, doc)
+	createCopy := func() error {
+		if s.quotaSvc != nil {
+			return s.quotaSvc.WithCreateDocQuota(ctx, wsID, func(txCtx context.Context) error {
+				return s.documentRepo.CreateExternalCopy(txCtx, doc)
+			})
+		}
+		return s.documentRepo.CreateExternalCopy(ctx, doc)
+	}
+	err = createCopy()
 	if isSlugTaken(err) {
 		// Two share files can slugify alike (ISSUES.md / issues.md, a_b / a-b),
 		// and a live document made by hand can hold the slug too. One such file
@@ -1635,7 +1694,7 @@ func (s *teamRelayMountService) createCopyDocument(ctx context.Context, projectI
 		// slug made unique by its own id.
 		doc.Slug = slug + "-" + id.String()[:8]
 		slog.Info("teamrelay: slug taken, mounting with unique slug", "slug", slug, "path", entry.Path, "mounted_slug", doc.Slug)
-		err = s.documentRepo.CreateExternalCopy(ctx, doc)
+		err = createCopy()
 	}
 	if err != nil {
 		_ = s.storage.Delete(ctx, storageKey)

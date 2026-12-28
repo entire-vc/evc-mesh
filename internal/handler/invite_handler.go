@@ -2,12 +2,14 @@ package handler
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 
 	"github.com/entire-vc/evc-mesh/internal/auth"
 	"github.com/entire-vc/evc-mesh/internal/domain"
+	mw "github.com/entire-vc/evc-mesh/internal/middleware"
 	"github.com/entire-vc/evc-mesh/internal/service"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
@@ -16,6 +18,7 @@ import (
 type InviteHandler struct {
 	svc         service.WorkspaceInviteService
 	authService *auth.Service
+	ssoOnly     bool
 }
 
 // NewInviteHandler creates a new InviteHandler. authService is only used to
@@ -23,6 +26,13 @@ type InviteHandler struct {
 // Accept.
 func NewInviteHandler(svc service.WorkspaceInviteService, authService *auth.Service) *InviteHandler {
 	return &InviteHandler{svc: svc, authService: authService}
+}
+
+// WithSSOOnly disables anonymous password invite acceptance when true while
+// keeping authenticated passwordless invite acceptance enabled.
+func (h *InviteHandler) WithSSOOnly(ssoOnly bool) *InviteHandler {
+	h.ssoOnly = ssoOnly
+	return h
 }
 
 // createInviteRequest is the JSON body for POST /workspaces/:ws_id/invites.
@@ -201,15 +211,38 @@ func (h *InviteHandler) Accept(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, apierror.BadRequest("token is required"))
 	}
 
+	authType, _ := c.Get(mw.ContextKeyAuthType).(string)
+	if authType == "" && hasBearerAuthHeader(c.Request()) {
+		return c.JSON(http.StatusUnauthorized, apierror.Unauthorized("Invalid or expired token"))
+	}
+
+	var authenticatedUserID uuid.UUID
+	if authType == mw.AuthTypeUser && !mw.IsUserPAT(c) {
+		if uid, uidErr := mw.GetUserID(c); uidErr == nil {
+			authenticatedUserID = uid
+		}
+	}
+
+	if h.ssoOnly && authenticatedUserID == uuid.Nil {
+		return c.JSON(http.StatusForbidden, &apierror.Error{
+			Code:      http.StatusForbidden,
+			ErrorCode: "sso_only",
+			Message:   "password invite acceptance is disabled; sign in with SSO",
+		})
+	}
+
 	var req acceptInviteRequest
-	if err := c.Bind(&req); err != nil {
-		return c.JSON(http.StatusBadRequest, apierror.BadRequest("invalid request body"))
+	if c.Request().ContentLength != 0 {
+		if err := c.Bind(&req); err != nil {
+			return c.JSON(http.StatusBadRequest, apierror.BadRequest("invalid request body"))
+		}
 	}
 
 	accessToken, refreshToken, err := h.svc.AcceptInvite(c.Request().Context(), service.AcceptInviteInput{
-		Token:    token,
-		Name:     req.Name,
-		Password: req.Password,
+		Token:               token,
+		Name:                req.Name,
+		Password:            req.Password,
+		AuthenticatedUserID: authenticatedUserID,
 	})
 	if err != nil {
 		return handleError(c, err)
@@ -220,4 +253,9 @@ func (h *InviteHandler) Accept(c echo.Context) error {
 	return c.JSON(http.StatusOK, map[string]string{
 		"access_token": accessToken,
 	})
+}
+
+func hasBearerAuthHeader(r *http.Request) bool {
+	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+	return len(authHeader) >= 7 && strings.EqualFold(authHeader[:7], "bearer ")
 }

@@ -1103,6 +1103,10 @@
     "notifications": {
       "title": "Notifications",
       "description": "What you get, in which channel and how much: in-app, email, Telegram, browser push."
+    },
+    "portal": {
+      "defaultTitle": "Account portal",
+      "defaultCta": "Open portal"
     }
   },
   "themes": {

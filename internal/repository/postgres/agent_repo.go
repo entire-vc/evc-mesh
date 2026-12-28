@@ -158,12 +158,29 @@ func agentRowsToSlice(rows []agentRow) []domain.Agent {
 
 // AgentRepo implements repository.AgentRepository with PostgreSQL.
 type AgentRepo struct {
-	db *sqlx.DB
+	db       *sqlx.DB
+	tenantDB *sqlx.DB
 }
 
 // NewAgentRepo creates a new AgentRepo.
 func NewAgentRepo(db *sqlx.DB) *AgentRepo {
 	return &AgentRepo{db: db}
+}
+
+// WithTenantDB configures workspace-scoped reads. A shared pool still needs a
+// transaction-local workspace when it connects as a role subject to FORCE RLS.
+func (r *AgentRepo) WithTenantDB(tenantDB *sqlx.DB) *AgentRepo {
+	r.tenantDB = tenantDB
+	return r
+}
+
+func (r *AgentRepo) runWorkspaceQuery(ctx context.Context, workspaceID uuid.UUID, fn func(context.Context, dbQueryer) error) error {
+	if r.tenantDB == nil {
+		return fn(ctx, r.db)
+	}
+	return withMembershipTx(ctx, r.tenantDB, workspaceID, func(ctx context.Context, tx *sqlx.Tx) error {
+		return fn(ctx, tx)
+	})
 }
 
 func (r *AgentRepo) Create(ctx context.Context, agent *domain.Agent) error {
@@ -343,11 +360,16 @@ func updateAgentTx(ctx context.Context, tx *sqlx.Tx, agent *domain.Agent) error 
 // CreateWithHomeGrant inserts agent and its home agent_workspace_grants row
 // in one transaction — see the interface doc for why atomicity is the point.
 func (r *AgentRepo) CreateWithHomeGrant(ctx context.Context, agent *domain.Agent) error {
-	tx, err := r.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return err
+	tx := ambientTxFromContext(ctx)
+	ownsTx := tx == nil
+	if ownsTx {
+		var err error
+		tx, err = r.db.BeginTxx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }() // no-op once committed
 	}
-	defer func() { _ = tx.Rollback() }() // no-op once committed
 
 	if err := createAgentTx(ctx, tx, agent); err != nil {
 		return err
@@ -364,7 +386,10 @@ func (r *AgentRepo) CreateWithHomeGrant(ctx context.Context, agent *domain.Agent
 		return err
 	}
 
-	return tx.Commit()
+	if ownsTx {
+		return tx.Commit()
+	}
+	return nil
 }
 
 // RotateHomeGrantKey updates agent's key material and, in the same
@@ -402,6 +427,14 @@ func (r *AgentRepo) RotateHomeGrantKey(ctx context.Context, agent *domain.Agent)
 	return tx.Commit()
 }
 
+// InviteNeedsSlot resolves only the quota decision for a cross-workspace
+// invitation, without returning the agent's profile or credentials.
+func (r *AgentRepo) InviteNeedsSlot(ctx context.Context, workspaceID, agentID uuid.UUID) (*bool, error) {
+	var needsSlot *bool
+	err := workspaceGet(ctx, r.db, workspaceID, &needsSlot, `SELECT mesh_agent_needs_slot($1, $2)`, workspaceID, agentID)
+	return needsSlot, err
+}
+
 func (r *AgentRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Agent, error) {
 	const q = `SELECT ` + agentSelectCols + ` FROM agents WHERE id = $1 AND deleted_at IS NULL`
 	var row agentRow
@@ -418,7 +451,9 @@ func (r *AgentRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Agent, e
 func (r *AgentRepo) GetByAPIKeyPrefix(ctx context.Context, workspaceID uuid.UUID, prefix string) (*domain.Agent, error) {
 	const q = `SELECT ` + agentSelectCols + ` FROM agents WHERE workspace_id = $1 AND api_key_prefix = $2 AND deleted_at IS NULL`
 	var row agentRow
-	if err := r.db.GetContext(ctx, &row, q, workspaceID, prefix); err != nil {
+	if err := r.runWorkspaceQuery(ctx, workspaceID, func(ctx context.Context, db dbQueryer) error {
+		return db.GetContext(ctx, &row, q, workspaceID, prefix)
+	}); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
@@ -563,17 +598,16 @@ func (r *AgentRepo) List(ctx context.Context, workspaceID uuid.UUID, filter repo
 		"updated_at": "updated_at",
 	}, "created_at")
 
-	// Count
 	countQ := fmt.Sprintf(`SELECT COUNT(*) FROM agents %s`, where)
-	var totalCount int
-	if err := r.db.GetContext(ctx, &totalCount, countQ, args...); err != nil {
-		return nil, err
-	}
-
-	// Data
 	dataQ := fmt.Sprintf(`SELECT `+agentSelectCols+` FROM agents %s %s %s`, where, order, paginationClause(pg))
+	var totalCount int
 	var rows []agentRow
-	if err := r.db.SelectContext(ctx, &rows, dataQ, args...); err != nil {
+	if err := r.runWorkspaceQuery(ctx, workspaceID, func(ctx context.Context, db dbQueryer) error {
+		if err := db.GetContext(ctx, &totalCount, countQ, args...); err != nil {
+			return err
+		}
+		return db.SelectContext(ctx, &rows, dataQ, args...)
+	}); err != nil {
 		return nil, err
 	}
 
@@ -695,7 +729,9 @@ type agentWithProjectsRow struct {
 func (r *AgentRepo) GetBySlug(ctx context.Context, workspaceID uuid.UUID, slug string) (*domain.Agent, error) {
 	const q = `SELECT ` + agentSelectCols + ` FROM agents WHERE workspace_id = $1 AND slug = $2 AND deleted_at IS NULL`
 	var row agentRow
-	if err := r.db.GetContext(ctx, &row, q, workspaceID, slug); err != nil {
+	if err := r.runWorkspaceQuery(ctx, workspaceID, func(ctx context.Context, db dbQueryer) error {
+		return db.GetContext(ctx, &row, q, workspaceID, slug)
+	}); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
@@ -712,7 +748,9 @@ func (r *AgentRepo) ListByNameFold(ctx context.Context, workspaceID uuid.UUID, n
 		WHERE workspace_id = $1 AND lower(name) = lower($2) AND deleted_at IS NULL
 		ORDER BY created_at, id LIMIT $3`
 	var rows []agentRow
-	if err := r.db.SelectContext(ctx, &rows, q, workspaceID, name, limit); err != nil {
+	if err := r.runWorkspaceQuery(ctx, workspaceID, func(ctx context.Context, db dbQueryer) error {
+		return db.SelectContext(ctx, &rows, q, workspaceID, name, limit)
+	}); err != nil {
 		return nil, err
 	}
 	out := make([]domain.Agent, 0, len(rows))
@@ -746,7 +784,9 @@ func (r *AgentRepo) ListWithProjects(ctx context.Context, workspaceID uuid.UUID)
 		ORDER BY a.name
 	`
 	var rows []agentWithProjectsRow
-	if err := r.db.SelectContext(ctx, &rows, q, workspaceID); err != nil {
+	if err := r.runWorkspaceQuery(ctx, workspaceID, func(ctx context.Context, db dbQueryer) error {
+		return db.SelectContext(ctx, &rows, q, workspaceID)
+	}); err != nil {
 		return nil, fmt.Errorf("list agents with projects: %w", err)
 	}
 
@@ -780,7 +820,9 @@ func (r *AgentRepo) SearchByPrefix(ctx context.Context, workspaceID uuid.UUID, p
 	pattern := "%" + prefix + "%"
 	prefixPattern := prefix + "%"
 	var rows []agentRow
-	if err := r.db.SelectContext(ctx, &rows, q, workspaceID, pattern, prefixPattern, limit); err != nil {
+	if err := r.runWorkspaceQuery(ctx, workspaceID, func(ctx context.Context, db dbQueryer) error {
+		return db.SelectContext(ctx, &rows, q, workspaceID, pattern, prefixPattern, limit)
+	}); err != nil {
 		return nil, err
 	}
 	return agentRowsToSlice(rows), nil

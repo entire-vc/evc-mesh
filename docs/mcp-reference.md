@@ -468,7 +468,7 @@ condition is met with evidence (`condition_satisfied`).
 
 **Scope of an edge (changed 2026-09-07).** `blocks` and `relates_to` may cross
 projects, as long as both tasks are in the **same workspace** — real blockers routinely do
-(Billing waiting on a Team Relay rollout, Spark ↔ Lab, Spark ↔ Argus). `is_child_of` still
+(Billing waiting on an infra rollout, API ↔ Web, API ↔ Worker). `is_child_of` still
 has to stay inside one project: it also writes `parent_task_id`, which drives
 `subtask_count` and the Subtasks tab, and a parent in another project renders as a child
 count nobody can open.
@@ -1003,7 +1003,7 @@ thread humans see in the document UI.
     "project_id": "550e8400-...",
     "doc": "architecture/adr/adr-004",
     "quote": "The tunnel is opened by whichever node boots first.",
-    "body": "This contradicts the single-writer rule two paragraphs up. @liam which one holds?"
+    "body": "This contradicts the single-writer rule two paragraphs up. @alice which one holds?"
   }
 }
 ```
@@ -1407,7 +1407,7 @@ records targeted at you or at all agents.
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
 | `since` | string | No | your previous session's start (server-resolved) | RFC3339 cursor. Omit on the first call |
-| `agent` | string | No | -- | Your agent slug, e.g. `liam`. Filters `propagate_to:<slug>` records. Omit to get only `propagate_to:all` |
+| `agent` | string | No | -- | Your agent slug, e.g. `alice`. Filters `propagate_to:<slug>` records. Omit to get only `propagate_to:all` |
 | `scope` | string | No | -- | Project UUID, to restrict to project-scoped decisions |
 
 **Example request:**
@@ -1415,7 +1415,7 @@ records targeted at you or at all agents.
 {
   "name": "get_canonical_updates",
   "arguments": {
-    "agent": "liam"
+    "agent": "alice"
   }
 }
 ```
@@ -1440,7 +1440,7 @@ failure there is reported in the result but does not undo the canonical write.
 |-----------|------|----------|---------|-------------|
 | `text` | string | **Yes** | -- | Full text of the decision/directive |
 | `summary` | string | **Yes** | -- | One-line summary, used as the UPSERT key (dedupes the same decision on the same day) |
-| `propagate_to` | array\<string\> | No | -- | Agent slugs, e.g. `["liam","bea"]`. Use `["all"]` for a workspace-wide broadcast |
+| `propagate_to` | array\<string\> | No | -- | Agent slugs, e.g. `["alice","bob"]`. Use `["all"]` for a workspace-wide broadcast |
 | `scope` | string | No | -- | Project UUID. Omit for workspace-level decisions |
 | `privacy` | string | No | `public` | `public` (visible in the change feed) or `private` (recorded but hidden) |
 | `task_id` | string | No | -- | Task UUID this decision answers. Also records a `human_gate` decision on that task |

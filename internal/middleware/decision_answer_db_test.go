@@ -193,5 +193,16 @@ func TestAnswerDecision_CrossProject_RealPostgres(t *testing.T) {
 	require.NoError(t, db.Get(&comments, `SELECT count(*) FROM comments WHERE task_id=$1`, task))
 	require.Equal(t, 1, comments, "a repeated answer writes nothing")
 	checkProjectClosed()
+	_, err = db.Exec(`INSERT INTO project_members (id,workspace_id,project_id,agent_id,role) VALUES ($1,$2,$3,$4,'viewer')`, uuid.New(), ws, project, addressee.Agent.ID)
+	require.NoError(t, err)
+	viewerRequest := request(task, asker.Agent.ID, addressee.Agent.ID)
+	rec = do(http.MethodPost, answerPath(viewerRequest), addressee.APIKey, `{"answer":"Viewer can answer the addressed decision."}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var state string
+	require.NoError(t, db.Get(&state, `SELECT state FROM decision_requests WHERE id=$1`, viewerRequest))
+	require.Equal(t, "answered", state)
+	rec = do(http.MethodPatch, "/tasks/"+task.String(), addressee.APIKey, `{"title":"unchanged"}`)
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "project viewer is read-only")
 	t.Log("same-workspace addressee: 200 + typed answer + wait met; wrong addressee/tenant/project access: 403; repeat: 409; no membership granted")
 }

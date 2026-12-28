@@ -47,6 +47,15 @@ func runTenantQuery(
 	return fn(ctx, systemDB)
 }
 
+// runAmbientTenantQuery lets workflow queries join an in-progress write. For
+// standalone calls, it follows the normal tenant routing rules.
+func runAmbientTenantQuery(ctx context.Context, systemDB, tenantDB *sqlx.DB, fn func(context.Context, dbQueryer) error) error {
+	if tx := ambientTxFromContext(ctx); tx != nil {
+		return fn(ctx, tx)
+	}
+	return runTenantQuery(ctx, systemDB, tenantDB, fn)
+}
+
 // runExplicitWorkspaceQuery executes fn inside WithWorkspaceTx on tenantDB when
 // ctx carries a workspace ID, or inside WithExplicitWorkspaceTx when ctx lacks
 // one but workspaceID is non-nil (and tenantDB is distinct from systemDB).

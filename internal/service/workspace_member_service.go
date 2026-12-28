@@ -15,6 +15,7 @@ import (
 
 	"github.com/entire-vc/evc-mesh/internal/auth"
 	"github.com/entire-vc/evc-mesh/internal/domain"
+	"github.com/entire-vc/evc-mesh/internal/extensions"
 	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/actorctx"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
@@ -38,7 +39,7 @@ type workspaceMemberService struct {
 	// — optional, nil in tests that don't exercise it, in which case candidates
 	// are only checked against other usernames, same as before.
 	agentRepo repository.AgentRepository
-	// events receives workspace.member.added / .removed; nil = not dispatched.
+	// events receives workspace membership events; nil = not dispatched.
 	events PublicEventDispatcher
 	// workspaceRepo and refreshTokens back the account-edit path
 	// (workspace_member_account.go); wired by SetAccountEditDeps.
@@ -46,6 +47,12 @@ type workspaceMemberService struct {
 	refreshTokens RefreshTokenRevoker
 	// removalHooks see a member leave; see MemberRemovalHook.
 	removalHooks []MemberRemovalHook
+	quotaSvc     QuotaService
+}
+
+// SetQuotaService wires optional quota enforcement into member additions.
+func (s *workspaceMemberService) SetQuotaService(q QuotaService) {
+	s.quotaSvc = q
 }
 
 // MemberRemovalHook lets an extension react to a member leaving the workspace
@@ -75,10 +82,14 @@ var _ interface {
 func (s *workspaceMemberService) SetEventDispatcher(d PublicEventDispatcher) { s.events = d }
 
 func (s *workspaceMemberService) publish(ctx context.Context, event string, workspaceID, userID uuid.UUID, role string) {
-	if s.events == nil {
+	publishWorkspaceMemberEvent(ctx, s.events, event, workspaceID, userID, role)
+}
+
+func publishWorkspaceMemberEvent(ctx context.Context, events PublicEventDispatcher, event string, workspaceID, userID uuid.UUID, role string) {
+	if events == nil {
 		return
 	}
-	go s.events.Dispatch(context.WithoutCancel(ctx), workspaceID, event, map[string]any{
+	go events.Dispatch(context.WithoutCancel(ctx), workspaceID, event, map[string]any{
 		"workspace_id": workspaceID, "user_id": userID, "role": role,
 	})
 }
@@ -187,7 +198,13 @@ func (s *workspaceMemberService) AddMember(ctx context.Context, workspaceID uuid
 		UpdatedAt:   now,
 	}
 
-	if err := s.memberRepo.Create(ctx, member); err != nil {
+	if s.quotaSvc != nil {
+		if err := s.quotaSvc.WithAddUserQuota(ctx, workspaceID, email, func(txCtx context.Context) error {
+			return s.memberRepo.Create(txCtx, member)
+		}); err != nil {
+			return nil, err
+		}
+	} else if err := s.memberRepo.Create(ctx, member); err != nil {
 		return nil, fmt.Errorf("workspace_member_service.AddMember: %w", err)
 	}
 
@@ -235,6 +252,7 @@ func (s *workspaceMemberService) AddMemberWithCreate(ctx context.Context, worksp
 		return nil, fmt.Errorf("workspace_member_service.AddMemberWithCreate: %w", err)
 	}
 
+	var newUser *domain.User
 	if user == nil {
 		hash, hashErr := bcrypt.GenerateFromPassword([]byte(password), userPasswordBcryptCost)
 		if hashErr != nil {
@@ -249,7 +267,7 @@ func (s *workspaceMemberService) AddMemberWithCreate(ctx context.Context, worksp
 			displayName = email
 		}
 		now := time.Now()
-		user = &domain.User{
+		newUser = &domain.User{
 			ID:           uuid.New(),
 			Email:        email,
 			Name:         displayName,
@@ -263,17 +281,15 @@ func (s *workspaceMemberService) AddMemberWithCreate(ctx context.Context, worksp
 			CreatedAt:          now,
 			UpdatedAt:          now,
 		}
-		if createErr := s.userRepo.Create(ctx, user); createErr != nil {
-			return nil, fmt.Errorf("workspace_member_service.AddMemberWithCreate: %w", createErr)
+		user = newUser
+	} else {
+		existing, err := s.memberRepo.GetByWorkspaceAndUser(ctx, workspaceID, user.ID)
+		if err != nil {
+			return nil, fmt.Errorf("workspace_member_service.AddMemberWithCreate: %w", err)
 		}
-	}
-
-	existing, err := s.memberRepo.GetByWorkspaceAndUser(ctx, workspaceID, user.ID)
-	if err != nil {
-		return nil, fmt.Errorf("workspace_member_service.AddMemberWithCreate: %w", err)
-	}
-	if existing != nil {
-		return nil, apierror.Conflict("user is already a member of this workspace")
+		if existing != nil {
+			return nil, apierror.Conflict("user is already a member of this workspace")
+		}
 	}
 
 	now := time.Now()
@@ -290,8 +306,23 @@ func (s *workspaceMemberService) AddMemberWithCreate(ctx context.Context, worksp
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}
-	if err := s.memberRepo.Create(ctx, member); err != nil {
-		return nil, fmt.Errorf("workspace_member_service.AddMemberWithCreate: %w", err)
+	createUserAndMember := func(txCtx context.Context) error {
+		if newUser != nil {
+			if createErr := s.userRepo.Create(txCtx, newUser); createErr != nil {
+				return fmt.Errorf("workspace_member_service.AddMemberWithCreate: %w", createErr)
+			}
+		}
+		if err := s.memberRepo.Create(txCtx, member); err != nil {
+			return fmt.Errorf("workspace_member_service.AddMemberWithCreate: %w", err)
+		}
+		return nil
+	}
+	if s.quotaSvc != nil {
+		if err := s.quotaSvc.WithAddUserQuota(ctx, workspaceID, email, createUserAndMember); err != nil {
+			return nil, err
+		}
+	} else if err := createUserAndMember(ctx); err != nil {
+		return nil, err
 	}
 
 	s.logMemberActivity(ctx, workspaceID, member.ID, "member.added", map[string]interface{}{
@@ -411,6 +442,7 @@ func (s *workspaceMemberService) UpdateMemberRole(ctx context.Context, workspace
 		return fmt.Errorf("workspace_member_service.UpdateMemberRole: %w", err)
 	}
 
+	s.publish(ctx, extensions.EventWorkspaceMemberUpdated, workspaceID, targetUserID, newRole)
 	s.logMemberActivity(ctx, workspaceID, existing.ID, "member.role_changed", map[string]interface{}{
 		"user_id":  targetUserID.String(),
 		"old_role": existing.Role,
@@ -442,8 +474,12 @@ func (s *workspaceMemberService) RemoveMember(ctx context.Context, workspaceID, 
 	}
 
 	// Remove from all projects within the workspace.
-	if err := s.projectMemberRepo.DeleteByWorkspaceAndUser(ctx, workspaceID, targetUserID); err != nil {
-		return fmt.Errorf("workspace_member_service.RemoveMember: %w", err)
+	removed, deleteErr := s.projectMemberRepo.DeleteByWorkspaceAndUser(ctx, workspaceID, targetUserID)
+	if deleteErr != nil {
+		return fmt.Errorf("workspace_member_service.RemoveMember: %w", deleteErr)
+	}
+	for _, member := range removed {
+		publishProjectMemberEvent(ctx, s.events, extensions.EventProjectMemberRemoved, workspaceID, member.ProjectID, targetUserID, member.Role)
 	}
 
 	// Hooks look before the delete: afterwards the foreign keys have already

@@ -23,7 +23,12 @@ const (
 	EventProjectCreated = "project.created"
 	EventProjectUpdated = "project.updated"
 
+	EventProjectMemberAdded   = "project.member.added"
+	EventProjectMemberUpdated = "project.member.updated"
+	EventProjectMemberRemoved = "project.member.removed"
+
 	EventWorkspaceMemberAdded   = "workspace.member.added"
+	EventWorkspaceMemberUpdated = "workspace.member.updated"
 	EventWorkspaceMemberRemoved = "workspace.member.removed"
 
 	EventAgentKeyIssued  = "agent.key.issued"
@@ -41,7 +46,8 @@ var publicEvents = []string{
 	EventTaskGateDecided,
 	EventCommentCreated, EventArtifactUploaded, EventDocUpdated,
 	EventProjectCreated, EventProjectUpdated,
-	EventWorkspaceMemberAdded, EventWorkspaceMemberRemoved,
+	EventProjectMemberAdded, EventProjectMemberUpdated, EventProjectMemberRemoved,
+	EventWorkspaceMemberAdded, EventWorkspaceMemberUpdated, EventWorkspaceMemberRemoved,
 	EventAgentKeyIssued, EventAgentKeyRevoked,
 	EventExtensionInstalled, EventExtensionConnected, EventExtensionDisabled, EventExtensionUpdated,
 }

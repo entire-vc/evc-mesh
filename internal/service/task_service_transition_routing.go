@@ -28,21 +28,32 @@ func (s *taskService) prepareTransitionAssignee(ctx context.Context, task *domai
 		task.PreReviewRestore = false // a stale flag from an earlier cycle must not survive
 	}
 	reason, err := s.prepareTransitionAssigneeRoute(ctx, task, oldStatusID, input, changed)
-	if err != nil || !entering || task.PreReviewRestore || authorID == nil {
-		return reason, err
+	if err != nil {
+		return "", err
+	}
+	if err := s.requireHumanGateForUserAssignee(ctx, task, task.AssigneeType, false); err != nil {
+		return "", err
+	}
+	// The route returns a reason when it selected and validated an assignee.
+	// Enroll only after checking the gate against the resulting assignment.
+	if reason != "" {
+		s.enrollTaskPrincipal(ctx, task.ProjectID, task.AssigneeID, task.AssigneeType)
+	}
+	if !entering || task.PreReviewRestore || authorID == nil {
+		return reason, nil
 	}
 	// Entering review without a reviewer rotation: still record who did the work, so
 	// author/not_author rules have it. PreReviewRestore stays false, so bouncing out of
 	// review does not move the assignee (only a rotation is ever undone).
 	typ := authorType
 	task.PreReviewAssigneeID, task.PreReviewAssigneeType = authorID, &typ
-	return reason, err
+	return reason, nil
 }
 
 func (s *taskService) prepareTransitionAssigneeRoute(ctx context.Context, task *domain.Task, oldStatusID uuid.UUID, input MoveTaskInput, changed bool) (string, error) {
 	if input.AssigneeID != nil {
 		typ := s.resolveAssigneeType(ctx, input.AssigneeID, input.AssigneeType)
-		if err := s.prepareTaskPrincipal(ctx, task, input.AssigneeID, typ); err != nil {
+		if err := s.validateTaskPrincipal(ctx, task.ProjectID, input.AssigneeID, typ); err != nil {
 			return "", err
 		}
 		task.AssigneeID, task.AssigneeType = input.AssigneeID, typ
@@ -78,7 +89,7 @@ func (s *taskService) prepareTransitionAssigneeRoute(ctx context.Context, task *
 			s.postReviewerNotAssignedComment(ctx, task, id.String(), err.Error())
 			return "", nil
 		}
-		if err := s.prepareTaskPrincipal(ctx, task, id, typ); err != nil {
+		if err := s.validateTaskPrincipal(ctx, task.ProjectID, id, typ); err != nil {
 			s.postReviewerNotAssignedComment(ctx, task, id.String(), err.Error())
 			return "", err
 		}
@@ -93,7 +104,7 @@ func (s *taskService) prepareTransitionAssigneeRoute(ctx context.Context, task *
 			slog.Warn("review assign: refused restore", "task_id", task.ID, "error", err)
 			return "", nil
 		}
-		if err := s.prepareTaskPrincipal(ctx, task, id, typ); err != nil {
+		if err := s.validateTaskPrincipal(ctx, task.ProjectID, id, typ); err != nil {
 			return "", err
 		}
 		task.AssigneeID, task.AssigneeType = id, typ
@@ -141,7 +152,7 @@ func (s *taskService) applyOnEnterAssignee(ctx context.Context, task *domain.Tas
 	if sameAssigneeID(task.AssigneeID, id) {
 		return "", true
 	}
-	if err := s.prepareTaskPrincipal(ctx, task, id, typ); err != nil {
+	if err := s.validateTaskPrincipal(ctx, task.ProjectID, id, typ); err != nil {
 		return warn("target refused", err)
 	}
 	if next.Category == domain.StatusCategoryReview {

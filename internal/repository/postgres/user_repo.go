@@ -30,7 +30,7 @@ func (r *UserRepo) Create(ctx context.Context, user *domain.User) error {
 		INSERT INTO users (id, email, password_hash, display_name, username, avatar_url, is_active, display_name_self_set, locale, locale_set_explicitly, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE(NULLIF($9, ''), 'en'), $10, $11, $12)
 	`
-	_, err := r.db.ExecContext(ctx, q,
+	_, err := dbOrAmbientTx(ctx, r.db).ExecContext(ctx, q,
 		user.ID, user.Email, user.PasswordHash, user.Name, user.Username,
 		user.AvatarURL, user.IsActive, user.DisplayNameSelfSet, user.Locale, user.LocaleSetExplicitly, user.CreatedAt, user.UpdatedAt,
 	)
@@ -178,7 +178,7 @@ func (r *UserRepo) GetByUsername(ctx context.Context, workspaceID uuid.UUID, use
 		LIMIT 1
 	`
 	var user domain.User
-	if err := r.db.GetContext(ctx, &user, q, workspaceID, username); err != nil {
+	if err := workspaceGet(ctx, r.db, workspaceID, &user, q, workspaceID, username); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
@@ -214,6 +214,10 @@ func (r *UserRepo) GetByUsername(ctx context.Context, workspaceID uuid.UUID, use
 // then skipped and only the exact address resolves.
 func (r *UserRepo) SearchAddableUsers(ctx context.Context, callerID uuid.UUID, query string, limit int) ([]domain.User, error) {
 	const q = `
+		WITH mine AS MATERIALIZED (
+			SELECT id FROM workspaces WHERE $2::uuid IS NOT NULL
+			  AND mesh_workspace_member_role(id, $2) IS NOT NULL
+		)
 		SELECT u.id, u.email, u.password_hash, u.display_name, COALESCE(u.username, '') AS username,
 		       COALESCE(u.avatar_url, '') AS avatar_url, u.is_active, u.display_name_self_set, u.locale, u.locale_set_explicitly,
 		       u.created_at, u.updated_at
@@ -225,9 +229,7 @@ func (r *UserRepo) SearchAddableUsers(ctx context.Context, callerID uuid.UUID, q
 		          $2::uuid IS NOT NULL
 		          AND EXISTS (
 		            SELECT 1
-		            FROM workspace_members mine
-		            JOIN workspace_members theirs ON theirs.workspace_id = mine.workspace_id
-		            WHERE mine.user_id = $2::uuid AND theirs.user_id = u.id
+		            FROM mine WHERE mesh_workspace_member_role(mine.id, u.id) IS NOT NULL
 		          )
 		          AND (u.display_name ILIKE $3 OR COALESCE(u.username, '') ILIKE $3 OR u.email ILIKE $3)
 		        )
@@ -274,7 +276,7 @@ func (r *UserRepo) SearchInWorkspace(ctx context.Context, workspaceID uuid.UUID,
 	pattern := "%" + escaped + "%"
 	prefixPattern := escaped + "%"
 	var users []domain.User
-	if err := r.db.SelectContext(ctx, &users, q, workspaceID, pattern, prefixPattern, limit); err != nil {
+	if err := workspaceSelect(ctx, r.db, workspaceID, &users, q, workspaceID, pattern, prefixPattern, limit); err != nil {
 		return nil, err
 	}
 	return users, nil

@@ -98,11 +98,25 @@ func wireHandlers(deps *apiDeps) {
 	documentCommentService := deps.documentCommentService
 
 	// 7. Create all handler instances.
-	authHandler := handler.NewAuthHandler(authService)
+	authHandler := handler.NewAuthHandler(authService).
+		WithSSOOnly(cfg.SSOOIDC.SSOOnly).
+		WithAllowWorkspaceCreate(cfg.Quota.AllowWorkspaceCreate).
+		WithAllowWorkspaceDelete(cfg.Quota.AllowWorkspaceDelete).
+		WithInstanceAdminChecker(deps.instanceSettingRepo)
+	if deps.oidcSSOService != nil {
+		authHandler.WithSSOProviders([]handler.SSOProvider{{
+			ID:       "oidc",
+			Name:     deps.oidcSSOService.DisplayName(),
+			LoginURL: "/api/v1/auth/oidc/login",
+		}})
+	}
+	oidcSSOHandler := handler.NewOIDCSSOHandler(deps.oidcSSOService, authService)
 	workspaceHandler := handler.NewWorkspaceHandler(workspaceService)
+	workspaceHandler.WithInstanceAdminChecker(deps.instanceSettingRepo, cfg.Quota.AllowWorkspaceCreate, cfg.Quota.AllowWorkspaceDelete)
 	if s3Client != nil {
 		workspaceHandler.WithStorage(s3Client)
 	}
+	quotaHandler := handler.NewQuotaHandler(deps.quotaService, authService, deps.instanceSettingRepo, cfg.Quota.AdminAPIToken)
 	projectHandler := handler.NewProjectHandler(projectService)
 	sessionRepo := postgres.NewSessionRepo(db)
 	taskHandler := handler.NewTaskHandlerWithSessions(taskService, sessionRepo).
@@ -141,6 +155,7 @@ func wireHandlers(deps *apiDeps) {
 		Documents: deps.documentRepo, Attachments: deps.documentAttachmentRepo,
 		AttachmentSvc: deps.documentAttachmentService, ArtifactSvc: deps.artifactService,
 		TaskBytes: deps.artifactRepo, TaskSvc: taskService, Members: workspaceMemberRepo,
+		Quota:            deps.quotaService,
 		MaxArtifactBytes: cfg.ArtifactMaxBytes, MaxTaskBytes: cfg.ArtifactTaskMaxBytes,
 	})
 	documentHandler := handler.NewDocumentHandler(documentService)
@@ -268,12 +283,13 @@ func wireHandlers(deps *apiDeps) {
 	workspaceMemberHandler := handler.NewWorkspaceMemberHandler(workspaceMemberService)
 	agentWorkspaceGrantHandler := handler.NewAgentWorkspaceGrantHandler(agentWorkspaceGrantService)
 	oauthHandler := handler.NewOAuthHandler(oauthService, cfg.Email.BaseURL)
-	inviteHandler := handler.NewInviteHandler(inviteService, authService)
+	inviteHandler := handler.NewInviteHandler(inviteService, authService).WithSSOOnly(cfg.SSOOIDC.SSOOnly)
 	projectMemberHandler := handler.NewProjectMemberHandler(projectMemberService)
 	notificationHandler := handler.NewNotificationHandler(notificationService, workspaceMemberRepo)
 	pushSubscriptionHandler := handler.NewPushSubscriptionHandler(pushService)
 	autoTransHandler := handler.NewAutoTransitionHandler(autoTransitionSvc)
 	memoryHandler := handler.NewMemoryHandler(memoryService, workspaceMemberRepo)
+	memoryHandler.SetReadOnlyChecker(deps.quotaService)
 	memoryHandler.SetDocumentIndexer(documentIndexer)
 	memoryHandler.SetAgentRoleLookup(func(ctx context.Context, agentID uuid.UUID) (string, error) {
 		a, err := agentRepo.GetByID(ctx, agentID)
@@ -295,7 +311,9 @@ func wireHandlers(deps *apiDeps) {
 	mentionablesHandler := handler.NewMentionablesHandler(mentionablesService)
 
 	deps.authHandler = authHandler
+	deps.oidcSSOHandler = oidcSSOHandler
 	deps.workspaceHandler = workspaceHandler
+	deps.quotaHandler = quotaHandler
 	deps.projectHandler = projectHandler
 	deps.sessionRepo = sessionRepo
 	deps.taskHandler = taskHandler

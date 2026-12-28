@@ -194,8 +194,8 @@ func (h *InitiativeHandler) LinkProject(c echo.Context) error {
 			"project_id": "must be a valid UUID",
 		}))
 	}
-	if !mw.MayAccessProject(c, projID) {
-		return c.JSON(http.StatusForbidden, apierror.Forbidden("not a member of this project"))
+	if denied := mw.CheckProjectWrite(c, projID, apierror.Forbidden("not a member of this project")); denied != nil {
+		return c.JSON(denied.Code, denied)
 	}
 
 	if err := h.initiativeService.LinkProject(c.Request().Context(), initID, projID); err != nil {

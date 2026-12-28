@@ -8,6 +8,8 @@ vi.mock("@/lib/api", async () => {
 });
 
 import { ProfilePage } from "@/pages/profile";
+import { setLanguage } from "@/i18n";
+import { resetRuntimeConfigForTests } from "@/lib/runtime-config";
 import { useAuthStore } from "@/stores/auth";
 import { useModeStore } from "@/core/themes/mode";
 import type { User } from "@/types";
@@ -37,9 +39,16 @@ beforeEach(() => {
   document.documentElement.classList.remove("dark");
   useModeStore.setState({ chosen: "system", forced: null });
   useAuthStore.setState({ user: USER, isAuthenticated: true, isLoading: false });
+  resetRuntimeConfigForTests();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({}), { status: 200 })));
 });
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  resetRuntimeConfigForTests();
+  await setLanguage("en");
+});
 
 describe("ProfilePage", () => {
   it("shows every section, including the My agents placeholder, API Tokens, and App access empty states", async () => {
@@ -82,5 +91,46 @@ describe("ProfilePage", () => {
     renderPage();
     const link = screen.getByRole("link", { name: /Notifications/ });
     expect(link).toHaveAttribute("href", "/w/acme/notifications");
+  });
+
+  it("renders nothing for profilePortal in clean OSS mode", async () => {
+    renderPage();
+    expect(await screen.findByRole("heading", { name: "Appearance" })).toBeInTheDocument();
+    expect(screen.queryByTestId("profile-portal-card")).not.toBeInTheDocument();
+  });
+
+  it("renders localized ProfilePortalCard with external link when profilePortal is configured", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            profilePortal: {
+              url: "https://portal.example.com/account",
+              title: { en: "Cloud Account", ru: "Личный кабинет" },
+              description: { en: "Billing and subscriptions", ru: "Биллинг и подписки" },
+              ctaLabel: { en: "Open account", ru: "Открыть кабинет" },
+              iconUrl: "/brand/portal.svg",
+            },
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+
+    renderPage();
+    const card = await screen.findByTestId("profile-portal-card");
+    expect(card).toHaveTextContent("Cloud Account");
+    expect(card).toHaveTextContent("Billing and subscriptions");
+    const cta = screen.getByTestId("profile-portal-cta");
+    expect(cta).toHaveAttribute("href", "https://portal.example.com/account");
+    expect(cta).toHaveAttribute("target", "_blank");
+    expect(cta).toHaveAttribute("rel", "noopener noreferrer");
+    expect(cta).toHaveTextContent("Open account");
+
+    await setLanguage("ru");
+    expect(card).toHaveTextContent("Личный кабинет");
+    expect(card).toHaveTextContent("Биллинг и подписки");
+    expect(cta).toHaveTextContent("Открыть кабинет");
   });
 });

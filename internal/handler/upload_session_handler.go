@@ -74,6 +74,13 @@ type uploadSessions = repository.UploadSessionRepository
 // artifactTaskBytes reads what a task's artifacts hold (repository.ArtifactTaskBytesReader).
 type artifactTaskBytes = repository.ArtifactTaskBytesReader
 
+// StorageQuotaPrechecker checks storage at declaration and workspace state
+// at confirmation, when the session identifies the workspace.
+type StorageQuotaPrechecker interface {
+	mw.WorkspaceReadOnlyReader
+	CheckStorageQuotaPrecheck(ctx context.Context, workspaceID uuid.UUID, incomingBytes int64) error
+}
+
 // UploadSessionHandler serves the two-step upload routes.
 type UploadSessionHandler struct {
 	sessions    uploadSessions
@@ -85,6 +92,7 @@ type UploadSessionHandler struct {
 	taskBytes   artifactTaskBytes
 	taskSvc     taskIDResolver
 	members     repository.WorkspaceMemberRepository
+	quota       StorageQuotaPrechecker
 	maxArtifact int64
 	maxTask     int64
 }
@@ -100,6 +108,7 @@ type UploadSessionDeps struct {
 	TaskBytes        repository.ArtifactTaskBytesReader
 	TaskSvc          taskIDResolver
 	Members          repository.WorkspaceMemberRepository
+	Quota            StorageQuotaPrechecker
 	MaxArtifactBytes int64
 	MaxTaskBytes     int64
 }
@@ -109,7 +118,7 @@ func NewUploadSessionHandler(d UploadSessionDeps) *UploadSessionHandler {
 	h := &UploadSessionHandler{
 		sessions: d.Sessions, documents: d.Documents, attachments: d.Attachments,
 		attachSvc: d.AttachmentSvc, artifactSvc: d.ArtifactSvc, taskBytes: d.TaskBytes, taskSvc: d.TaskSvc,
-		members: d.Members, maxArtifact: d.MaxArtifactBytes, maxTask: d.MaxTaskBytes,
+		members: d.Members, quota: d.Quota, maxArtifact: d.MaxArtifactBytes, maxTask: d.MaxTaskBytes,
 	}
 	if d.Store != nil {
 		h.store = d.Store
@@ -231,6 +240,11 @@ func (h *UploadSessionHandler) CreateArtifactUpload(c echo.Context) error {
 			"task already holds %d bytes of artifacts, this %d-byte file would exceed the limit of %d bytes per task",
 			used, req.SizeBytes, h.maxTask), h.maxTask))
 	}
+	if h.quota != nil {
+		if qErr := h.quota.CheckStorageQuotaPrecheck(ctx, wsID, req.SizeBytes); qErr != nil {
+			return handleError(c, qErr)
+		}
+	}
 	req.ArtifactType = string(normalizeArtifactType(req.ArtifactType))
 	return h.create(c, wsID, repository.UploadKindArtifact, taskID, req, h.maxArtifact)
 }
@@ -320,6 +334,9 @@ func (h *UploadSessionHandler) Confirm(c echo.Context) error {
 	if apiErr := h.authorizeConfirm(c, s); apiErr != nil {
 		return handleError(c, apiErr)
 	}
+	if apiErr := mw.CheckWorkspaceWritable(ctx, h.quota, s.WorkspaceID); apiErr != nil {
+		return handleError(c, apiErr)
+	}
 	if s.ConfirmedAt != nil {
 		return h.replay(c, s)
 	}
@@ -388,7 +405,7 @@ func (h *UploadSessionHandler) Confirm(c echo.Context) error {
 			artifactType = normalizeArtifactType(*s.ArtifactType)
 		}
 		art, upErr := h.artifactSvc.Upload(ctx, service.UploadArtifactInput{
-			TaskID: s.TargetID, Name: s.Name, ArtifactType: artifactType, MimeType: s.MimeType,
+			TaskID: s.TargetID, WorkspaceID: s.WorkspaceID, Name: s.Name, ArtifactType: artifactType, MimeType: s.MimeType,
 			UploadedBy: uploadedBy, UploadedByType: uploadedByType, Reader: rc, Size: s.SizeBytes,
 			Fence: fence, ChecksumSHA256: s.SHA256, ID: resultID,
 		})
@@ -486,9 +503,7 @@ func (h *UploadSessionHandler) authorizeConfirm(c echo.Context, s *repository.Up
 	c.Set(mw.ContextKeyWorkspaceID, s.WorkspaceID)
 	switch s.Kind {
 	case repository.UploadKindArtifact:
-		if !mw.MayAccessTask(c, s.TargetID) {
-			return apierror.Forbidden("not a member of this task's project")
-		}
+		return mw.CheckTaskWrite(c, s.TargetID, apierror.Forbidden("not a member of this task's project"))
 	case repository.UploadKindDocumentAttachment:
 		doc, err := h.documents.GetByIDInWorkspace(c.Request().Context(), s.TargetID, s.WorkspaceID)
 		if err != nil {
@@ -497,13 +512,10 @@ func (h *UploadSessionHandler) authorizeConfirm(c echo.Context, s *repository.Up
 		if doc == nil {
 			return apierror.NotFound("Document")
 		}
-		if !mw.MayAccessProject(c, doc.ProjectID) {
-			return apierror.Forbidden("not a member of this document's project")
-		}
+		return mw.CheckProjectWrite(c, doc.ProjectID, apierror.Forbidden("not a member of this document's project"))
 	default:
 		return apierror.InternalError("unknown upload kind")
 	}
-	return nil
 }
 
 // verifyStaged checks the staged object against the declaration and returns

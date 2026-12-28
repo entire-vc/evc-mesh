@@ -180,6 +180,9 @@ func (s *taskService) Create(ctx context.Context, task *domain.Task) error {
 	if task.AssigneeID != nil {
 		task.AssigneeType = s.resolveAssigneeType(ctx, task.AssigneeID, task.AssigneeType)
 	}
+	if err := s.requireHumanGateForUserAssignee(ctx, task, task.AssigneeType, true); err != nil {
+		return err
+	}
 	// Normalize: look up reviewer in agent/user directory to correct reviewer_type.
 	// Mirrors the assignee normalization above and Update's reviewer handling (:358-365).
 	if task.ReviewerID != nil {
@@ -285,7 +288,13 @@ func (s *taskService) Create(ctx context.Context, task *domain.Task) error {
 		CreatedAt:   now,
 	}
 
-	if err := s.taskRepo.Create(ctx, task, activityEntry); err != nil {
+	if s.quotaSvc != nil {
+		if err := s.quotaSvc.WithCreateTaskQuota(ctx, wsID, func(txCtx context.Context) error {
+			return s.taskRepo.Create(txCtx, task, activityEntry)
+		}); err != nil {
+			return err
+		}
+	} else if err := s.taskRepo.Create(ctx, task, activityEntry); err != nil {
 		return err
 	}
 	if s.ctxCacheInv != nil {
@@ -409,6 +418,9 @@ func (s *taskService) Update(ctx context.Context, task *domain.Task) error {
 	// Normalize assignee_type before write.
 	if task.AssigneeID != nil {
 		task.AssigneeType = s.resolveAssigneeType(ctx, task.AssigneeID, task.AssigneeType)
+	}
+	if err := s.requireHumanGateForUserAssignee(ctx, task, task.AssigneeType, false); err != nil {
+		return err
 	}
 	// Auto-enroll the assignee — PATCH can change assignee_id just like assign_task.
 	assigneeChanged := uuidPtrChanged(existing.AssigneeID, task.AssigneeID)

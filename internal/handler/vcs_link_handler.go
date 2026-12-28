@@ -452,11 +452,27 @@ func (h *VCSLinkHandler) PatchShipSHAByURL(c echo.Context) error {
 	if err = json.NewDecoder(c.Request().Body).Decode(&req); err != nil {
 		return c.JSON(http.StatusBadRequest, apierror.BadRequest("body must be a JSON object"))
 	}
-	// The route names no task, so the project guard on task paths cannot see the
-	// links found by url: each one must be on a task the caller may reach.
-	mayAccess := func(taskID uuid.UUID) bool { return mw.MayAccessTask(c, taskID) }
-	links, err := h.vcsService.PatchShipSHAByURL(c.Request().Context(), wsID, req.URL, req.ShipSHA, mayAccess)
+	// One URL can be attached to several projects. Only stamp links on
+	// writable tasks; retain a viewer denial when no writable link matched.
+	var writeDenied *apierror.Error
+	matchedWritable := false
+	mayWrite := func(taskID uuid.UUID) bool {
+		denied := mw.CheckTaskWrite(c, taskID, apierror.NotFound("Task"))
+		if denied == nil {
+			matchedWritable = true
+			return true
+		}
+		if denied.Code == http.StatusForbidden {
+			writeDenied = denied
+		}
+		return false
+	}
+	links, err := h.vcsService.PatchShipSHAByURL(c.Request().Context(), wsID, req.URL, req.ShipSHA, mayWrite)
 	if err != nil {
+		var apiErr *apierror.Error
+		if !matchedWritable && writeDenied != nil && errors.As(err, &apiErr) && apiErr.Code == http.StatusNotFound {
+			return c.JSON(writeDenied.Code, writeDenied)
+		}
 		return handleError(c, err)
 	}
 	return c.JSON(http.StatusOK, map[string]any{"vcs_links": links})

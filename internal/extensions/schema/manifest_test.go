@@ -15,7 +15,7 @@ import (
 
 // manifestV1SHA256 is the digest of manifest.v1.json fixed by the extensions
 // manifest ADR. The Spark side pins the same value.
-const manifestV1SHA256 = "5386fa037b13750fbf54050436f8c695c96e0194c74d5def8bb1471ce62963f0"
+const manifestV1SHA256 = "8bc4e695870178eb2ca125a3ac83f815489e14cb34b6c577250d92f3d20ff062"
 
 const schemaFile = "manifest.v1.json"
 

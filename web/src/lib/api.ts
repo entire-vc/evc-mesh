@@ -1,6 +1,7 @@
 import type { ApiError, RefreshResponse } from "@/types";
 import { miscT } from "@/lib/misc-t";
 import { currentLanguage } from "@/i18n";
+import { useQuotaExceededStore } from "@/stores/quota-exceeded";
 
 const BASE_URL = import.meta.env.VITE_API_URL || "";
 
@@ -121,6 +122,7 @@ export class ApiRequestError extends Error {
   // Stable machine-readable error identifier (server catalog,
   // pkg/apierror/catalog.go); the interface translates by it.
   errorCode?: string;
+  context?: Record<string, unknown>;
 
   constructor(
     message: string,
@@ -128,6 +130,7 @@ export class ApiRequestError extends Error {
     status: number,
     details?: Record<string, string>,
     errorCode?: string,
+    context?: Record<string, unknown>,
   ) {
     super(message);
     this.name = "ApiRequestError";
@@ -135,6 +138,7 @@ export class ApiRequestError extends Error {
     this.status = status;
     this.details = details;
     this.errorCode = errorCode;
+    this.context = context;
   }
 }
 
@@ -285,12 +289,18 @@ export async function api<T>(
 
   if (!res.ok) {
     const err = data as ApiError;
+    const errorCode = serverErrorCode(err);
+    const message = err.message || err.error || miscT("errors.requestFailed", "Request failed");
+    if (res.status === 402 && errorCode === "quota_exceeded") {
+      useQuotaExceededStore.getState().show({ rawContext: err.context, message });
+    }
     throw new ApiRequestError(
-      err.message || err.error || miscT("errors.requestFailed", "Request failed"),
+      message,
       String(err.code || "UNKNOWN"),
       res.status,
       err.validation || err.details,
-      serverErrorCode(err),
+      errorCode,
+      err.context,
     );
   }
 

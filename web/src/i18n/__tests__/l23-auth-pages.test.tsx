@@ -61,4 +61,48 @@ describe("L2.3 auth pages: en by default, ru translated, no raw keys", () => {
     expect(screen.getByRole("button", { name: "Принять и присоединиться" })).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(RAW_KEY);
   });
+
+  it("accept-invite localizes SSO button and email mismatch error in ru", async () => {
+    mockApi.mockImplementation(async (path: string) => {
+      if (path === "/api/v1/auth/config") {
+        return {
+          registration_enabled: false,
+          password_auth_enabled: false,
+          sso_providers: [{ id: "oidc", name: "Corp SSO", login_url: "/api/v1/auth/oidc/login" }],
+        };
+      }
+      return { id: "i1", workspace_id: "w1", email: "ann@example.com", role: "admin", expires_at: "" };
+    });
+    await act(async () => {
+      await setLanguage("ru");
+    });
+
+    const view = render(
+      <MemoryRouter initialEntries={["/accept-invite/tok"]}>
+        <Routes>
+          <Route path="/accept-invite/:token" element={<AcceptInvitePage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByRole("link", { name: "Войти через Corp SSO" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Sign in with Corp SSO" })).not.toBeInTheDocument();
+    view.unmount();
+
+    useAuthStore.setState({
+      user: { id: "u1", email: "other@example.com", display_name: "Other", is_instance_admin: false } as never,
+      isAuthenticated: true,
+      isLoading: false,
+    });
+    render(
+      <MemoryRouter initialEntries={["/accept-invite/tok"]}>
+        <Routes>
+          <Route path="/accept-invite/:token" element={<AcceptInvitePage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Email текущего аккаунта не совпадает с этим приглашением.",
+    );
+    expect(document.body.textContent).not.toMatch(RAW_KEY);
+  });
 });

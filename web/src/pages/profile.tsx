@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router";
 import { useTranslation } from "react-i18next";
-import { AlertTriangle, Bell, Check, ChevronRight, Save } from "lucide-react";
+import { AlertTriangle, Bell, Check, ChevronRight, ExternalLink, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -10,6 +10,7 @@ import { ApiTokensSection } from "@/pages/api-tokens";
 import { AppAccessSection } from "@/pages/connected-apps";
 import { apiErrorMessage } from "@/lib/api-error";
 import { cn } from "@/lib/cn";
+import { resolveLocalizedLabel, useRuntimeConfig } from "@/lib/runtime-config";
 import { useAuthStore } from "@/stores/auth";
 import { chooseMode, useModeStore, type ColorMode } from "@/core/themes/mode";
 import { chooseDensity, readDensity, type Density } from "@/core/themes/density";
@@ -283,6 +284,53 @@ function MyAgentsCard() {
   );
 }
 
+function ProfilePortalCard() {
+  const { t, i18n } = useTranslation("settings");
+  const { profilePortal } = useRuntimeConfig();
+  const [failedIcon, setFailedIcon] = useState<string | null>(null);
+
+  if (!profilePortal?.url) return null;
+
+  const title = resolveLocalizedLabel(profilePortal.title, i18n.language) ?? t("profilePage.portal.defaultTitle");
+  const description = resolveLocalizedLabel(profilePortal.description, i18n.language);
+  const ctaLabel = resolveLocalizedLabel(profilePortal.ctaLabel, i18n.language) ?? t("profilePage.portal.defaultCta");
+  const iconUrl = profilePortal.iconUrl && failedIcon !== profilePortal.iconUrl ? profilePortal.iconUrl : null;
+
+  return (
+    <Card data-testid="profile-portal-card">
+      <CardContent className="flex flex-col gap-4 p-6 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 items-start gap-3">
+          {iconUrl && (
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border bg-muted/40">
+              <img
+                src={iconUrl}
+                alt=""
+                aria-hidden="true"
+                className="h-full w-full object-contain"
+                onError={() => setFailedIcon(iconUrl)}
+              />
+            </div>
+          )}
+          <div className="min-w-0 space-y-1">
+            <CardTitle className="text-base">{title}</CardTitle>
+            {description && <CardDescription>{description}</CardDescription>}
+          </div>
+        </div>
+        <a
+          href={profilePortal.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="profile-portal-cta"
+          className="inline-flex h-8 w-full shrink-0 items-center justify-center gap-2 rounded-lg border border-border bg-background px-3 text-xs font-medium transition-colors hover:bg-accent hover:text-accent-foreground sm:w-auto"
+        >
+          {ctaLabel}
+          <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        </a>
+      </CardContent>
+    </Card>
+  );
+}
+
 /** Personal screen of the signed-in user, opened from the user menu. */
 export function ProfilePage() {
   const { t } = useTranslation("settings");
@@ -298,6 +346,7 @@ export function ProfilePage() {
         <p className="text-sm text-muted-foreground">{t("profilePage.description")}</p>
       </div>
       <AccountCard />
+      <ProfilePortalCard />
       <NotificationsCard />
       <AppearanceCard />
       <LanguageCard />

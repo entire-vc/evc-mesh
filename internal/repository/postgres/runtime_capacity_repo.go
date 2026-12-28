@@ -31,7 +31,7 @@ func runtimeWorkspaceReader(ctx context.Context, q sqlx.QueryerContext, ws uuid.
 	case actor.UserID != uuid.Nil:
 		err = sqlx.GetContext(ctx, q, &allowed, `SELECT EXISTS (
 	SELECT 1 FROM workspaces w WHERE w.id=$1 AND w.deleted_at IS NULL
-	AND (w.owner_id=$2 OR EXISTS (SELECT 1 FROM workspace_members m WHERE m.workspace_id=w.id AND m.user_id=$2)))`, ws, actor.UserID)
+	AND (w.owner_id=$2 OR mesh_workspace_member_role(w.id, $2) IS NOT NULL))`, ws, actor.UserID)
 	default:
 		return apierror.Forbidden("runtime capacity requires an authenticated workspace member")
 	}

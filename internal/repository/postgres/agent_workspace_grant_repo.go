@@ -82,7 +82,7 @@ func (r *AgentWorkspaceGrantRepo) GetByAgentAndWorkspace(ctx context.Context, ag
 		WHERE agent_id = $1 AND workspace_id = $2
 	`
 	var g domain.AgentWorkspaceGrant
-	if err := r.db.GetContext(ctx, &g, q, agentID, workspaceID); err != nil {
+	if err := workspaceGet(ctx, r.db, workspaceID, &g, q, agentID, workspaceID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
@@ -97,7 +97,7 @@ func (r *AgentWorkspaceGrantRepo) Create(ctx context.Context, g *domain.AgentWor
 		INSERT INTO agent_workspace_grants (id, agent_id, workspace_id, role, api_key_prefix, api_key_hash, invited_by, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 	`
-	_, err := r.db.ExecContext(ctx, q,
+	_, err := workspaceExec(ctx, r.db, g.WorkspaceID, q,
 		g.ID, g.AgentID, g.WorkspaceID, g.Role, g.APIKeyPrefix, g.APIKeyHash, g.InvitedBy, g.CreatedAt,
 	)
 	return err
@@ -112,7 +112,11 @@ func (r *AgentWorkspaceGrantRepo) Reactivate(ctx context.Context, id uuid.UUID, 
 		SET role = $2, api_key_prefix = $3, api_key_hash = $4, api_key_sha256 = NULL, invited_by = $5, revoked_at = NULL
 		WHERE id = $1
 	`
-	_, err := r.db.ExecContext(ctx, q, id, role, apiKeyPrefix, apiKeyHash, invitedBy)
+	if ws, ok := repository.WorkspaceIDFromContext(ctx); ok {
+		_, err := workspaceExec(ctx, r.db, ws, q, id, role, apiKeyPrefix, apiKeyHash, invitedBy)
+		return err
+	}
+	_, err := dbOrAmbientTx(ctx, r.db).ExecContext(ctx, q, id, role, apiKeyPrefix, apiKeyHash, invitedBy)
 	return err
 }
 
@@ -144,7 +148,7 @@ func (r *AgentWorkspaceGrantRepo) Revoke(ctx context.Context, id, workspaceID uu
 		RETURNING id
 	`
 	var returnedID uuid.UUID
-	if err := r.db.GetContext(ctx, &returnedID, q, id, workspaceID); err != nil {
+	if err := workspaceGet(ctx, r.db, workspaceID, &returnedID, q, id, workspaceID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
 		}

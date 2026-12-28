@@ -293,21 +293,12 @@ func (r *NotificationRepo) FilterWorkspaceMembers(ctx context.Context, workspace
 		FROM workspaces w
 		WHERE w.id = $1 AND w.owner_id = ANY($2::uuid[])
 	`
-	rows, err := r.db.QueryContext(ctx, q, workspaceID, candidates)
-	if err != nil {
+	var ids []uuid.UUID
+	if err := workspaceSelect(ctx, r.db, workspaceID, &ids, q, workspaceID, candidates); err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-
-	for rows.Next() {
-		var id uuid.UUID
-		if scanErr := rows.Scan(&id); scanErr != nil {
-			return nil, scanErr
-		}
+	for _, id := range ids {
 		members[id] = true
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	return members, nil
 }
@@ -352,21 +343,12 @@ func (r *NotificationRepo) FilterProjectReaders(ctx context.Context, workspaceID
 		JOIN projects p ON p.id = pm.project_id
 		WHERE pm.project_id = $2 AND p.workspace_id = $1 AND pm.user_id = ANY($3::uuid[])
 	`
-	rows, err := r.db.QueryContext(ctx, q, workspaceID, projectID, candidates)
-	if err != nil {
+	var ids []uuid.UUID
+	if err := workspaceSelect(ctx, r.db, workspaceID, &ids, q, workspaceID, projectID, candidates); err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-
-	for rows.Next() {
-		var id uuid.UUID
-		if scanErr := rows.Scan(&id); scanErr != nil {
-			return nil, scanErr
-		}
+	for _, id := range ids {
 		readers[id] = true
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	return readers, nil
 }

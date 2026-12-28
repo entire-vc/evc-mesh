@@ -267,7 +267,7 @@ func authorFeedViewerCond(v domain.ProjectViewer, args []interface{}) (cond stri
 	}
 	args = append(args, *v.UserID)
 	n := len(args)
-	return fmt.Sprintf(`(%s OR EXISTS (SELECT 1 FROM workspaces w WHERE w.id = p.workspace_id AND w.deleted_at IS NULL AND (w.owner_id = $%d OR EXISTS (SELECT 1 FROM workspace_members wm WHERE wm.workspace_id = w.id AND wm.user_id = $%d AND wm.role IN ('owner','admin')))))`,
+	return fmt.Sprintf(`(%s OR EXISTS (SELECT 1 FROM workspaces w WHERE w.id = p.workspace_id AND w.deleted_at IS NULL AND (w.owner_id = $%d OR mesh_workspace_member_role(w.id, $%d) IN ('owner','admin'))))`,
 		cond, n, n), args
 }
 

@@ -136,12 +136,20 @@ type Service struct {
 	accessTokenTTL    time.Duration
 	refreshTokenTTL   time.Duration
 	allowRegistration bool
+	defaultLocale     string
 	// refreshReuseGraceWindow — see WithRefreshReuseGraceWindow.
 	refreshReuseGraceWindow time.Duration
 }
 
 // Option configures optional Service behavior.
 type Option func(*Service)
+
+// WithDefaultLocale sets the initial locale for new registrations.
+func WithDefaultLocale(locale string) Option {
+	return func(s *Service) { s.defaultLocale = locale }
+}
+
+func (s *Service) DefaultLocale() string { return s.defaultLocale }
 
 // WithAllowRegistration controls whether Register accepts new signups once the
 // instance already has at least one user. Defaults to true. The very first
@@ -190,6 +198,7 @@ func NewService(
 		accessTokenTTL:          15 * time.Minute,
 		refreshTokenTTL:         7 * 24 * time.Hour,
 		allowRegistration:       true,
+		defaultLocale:           domain.DefaultLocale,
 		refreshReuseGraceWindow: defaultRefreshReuseGraceWindow,
 	}
 	for _, opt := range opts {
@@ -261,6 +270,7 @@ func (s *Service) Register(ctx context.Context, email, password, name string) (*
 		Email:        email,
 		PasswordHash: string(hash),
 		Name:         name,
+		Locale:       s.defaultLocale,
 		Username:     username,
 		IsActive:     true,
 		CreatedAt:    now,
@@ -272,17 +282,9 @@ func (s *Service) Register(ctx context.Context, email, password, name string) (*
 		return nil, nil, err
 	}
 
-	// Create default workspace, named after the new user rather than a fixed
-	// "My Workspace" every single account got — the first thing anyone sees
-	// after registering shouldn't look like a placeholder nobody filled in.
-	// Falls back to the generic name only if Name somehow arrived empty.
-	wsName := "My Workspace"
-	if trimmed := strings.TrimSpace(name); trimmed != "" {
-		wsName = fmt.Sprintf("%s's Workspace", trimmed)
-	}
 	ws := &domain.Workspace{
 		ID:        uuid.New(),
-		Name:      wsName,
+		Name:      domain.PersonalWorkspaceName(name, email, s.defaultLocale),
 		Slug:      fmt.Sprintf("ws-%s", user.ID.String()[:8]),
 		OwnerID:   user.ID,
 		CreatedAt: now,
@@ -845,12 +847,38 @@ func (s *Service) GetUserByID(ctx context.Context, id uuid.UUID) (*domain.User, 
 	return user, nil
 }
 
-// deriveUniqueUsername generates a unique username from an email address.
-// Mirrors the backfill logic in migration 20260520046_add_users_username:
-// strip domain, lowercase, replace non-slug chars with "-", deduplicate dashes,
-// trim edges, clamp to 38 chars, append numeric suffix to resolve conflicts.
-func (s *Service) deriveUniqueUsername(ctx context.Context, email string) (string, error) {
-	prefix := strings.ToLower(strings.SplitN(email, "@", 2)[0])
+// IssueTokensForUser mints an access and refresh token pair for an already
+// authenticated active user (for example after OIDC SSO login or passwordless
+// invite acceptance). Returns ErrUserInactive if the user is missing or inactive.
+func (s *Service) IssueTokensForUser(ctx context.Context, user *domain.User) (*TokenPair, error) {
+	if user == nil || !user.IsActive {
+		return nil, ErrUserInactive
+	}
+	return s.generateTokenPair(ctx, user)
+}
+
+// GenerateUnusablePasswordHash returns a bcrypt hash of random high-entropy
+// bytes so password_hash satisfies NOT NULL while preventing password login on
+// SSO-provisioned accounts.
+func GenerateUnusablePasswordHash() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	// 32 random bytes encoded as 64 hex chars fits within bcrypt's 72-byte limit.
+	hash, err := bcrypt.GenerateFromPassword([]byte(hex.EncodeToString(b)), bcryptCost)
+	if err != nil {
+		return "", err
+	}
+	return string(hash), nil
+}
+
+// FormatUsernameCandidate returns the attempt-th username candidate derived
+// from an email address (attempt 0 is the bare slug; attempts >= 1 append the
+// numeric suffix). Shared by Register, Invite, and OIDC JIT provisioning so all
+// paths enforce the same chk_users_username rule.
+func FormatUsernameCandidate(email string, attempt int) string {
+	prefix := strings.ToLower(strings.SplitN(NormalizeEmail(email), "@", 2)[0])
 	base := strings.Trim(multiDashRe.ReplaceAllString(nonSlugRe.ReplaceAllString(prefix, "-"), "-"), "-")
 	if len(base) < 2 {
 		base += "0"
@@ -861,8 +889,24 @@ func (s *Service) deriveUniqueUsername(ctx context.Context, email string) (strin
 	if len(base) > 38 {
 		base = base[:38]
 	}
-	candidate := base
-	for i := 1; ; i++ {
+	if attempt <= 0 {
+		return base
+	}
+	suffix := fmt.Sprintf("%d", attempt)
+	trimmed := base
+	if len(trimmed)+len(suffix) > 40 {
+		trimmed = trimmed[:40-len(suffix)]
+	}
+	return trimmed + suffix
+}
+
+// deriveUniqueUsername generates a unique username from an email address.
+// Mirrors the backfill logic in migration 20260520046_add_users_username:
+// strip domain, lowercase, replace non-slug chars with "-", deduplicate dashes,
+// trim edges, clamp to 38 chars, append numeric suffix to resolve conflicts.
+func (s *Service) deriveUniqueUsername(ctx context.Context, email string) (string, error) {
+	for i := 0; ; i++ {
+		candidate := FormatUsernameCandidate(email, i)
 		exists, err := s.userRepo.UsernameExists(ctx, candidate)
 		if err != nil {
 			return "", err
@@ -870,12 +914,6 @@ func (s *Service) deriveUniqueUsername(ctx context.Context, email string) (strin
 		if !exists {
 			return candidate, nil
 		}
-		suffix := fmt.Sprintf("%d", i)
-		trimmed := base
-		if len(trimmed)+len(suffix) > 40 {
-			trimmed = trimmed[:40-len(suffix)]
-		}
-		candidate = trimmed + suffix
 	}
 }
 
@@ -913,8 +951,8 @@ func NormalizeEmail(email string) string {
 
 // validateEmail checks that an email address is syntactically valid.
 func validateEmail(email string) error {
-	_, err := mail.ParseAddress(email)
-	if err != nil {
+	addr, err := mail.ParseAddress(email)
+	if err != nil || addr.Address != email {
 		return ErrInvalidEmail
 	}
 	return nil

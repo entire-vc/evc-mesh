@@ -93,7 +93,9 @@ func (r *TaskRepo) QueryTasks(ctx context.Context, q repository.TaskQuery, pg pa
 		conds = append(conds, "t.human_gate = true", "NOT (ts.category::text = ANY("+arg(closed)+"))")
 	case q.Gated:
 		conds = append(conds, "(ts.category = "+arg(domain.StatusCategoryTriage)+
-			" OR (t.human_gate = true AND NOT (ts.category::text = ANY("+arg(closed)+"))))")
+			" OR (t.human_gate = true AND NOT (ts.category::text = ANY("+arg(closed)+")))"+
+			` OR (ts.category IN ('todo', 'in_progress') AND t.assignee_type = 'user' AND NOT t.human_gate
+			      AND p.slug <> 'crm' AND (p.settings->'allow_ungated_user_assignee') IS DISTINCT FROM 'true'::jsonb))`)
 	}
 
 	where := `

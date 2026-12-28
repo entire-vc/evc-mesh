@@ -49,7 +49,8 @@ export const useAuthStore = create<AuthState>((set) => ({
       withCredentials: true,
     });
     setAccessToken(data.tokens.access_token);
-    set({ user: data.user, isAuthenticated: true });
+    const me = await api<User>("/api/v1/auth/me").catch(() => data.user);
+    set({ user: me, isAuthenticated: true });
   },
 
   register: async (req: RegisterRequest) => {
@@ -60,7 +61,8 @@ export const useAuthStore = create<AuthState>((set) => ({
       withCredentials: true,
     });
     setAccessToken(data.tokens.access_token);
-    set({ user: data.user, isAuthenticated: true });
+    const me = await api<User>("/api/v1/auth/me").catch(() => data.user);
+    set({ user: me, isAuthenticated: true });
   },
 
   logout: async () => {
@@ -89,7 +91,12 @@ export const useAuthStore = create<AuthState>((set) => ({
       method: "PATCH",
       body: { name, username: username ?? "", avatar_url: avatarURL ?? "" },
     });
-    set({ user });
+    set((state) => ({
+      user: {
+        ...user,
+        is_instance_admin: user.is_instance_admin ?? state.user?.is_instance_admin,
+      },
+    }));
   },
 
   setLocale: async (locale: string) => {
@@ -97,7 +104,12 @@ export const useAuthStore = create<AuthState>((set) => ({
       method: "PATCH",
       body: { locale },
     });
-    set({ user });
+    set((state) => ({
+      user: {
+        ...user,
+        is_instance_admin: user.is_instance_admin ?? state.user?.is_instance_admin,
+      },
+    }));
   },
 
   checkUsername: async (username: string) => {

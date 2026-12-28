@@ -22,7 +22,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
+	"github.com/entire-vc/evc-mesh/internal/extensions"
+	"github.com/entire-vc/evc-mesh/internal/extensions/extsig"
 	"github.com/entire-vc/evc-mesh/internal/repository"
+	"github.com/entire-vc/evc-mesh/pkg/actorctx"
 )
 
 type fakeExtSubs struct {
@@ -383,6 +386,174 @@ func TestExtensionDelivery_ProjectBoundConnection(t *testing.T) {
 	f.svc.Dispatch(context.Background(), f.ws, "task.updated", map[string]any{"project_id": bound})
 	time.Sleep(100 * time.Millisecond)
 	assert.Equal(t, int32(1), hits.Load())
+}
+
+func TestContract_ExtensionDelivery_MembershipEvents(t *testing.T) {
+	const secret = "member-test-key"
+	type delivery struct {
+		Path, Event                    string
+		WorkspaceID, ProjectID, UserID uuid.UUID
+		Role                           string
+	}
+	received := make(chan delivery, 20)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		event := r.Header.Get(extsig.HeaderEvent)
+		timestamp := r.Header.Get(extsig.HeaderTimestamp)
+		signature := validSignature(secret, timestamp, body)
+		if r.URL.Path == "/bound" {
+			signature, err = extsig.Sign(secret, timestamp, r.Header.Get(extsig.HeaderDelivery), event, body)
+			if err != nil || r.Header.Get(extsig.HeaderVersion) != "2" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+		}
+		if !hmac.Equal([]byte(signature), []byte(r.Header.Get(extsig.HeaderSignature))) {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var payload struct {
+			WorkspaceID uuid.UUID `json:"workspace_id"`
+			ProjectID   uuid.UUID `json:"project_id"`
+			UserID      uuid.UUID `json:"user_id"`
+			Role        string    `json:"role"`
+			EventID     string    `json:"event_id"`
+		}
+		if json.Unmarshal(body, &payload) != nil || payload.EventID == "" || payload.EventID != r.Header.Get("X-Mesh-Event-Id") {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		received <- delivery{r.URL.Path, event, payload.WorkspaceID, payload.ProjectID, payload.UserID, payload.Role}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	f := newExtFixture(t, srv.URL, []domain.MaterializedSecret{{Name: "ext-hook-secret", Value: secret}})
+	bound, other, user := uuid.New(), uuid.New(), uuid.New()
+	conns := f.svc.ext.integrations.(*fakeExtIntegrations).conns
+	boundConn, workspaceConn := f.subsRepo.subs[0].ConnectionID, uuid.New()
+	conns[boundConn].ProjectScope = domain.ExtensionProjectScopeBound
+	conns[boundConn].Provider = "bound-test"
+	conns[workspaceConn] = &domain.IntegrationConfig{ID: workspaceConn, WorkspaceID: f.ws, IsActive: true}
+	f.svc.extScope = &fakeExtScope{allowed: map[uuid.UUID]bool{bound: true}}
+	f.svc.ext.signatureVersion = func(extensionID string) int {
+		if extensionID == "bound-test" {
+			return 2
+		}
+		return 1
+	}
+	f.subsRepo.subs = nil
+	for _, event := range []string{
+		extensions.EventProjectMemberAdded, extensions.EventProjectMemberUpdated,
+		extensions.EventProjectMemberRemoved, extensions.EventWorkspaceMemberUpdated,
+	} {
+		for path, conn := range map[string]uuid.UUID{"/bound": boundConn, "/workspace": workspaceConn} {
+			f.subsRepo.subs = append(f.subsRepo.subs, domain.ExtensionEventSubscription{
+				ID: uuid.New(), ConnectionID: conn, Event: event, Delivery: domain.ExtensionDeliveryWebhook,
+				Target: srv.URL + path, SecretRef: "ext-hook-secret",
+			})
+		}
+	}
+
+	ctx := context.Background()
+	projectRepo := NewMockProjectRepository().WithDefaultWorkspace(f.ws)
+	projectMembers := NewMockProjectMemberRepository()
+	workspaceMembers := &minimalWorkspaceMemberRepo{}
+	require.NoError(t, workspaceMembers.Create(ctx, &domain.WorkspaceMember{
+		ID: uuid.New(), WorkspaceID: f.ws, UserID: user, Role: domain.RoleMember,
+	}))
+	projects := NewProjectMemberService(projectMembers, workspaceMembers, projectRepo, WithProjectMemberEvents(f.svc))
+	workspaces := NewWorkspaceMemberService(workspaceMembers, nil, projectMembers, nil, nil).(*workspaceMemberService)
+	workspaces.SetEventDispatcher(f.svc)
+
+	var want []delivery
+	for _, project := range []uuid.UUID{bound, other} {
+		_, err := projects.AddMember(ctx, project, user, "invalid")
+		require.Error(t, err)
+		projectMember, err := projects.AddMember(ctx, project, user, "")
+		require.NoError(t, err)
+		require.Equal(t, domain.ProjectRoleMember, projectMember.Role)
+		_, err = projects.AddMember(ctx, project, user, domain.ProjectRoleAdmin)
+		require.Error(t, err)
+
+		require.NoError(t, projects.UpdateMemberRole(ctx, project, user, domain.ProjectRoleViewer))
+		stored, err := projectMembers.GetByProjectAndUser(ctx, project, user)
+		require.NoError(t, err)
+		require.NotNil(t, stored)
+		assert.Equal(t, domain.ProjectRoleViewer, stored.Role)
+
+		require.NoError(t, projects.RemoveMember(ctx, project, user))
+		stored, err = projectMembers.GetByProjectAndUser(ctx, project, user)
+		require.NoError(t, err)
+		require.Nil(t, stored)
+		require.Error(t, projects.RemoveMember(ctx, project, user))
+
+		for event, role := range map[string]string{
+			extensions.EventProjectMemberAdded:   domain.ProjectRoleMember,
+			extensions.EventProjectMemberUpdated: domain.ProjectRoleViewer,
+			extensions.EventProjectMemberRemoved: domain.ProjectRoleViewer,
+		} {
+			want = append(want, delivery{"/workspace", event, f.ws, project, user, role})
+			if project == bound {
+				want = append(want, delivery{"/bound", event, f.ws, project, user, role})
+			}
+		}
+	}
+	projectLifecycle := NewProjectService(projectRepo, NewMockTaskStatusRepository(), NewMockActivityLogRepository(),
+		WithProjectMemberRepo(projectMembers)).(*projectService)
+	projectLifecycle.SetEventDispatcher(f.svc)
+	created := &domain.Project{WorkspaceID: f.ws, Name: "Created by user"}
+	require.NoError(t, projectLifecycle.Create(actorctx.WithActor(ctx, user, domain.ActorTypeUser), created))
+	creator, err := projectMembers.GetByProjectAndUser(ctx, created.ID, user)
+	require.NoError(t, err)
+	require.NotNil(t, creator)
+	assert.Equal(t, domain.ProjectRoleAdmin, creator.Role)
+	want = append(want, delivery{"/workspace", extensions.EventProjectMemberAdded, f.ws, created.ID, user, domain.ProjectRoleAdmin})
+
+	assignee := uuid.New()
+	tasks := &taskService{projectRepo: projectRepo, projectMemberRepo: projectMembers, webhookSvc: f.svc}
+	tasks.ensureUserProjectMember(ctx, bound, assignee)
+	enrolled, err := projectMembers.GetByProjectAndUser(ctx, bound, assignee)
+	require.NoError(t, err)
+	require.NotNil(t, enrolled)
+	assert.Equal(t, domain.ProjectRoleMember, enrolled.Role)
+	tasks.ensureUserProjectMember(ctx, bound, assignee)
+	enrolledAgain, err := projectMembers.GetByProjectAndUser(ctx, bound, assignee)
+	require.NoError(t, err)
+	require.NotNil(t, enrolledAgain)
+	assert.Equal(t, enrolled.ID, enrolledAgain.ID)
+	want = append(want,
+		delivery{"/workspace", extensions.EventProjectMemberAdded, f.ws, bound, assignee, domain.ProjectRoleMember},
+		delivery{"/bound", extensions.EventProjectMemberAdded, f.ws, bound, assignee, domain.ProjectRoleMember},
+	)
+
+	require.Error(t, workspaces.UpdateMemberRole(ctx, f.ws, user, domain.RoleOwner))
+	require.NoError(t, workspaces.UpdateMemberRole(ctx, f.ws, user, domain.RoleAdmin))
+	stored, err := workspaceMembers.GetByWorkspaceAndUser(ctx, f.ws, user)
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	assert.Equal(t, domain.RoleAdmin, stored.Role)
+	want = append(want, delivery{"/workspace", extensions.EventWorkspaceMemberUpdated, f.ws, uuid.Nil, user, domain.RoleAdmin})
+
+	for _, attempt := range f.waitDeliveries(t, len(want)) {
+		assert.True(t, attempt.Success)
+		assert.Equal(t, 1, attempt.Attempt)
+	}
+	got := make([]delivery, 0, len(want))
+	for range want {
+		select {
+		case d := <-received:
+			got = append(got, d)
+		default:
+			t.Fatal("delivery did not pass receiver verification")
+		}
+	}
+	assert.ElementsMatch(t, want, got)
+	assert.Never(t, func() bool { return len(received) > 0 }, 100*time.Millisecond, time.Millisecond)
 }
 
 func TestEventProjectID(t *testing.T) {

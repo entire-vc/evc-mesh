@@ -31,16 +31,18 @@ func (r *WorkspaceMemberRepo) Create(ctx context.Context, member *domain.Workspa
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		RETURNING capabilities, responsibility_zone, availability
 	`
-	return r.db.QueryRowxContext(ctx, q,
-		member.ID, member.WorkspaceID, member.UserID,
-		member.Role, member.InvitedBy, member.CreatedAt, member.UpdatedAt,
-	).Scan(&member.Capabilities, &member.ResponsibilityZone, &member.Availability)
+	return withMembershipTx(ctx, r.db, member.WorkspaceID, func(ctx context.Context, tx *sqlx.Tx) error {
+		return tx.QueryRowxContext(ctx, q,
+			member.ID, member.WorkspaceID, member.UserID,
+			member.Role, member.InvitedBy, member.CreatedAt, member.UpdatedAt,
+		).Scan(&member.Capabilities, &member.ResponsibilityZone, &member.Availability)
+	})
 }
 
 func (r *WorkspaceMemberRepo) GetByWorkspaceAndUser(ctx context.Context, workspaceID, userID uuid.UUID) (*domain.WorkspaceMember, error) {
 	const q = `SELECT id, workspace_id, user_id, role, invited_by, capabilities, responsibility_zone, availability, created_at, updated_at FROM workspace_members WHERE workspace_id = $1 AND user_id = $2`
 	var member domain.WorkspaceMember
-	if err := r.db.GetContext(ctx, &member, q, workspaceID, userID); err != nil {
+	if err := workspaceGet(ctx, r.db, workspaceID, &member, q, workspaceID, userID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
@@ -66,7 +68,7 @@ func (r *WorkspaceMemberRepo) GetRole(ctx context.Context, workspaceID, userID u
 		WHERE wm.workspace_id = $1 AND wm.user_id = $2 AND w.deleted_at IS NULL
 	`
 	var role string
-	if err := r.db.GetContext(ctx, &role, q, workspaceID, userID); err != nil {
+	if err := workspaceGet(ctx, r.db, workspaceID, &role, q, workspaceID, userID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", fmt.Errorf("user is not a member of this workspace: %w", sql.ErrNoRows)
 		}
@@ -108,7 +110,7 @@ func (r *WorkspaceMemberRepo) List(ctx context.Context, workspaceID uuid.UUID) (
 		ORDER BY wm.created_at
 	`
 	var rows []workspaceMemberRow
-	if err := r.db.SelectContext(ctx, &rows, q, workspaceID); err != nil {
+	if err := workspaceSelect(ctx, r.db, workspaceID, &rows, q, workspaceID); err != nil {
 		return nil, err
 	}
 
@@ -142,7 +144,7 @@ func (r *WorkspaceMemberRepo) List(ctx context.Context, workspaceID uuid.UUID) (
 // UpdateRole changes the role for a given workspace + user.
 func (r *WorkspaceMemberRepo) UpdateRole(ctx context.Context, workspaceID, userID uuid.UUID, role string) error {
 	const q = `UPDATE workspace_members SET role = $3, updated_at = $4 WHERE workspace_id = $1 AND user_id = $2`
-	_, err := r.db.ExecContext(ctx, q, workspaceID, userID, role, time.Now())
+	_, err := workspaceExec(ctx, r.db, workspaceID, q, workspaceID, userID, role, time.Now())
 	return err
 }
 
@@ -161,7 +163,7 @@ func (r *WorkspaceMemberRepo) UpdateProfile(ctx context.Context, workspaceID, us
 	if upd.Capabilities != nil {
 		caps = string(upd.Capabilities)
 	}
-	res, err := r.db.ExecContext(ctx, q, workspaceID, userID, caps, upd.ResponsibilityZone, upd.Availability, time.Now())
+	res, err := workspaceExec(ctx, r.db, workspaceID, q, workspaceID, userID, caps, upd.ResponsibilityZone, upd.Availability, time.Now())
 	if err != nil {
 		return false, fmt.Errorf("update workspace member profile: %w", err)
 	}
@@ -175,7 +177,7 @@ func (r *WorkspaceMemberRepo) UpdateProfile(ctx context.Context, workspaceID, us
 // Delete removes the workspace membership for the given user.
 func (r *WorkspaceMemberRepo) Delete(ctx context.Context, workspaceID, userID uuid.UUID) error {
 	const q = `DELETE FROM workspace_members WHERE workspace_id = $1 AND user_id = $2`
-	_, err := r.db.ExecContext(ctx, q, workspaceID, userID)
+	_, err := workspaceExec(ctx, r.db, workspaceID, q, workspaceID, userID)
 	return err
 }
 
@@ -183,7 +185,7 @@ func (r *WorkspaceMemberRepo) Delete(ctx context.Context, workspaceID, userID uu
 func (r *WorkspaceMemberRepo) CountOwners(ctx context.Context, workspaceID uuid.UUID) (int, error) {
 	const q = `SELECT COUNT(*) FROM workspace_members WHERE workspace_id = $1 AND role = 'owner'`
 	var count int
-	if err := r.db.GetContext(ctx, &count, q, workspaceID); err != nil {
+	if err := workspaceGet(ctx, r.db, workspaceID, &count, q, workspaceID); err != nil {
 		return 0, err
 	}
 	return count, nil
@@ -218,7 +220,7 @@ func (r *WorkspaceMemberRepo) ListWithProjects(ctx context.Context, workspaceID 
 		ORDER BY wm.created_at
 	`
 	var rows []workspaceMemberWithProjectsRow
-	if err := r.db.SelectContext(ctx, &rows, q, workspaceID); err != nil {
+	if err := workspaceSelect(ctx, r.db, workspaceID, &rows, q, workspaceID); err != nil {
 		return nil, fmt.Errorf("list workspace members with projects: %w", err)
 	}
 

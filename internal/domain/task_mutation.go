@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -29,9 +30,22 @@ type ReaperExpectation struct {
 	QuietGrace time.Duration
 }
 
+var (
+	ErrAssignmentBlocked = errors.New("assignment_blocked")
+	ErrAssignmentExpired = errors.New("assignment_expired")
+)
+
+// RuleAssignmentGuard requires clear dependencies, no blocking wait and a live deadline
+// even on a retry that would leave the assignee unchanged.
+type RuleAssignmentGuard struct {
+	Deadline  time.Time
+	CheckOnly bool
+}
+
 // TaskTransition updates only transition-owned fields. A reaper alarm and lease
 // release, when requested, are committed with the status and assignment.
 type TaskTransition struct {
+	RuleAssignment  *RuleAssignmentGuard
 	Audit           *TransitionAudit
 	AssignedBy      *AssignmentSource
 	ReleaseCheckout bool

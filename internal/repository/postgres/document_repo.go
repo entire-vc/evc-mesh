@@ -132,7 +132,7 @@ func (r *DocumentRepo) Create(ctx context.Context, doc *domain.Document) error {
 			created_at, updated_at, version
 		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 	`
-	_, err := r.db.ExecContext(ctx, q,
+	_, err := dbOrAmbientTx(ctx, r.db).ExecContext(ctx, q,
 		doc.ID, doc.ProjectID, doc.ParentID, doc.Slug, doc.Title, doc.StorageKey,
 		doc.Position, doc.CreatedBy, doc.CreatedByType, doc.UpdatedBy, doc.UpdatedByType,
 		doc.CreatedAt, doc.UpdatedAt, doc.Version,
@@ -736,7 +736,7 @@ func (r *DocumentRepo) CreateExternalCopy(ctx context.Context, doc *domain.Docum
 		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
 			$15, $16, $17, $18, $19, $20)
 	`
-	_, err := r.db.ExecContext(ctx, q,
+	_, err := dbOrAmbientTx(ctx, r.db).ExecContext(ctx, q,
 		doc.ID, doc.ProjectID, doc.ParentID, doc.Slug, doc.Title, doc.StorageKey,
 		doc.Position, doc.CreatedBy, doc.CreatedByType, doc.UpdatedBy, doc.UpdatedByType,
 		doc.CreatedAt, doc.UpdatedAt, doc.Version,

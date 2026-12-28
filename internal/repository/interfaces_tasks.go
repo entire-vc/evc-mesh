@@ -249,6 +249,9 @@ type TaskDependencyRepository interface {
 	DeleteIfOwned(ctx context.Context, taskID, id uuid.UUID, gen int64, ownerWaitID uuid.UUID) error
 	ListByTask(ctx context.Context, taskID uuid.UUID) ([]domain.TaskDependency, error)
 	ListDependents(ctx context.Context, taskID uuid.UUID) ([]domain.TaskDependency, error)
+	// HasActiveAgentWaiters reports unresolved agent waits and open agent tasks that
+	// would be held by a blocks edge with the given target status category.
+	HasActiveAgentWaiters(ctx context.Context, targetID uuid.UUID, targetCategory domain.StatusCategory) (bool, error)
 	Exists(ctx context.Context, taskID, dependsOnTaskID uuid.UUID) (bool, error)
 	// UpdateCondition sets the edge's condition, evidence and met-time and
 	// returns the stored row, or (nil, nil) when the edge does not exist.

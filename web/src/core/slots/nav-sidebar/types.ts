@@ -2,6 +2,7 @@
 // slots-task-nav-doc-auth). Fields marked "(+)" extend the spec so that the
 // default view reproduces today's sidebar with zero visual difference.
 import type { Async, Id, SlotView } from "../types";
+import type { QuotaWarningSummary } from "@/lib/workspace-quota";
 
 export interface NavItem {
   id: string; // "dashboard" | "triage" | "activity" | … | "ext:<id>"
@@ -76,6 +77,8 @@ export interface NavSidebarData {
   dashboardsState?: "loading" | "ready" | "error";
   /** (+) «All dashboards» screen. */
   allDashboardsHref?: string;
+  /** (+) highest finite workspace quota at >=80%, omitted when below threshold or unavailable. */
+  quotaWarning?: QuotaWarningSummary | null;
 }
 
 export interface NavSidebarActions {

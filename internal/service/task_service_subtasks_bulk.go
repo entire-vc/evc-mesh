@@ -123,6 +123,9 @@ func (s *taskService) CreateSubtask(ctx context.Context, parentTaskID uuid.UUID,
 	// resolveSetReviewer's own agent lookup, and restorePreReviewAssignee restores a
 	// type that was resolved when it was stashed.
 	child.AssigneeType = s.resolveAssigneeType(ctx, child.AssigneeID, child.AssigneeType)
+	if err := s.requireHumanGateForUserAssignee(ctx, child, child.AssigneeType, true); err != nil {
+		return nil, err
+	}
 
 	// ...and the assignee, who is usually NOT the creator here: decomposing an epic
 	// means creating subtasks owned by whoever will do the work. Enrolling only the
@@ -165,7 +168,13 @@ func (s *taskService) CreateSubtask(ctx context.Context, parentTaskID uuid.UUID,
 		Changes:   changesJSON,
 		CreatedAt: now,
 	}
-	if err := s.taskRepo.Create(ctx, child, activityEntry); err != nil {
+	if s.quotaSvc != nil {
+		if err := s.quotaSvc.WithCreateTaskQuota(ctx, proj.WorkspaceID, func(txCtx context.Context) error {
+			return s.taskRepo.Create(txCtx, child, activityEntry)
+		}); err != nil {
+			return nil, err
+		}
+	} else if err := s.taskRepo.Create(ctx, child, activityEntry); err != nil {
 		return nil, err
 	}
 	s.publishTaskEvent(ctx, proj.WorkspaceID, child.ProjectID, child.ID, creatorID, creatorType, "task.created", map[string]interface{}{

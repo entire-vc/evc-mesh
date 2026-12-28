@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/labstack/echo/v4"
+
 	mw "github.com/entire-vc/evc-mesh/internal/middleware"
 )
 
@@ -50,7 +52,18 @@ func registerPlanningRoutes(deps *apiDeps) {
 	api.PATCH("/initiatives/:init_id", initiativeHandler.Update, rbac(mw.PermCreateProject))
 	api.DELETE("/initiatives/:init_id", initiativeHandler.Delete, rbac(mw.PermDeleteProject))
 	api.POST("/initiatives/:init_id/projects", initiativeHandler.LinkProject, rbac(mw.PermCreateProject))
-	api.DELETE("/initiatives/:init_id/projects/:proj_id", initiativeHandler.UnlinkProject, rbac(mw.PermCreateProject))
+	// Human unlink permissions are workspace-scoped. Apply the project viewer
+	// guard to agents before the workspace permission check.
+	agentProjAccess := func(next echo.HandlerFunc) echo.HandlerFunc {
+		guarded := projAccess(next)
+		return func(c echo.Context) error {
+			if mw.IsAgent(c) {
+				return guarded(c)
+			}
+			return next(c)
+		}
+	}
+	api.DELETE("/initiatives/:init_id/projects/:proj_id", initiativeHandler.UnlinkProject, agentProjAccess, rbac(mw.PermCreateProject))
 
 	// Triage inbox route.
 	api.GET("/workspaces/:ws_id/triage", triageHandler.List)

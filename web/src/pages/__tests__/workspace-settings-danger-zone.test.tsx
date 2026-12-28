@@ -274,3 +274,79 @@ describe("WorkspaceSettingsPage — role fetch failure banner (AC3/AC4)", () => 
     await waitFor(() => expect(screen.getByText("Danger Zone")).toBeInTheDocument());
   });
 });
+
+describe("WorkspaceSettingsPage — allow_workspace_delete and Theme tab visibility", () => {
+  it("hides Danger Zone for non-InstanceAdmin owner when allow_workspace_delete is false", async () => {
+    useAuthStore.setState({ user: { ...USER, is_instance_admin: false }, isAuthenticated: true, isLoading: false });
+    useMemberStore.setState({ myRole: "owner" });
+    mockedApi.mockImplementation((url: string) => {
+      if (url === "/api/v1/workspaces/ws1/members/me") return Promise.resolve({ role: "owner" });
+      if (url === "/api/v1/auth/config") return Promise.resolve({ registration_enabled: false, allow_workspace_delete: false });
+      return Promise.resolve({});
+    });
+
+    renderPage();
+
+    await waitFor(() => expect(mockedApi).toHaveBeenCalledWith("/api/v1/auth/config", { noAuth: true }));
+    expect(screen.queryByText("Danger Zone")).not.toBeInTheDocument();
+  });
+
+  it("keeps Danger Zone visible for InstanceAdmin owner even when allow_workspace_delete is false", async () => {
+    useAuthStore.setState({ user: { ...USER, is_instance_admin: true }, isAuthenticated: true, isLoading: false });
+    useMemberStore.setState({ myRole: "owner" });
+    mockedApi.mockImplementation((url: string) => {
+      if (url === "/api/v1/workspaces/ws1/members/me") return Promise.resolve({ role: "owner" });
+      if (url === "/api/v1/auth/config") return Promise.resolve({ registration_enabled: false, allow_workspace_delete: false });
+      return Promise.resolve({});
+    });
+
+    renderPage();
+
+    await waitFor(() => expect(screen.getByText("Danger Zone")).toBeInTheDocument());
+  });
+
+  it("hides Theme tab and shows workspace icon upload in General when <= 1 allowed workspace theme exists", async () => {
+    useAuthStore.setState({ user: { ...USER, is_instance_admin: false }, isAuthenticated: true, isLoading: false });
+    useMemberStore.setState({ myRole: "owner" });
+    mockedApi.mockImplementation((url: string) => {
+      if (url === "/api/v1/workspaces/ws1/members/me") return Promise.resolve({ role: "owner" });
+      if (url === "/api/v1/extensions") {
+        return Promise.resolve({
+          extensions: [
+            { id: "mesh-default", kind: "theme", allowed: true, blocked: false, levels: { workspace: true } },
+            { id: "graphite", kind: "theme", allowed: false, blocked: false, levels: { workspace: true } },
+          ],
+        });
+      }
+      return Promise.resolve({});
+    });
+
+    renderPage();
+
+    await waitFor(() => expect(screen.getByTestId("workspace-icon-card")).toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: "Theme" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("workspace-theme-link")).not.toBeInTheDocument();
+  });
+
+  it("keeps Theme tab visible and omits duplicate icon upload in General when > 1 allowed workspace themes exist", async () => {
+    useAuthStore.setState({ user: { ...USER, is_instance_admin: false }, isAuthenticated: true, isLoading: false });
+    useMemberStore.setState({ myRole: "owner" });
+    mockedApi.mockImplementation((url: string) => {
+      if (url === "/api/v1/workspaces/ws1/members/me") return Promise.resolve({ role: "owner" });
+      if (url === "/api/v1/extensions") {
+        return Promise.resolve({
+          extensions: [
+            { id: "mesh-default", kind: "theme", allowed: true, blocked: false, levels: { workspace: true } },
+            { id: "graphite", kind: "theme", allowed: true, blocked: false, levels: { workspace: true } },
+          ],
+        });
+      }
+      return Promise.resolve({});
+    });
+
+    renderPage();
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Theme" })).toBeInTheDocument());
+    expect(screen.queryByTestId("workspace-icon-card")).not.toBeInTheDocument();
+  });
+});

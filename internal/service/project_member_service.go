@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
+	"github.com/entire-vc/evc-mesh/internal/extensions"
 	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
@@ -18,6 +19,7 @@ type projectMemberService struct {
 	projectRepo             repository.ProjectRepository
 	agentRepo               repository.AgentRepository
 	agentWorkspaceGrantRepo repository.AgentWorkspaceGrantRepository
+	events                  PublicEventDispatcher
 }
 
 // NewProjectMemberService returns a new ProjectMemberService.
@@ -56,6 +58,20 @@ func WithAgentRepo(repo repository.AgentRepository) ProjectMemberServiceOption {
 // added to any of its projects.
 func WithAgentWorkspaceGrantRepo(repo repository.AgentWorkspaceGrantRepository) ProjectMemberServiceOption {
 	return func(s *projectMemberService) { s.agentWorkspaceGrantRepo = repo }
+}
+
+// WithProjectMemberEvents wires public events for user memberships.
+func WithProjectMemberEvents(events PublicEventDispatcher) ProjectMemberServiceOption {
+	return func(s *projectMemberService) { s.events = events }
+}
+
+func publishProjectMemberEvent(ctx context.Context, events PublicEventDispatcher, event string, workspaceID, projectID, userID uuid.UUID, role string) {
+	if events == nil {
+		return
+	}
+	go events.Dispatch(context.WithoutCancel(ctx), workspaceID, event, map[string]any{
+		"workspace_id": workspaceID, "project_id": projectID, "user_id": userID, "role": role,
+	})
 }
 
 var validProjectRoles = map[string]bool{
@@ -120,6 +136,8 @@ func (s *projectMemberService) AddMember(ctx context.Context, projectID, userID 
 	if err = s.memberRepo.Create(ctx, member); err != nil {
 		return nil, fmt.Errorf("project_member_service.AddMember: %w", err)
 	}
+
+	publishProjectMemberEvent(ctx, s.events, extensions.EventProjectMemberAdded, project.WorkspaceID, projectID, userID, role)
 
 	// Fetch the full member-with-user record.
 	members, err := s.memberRepo.List(ctx, projectID)
@@ -235,8 +253,15 @@ func (s *projectMemberService) UpdateMemberRole(ctx context.Context, projectID, 
 		return apierror.NotFound("ProjectMember")
 	}
 
+	project, err := s.eventProject(ctx, projectID)
+	if err != nil {
+		return fmt.Errorf("project_member_service.UpdateMemberRole: %w", err)
+	}
 	if err := s.memberRepo.UpdateRole(ctx, projectID, userID, newRole); err != nil {
 		return fmt.Errorf("project_member_service.UpdateMemberRole: %w", err)
+	}
+	if project != nil {
+		publishProjectMemberEvent(ctx, s.events, extensions.EventProjectMemberUpdated, project.WorkspaceID, projectID, userID, newRole)
 	}
 	return nil
 }
@@ -251,10 +276,25 @@ func (s *projectMemberService) RemoveMember(ctx context.Context, projectID, user
 		return apierror.NotFound("ProjectMember")
 	}
 
+	project, err := s.eventProject(ctx, projectID)
+	if err != nil {
+		return fmt.Errorf("project_member_service.RemoveMember: %w", err)
+	}
 	if err := s.memberRepo.Delete(ctx, projectID, userID); err != nil {
 		return fmt.Errorf("project_member_service.RemoveMember: %w", err)
 	}
+	if project != nil {
+		publishProjectMemberEvent(ctx, s.events, extensions.EventProjectMemberRemoved, project.WorkspaceID, projectID, userID, existing.Role)
+	}
 	return nil
+}
+
+// eventProject resolves the event's tenant before changing membership.
+func (s *projectMemberService) eventProject(ctx context.Context, projectID uuid.UUID) (*domain.Project, error) {
+	if s.events == nil {
+		return nil, nil
+	}
+	return s.projectRepo.GetByID(ctx, projectID)
 }
 
 // RemoveAgentMember removes an agent's project membership.

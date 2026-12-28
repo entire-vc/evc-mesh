@@ -123,6 +123,12 @@ type artifactService struct {
 	relayPublisher RelayPublisher
 	maxFileBytes   int64
 	maxTaskBytes   int64
+	quotaSvc       QuotaService
+}
+
+// SetQuotaService wires optional workspace storage quota enforcement into artifact uploads.
+func (s *artifactService) SetQuotaService(q QuotaService) {
+	s.quotaSvc = q
 }
 
 // NewArtifactService returns a new ArtifactService backed by the given repositories and storage.
@@ -199,7 +205,23 @@ func (s *artifactService) Upload(ctx context.Context, input UploadArtifactInput)
 	// even one racing another upload to the same task, never touches the
 	// bucket. The artifact row is written only once the object is stored, so
 	// nothing lists or serves an artifact whose object is not there yet.
-	reserved, used, err := s.artifactRepo.ReserveTaskBytes(ctx, id, input.TaskID, input.Size, s.maxTaskBytes, artifactReservationTTL)
+	var reserved bool
+	var used int64
+	var err error
+	if s.quotaSvc != nil {
+		reserve := func(txCtx context.Context) error {
+			var rErr error
+			reserved, used, rErr = s.artifactRepo.ReserveTaskBytes(txCtx, id, input.TaskID, input.Size, s.maxTaskBytes, artifactReservationTTL)
+			return rErr
+		}
+		if input.WorkspaceID != uuid.Nil {
+			err = s.quotaSvc.WithStorageQuotaForWorkspace(ctx, input.WorkspaceID, input.Size, reserve)
+		} else {
+			err = s.quotaSvc.WithStorageQuotaForTask(ctx, input.TaskID, input.Size, reserve)
+		}
+	} else {
+		reserved, used, err = s.artifactRepo.ReserveTaskBytes(ctx, id, input.TaskID, input.Size, s.maxTaskBytes, artifactReservationTTL)
+	}
 	if err != nil {
 		return nil, err
 	}

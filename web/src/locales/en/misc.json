@@ -5,6 +5,7 @@
     "password": "Password",
     "name": "Name",
     "namePlaceholder": "Your name",
+    "signInWith": "Sign in with {{provider}}",
     "login": {
       "title": "Welcome back",
       "subtitle": "Sign in to your EVC Mesh account",
@@ -12,7 +13,20 @@
       "submitting": "Signing in...",
       "submit": "Sign in",
       "noAccount": "Don't have an account?",
-      "register": "Register"
+      "register": "Register",
+      "errors": {
+        "sso_denied": "Single sign-on was cancelled or denied by the identity provider.",
+        "sso_invalid_state": "Your sign-in session expired. Please try again.",
+        "sso_exchange_failed": "Unable to complete sign-in with the identity provider.",
+        "sso_invalid_token": "The identity provider returned an invalid authentication response.",
+        "sso_email_conflict": "An account with this email already exists and could not be linked automatically.",
+        "sso_account_inactive": "This account is inactive.",
+        "sso_unavailable": "Single sign-on is not available on this instance.",
+        "sso_failed": "Single sign-on failed. Please try again."
+      }
+    },
+    "ssoErrors": {
+      "sso_owner_not_allowed": "Signing in with a service or admin account (for example, built-in) is disabled here. Open a separate browser window or sign out of the admin session and sign in with your personal client account."
     },
     "register": {
       "closedTitle": "Registration is closed",
@@ -30,6 +44,7 @@
   "invite": {
     "accept": {
       "invalid": "This invite link is invalid or has expired.",
+      "emailMismatch": "Signed-in account email does not match this invitation.",
       "nameRequired": "Please enter your name — it is what your team sees on tasks and comments",
       "passwordRequired": "Password is required",
       "passwordMismatch": "Passwords do not match",

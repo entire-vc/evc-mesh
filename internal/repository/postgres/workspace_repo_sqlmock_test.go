@@ -116,8 +116,8 @@ func TestWorkspaceRepo_ListForUser_SQL(t *testing.T) {
 
 	normalized := regexp.MustCompile(`\s+`).ReplaceAllString(captured, " ")
 	assert.Contains(t, normalized, "w.owner_id = $1", "ownership arm must be present")
-	assert.Contains(t, normalized, "workspace_members", "membership arm must be present")
-	assert.Contains(t, normalized, "EXISTS", "membership must be an EXISTS, not a duplicating JOIN")
+	assert.Contains(t, normalized, "mesh_workspace_member_role(w.id, $1) IS NOT NULL", "membership arm must be present")
+	assert.NotContains(t, normalized, "JOIN")
 	assert.Contains(t, normalized, "w.deleted_at IS NULL", "soft-deleted workspaces must be excluded")
 	assert.Contains(t, normalized, "ORDER BY w.created_at ASC", "ordering is part of the contract")
 }

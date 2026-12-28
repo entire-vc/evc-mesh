@@ -281,8 +281,10 @@ func (h *TaskHandler) Create(c echo.Context) error {
 		return c.JSON(apiErr.StatusCode(), apiErr)
 	}
 	// A parent named in the body is out of the route guard's sight.
-	if req.ParentTaskID != nil && !mw.MayAccessTask(c, *req.ParentTaskID) {
-		return c.JSON(http.StatusNotFound, apierror.NotFound("Task"))
+	if req.ParentTaskID != nil {
+		if denied := mw.CheckTaskWrite(c, *req.ParentTaskID, apierror.NotFound("Task")); denied != nil {
+			return c.JSON(denied.Code, denied)
+		}
 	}
 
 	if req.Title == "" {
@@ -825,8 +827,10 @@ func (h *TaskHandler) Update(c echo.Context) error {
 		if req.ParentTaskID.ID != nil && *req.ParentTaskID.ID == task.ID {
 			return c.JSON(http.StatusBadRequest, apierror.BadRequest("parent_task_id cannot be the task's own id"))
 		}
-		if req.ParentTaskID.ID != nil && !mw.MayAccessTask(c, *req.ParentTaskID.ID) {
-			return c.JSON(http.StatusNotFound, apierror.NotFound("Task"))
+		if req.ParentTaskID.ID != nil {
+			if denied := mw.CheckTaskWrite(c, *req.ParentTaskID.ID, apierror.NotFound("Task")); denied != nil {
+				return c.JSON(denied.Code, denied)
+			}
 		}
 		task.ParentTaskID = req.ParentTaskID.ID
 	}
@@ -1238,8 +1242,10 @@ func (h *TaskHandler) ListSubtasks(c echo.Context) error {
 
 // assignTaskRequest represents the JSON body for assigning a task.
 type assignTaskRequest struct {
-	AssigneeID   *uuid.UUID          `json:"assignee_id"`
-	AssigneeType domain.AssigneeType `json:"assignee_type"`
+	// Keep omission distinct from null, which must not disable the guard.
+	AssignmentDeadline json.RawMessage     `json:"assignment_deadline"`
+	AssigneeID         *uuid.UUID          `json:"assignee_id"`
+	AssigneeType       domain.AssigneeType `json:"assignee_type"`
 	// Source defaults to "system" when omitted. Pass "human" to set a human pin.
 	// Rule/system sources are rejected if the task is already pinned by a human.
 	Source domain.AssignmentSource `json:"source"`
@@ -1250,6 +1256,8 @@ type assignTaskRequest struct {
 	// must both match.
 	ExpectedVersion *int64 `json:"expected_version,omitempty"`
 }
+
+var utcAssignmentDeadline = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|\+00:00)$`)
 
 // AssignTask handles POST /tasks/:task_id/assign
 func (h *TaskHandler) AssignTask(c echo.Context) error {
@@ -1281,7 +1289,24 @@ func (h *TaskHandler) AssignTask(c echo.Context) error {
 		ExpectedVersion:   req.ExpectedVersion,
 	}
 
+	if req.AssignmentDeadline != nil {
+		var raw string
+		if decodeErr := json.Unmarshal(req.AssignmentDeadline, &raw); decodeErr != nil || !utcAssignmentDeadline.MatchString(raw) {
+			return c.JSON(http.StatusBadRequest, apierror.BadRequest("assignment_deadline must be an RFC3339 UTC timestamp with at most six fractional digits"))
+		}
+		deadline, parseErr := time.Parse(time.RFC3339, raw)
+		if parseErr != nil || deadline.IsZero() || deadline.Year() == 0 {
+			return c.JSON(http.StatusBadRequest, apierror.BadRequest("invalid assignment_deadline"))
+		}
+		input.AssignmentDeadline = &deadline
+	}
+
 	if err = h.taskService.AssignTask(c.Request().Context(), taskID, input); err != nil {
+		if errors.Is(err, domain.ErrAssignmentBlocked) || errors.Is(err, domain.ErrAssignmentExpired) {
+			return c.JSON(http.StatusConflict, map[string]string{
+				"code": err.Error(), "error_code": err.Error(),
+			})
+		}
 		var pinnedErr *service.AssignmentPinnedError
 		if errors.As(err, &pinnedErr) {
 			return c.JSON(http.StatusUnprocessableEntity, map[string]any{
@@ -1622,8 +1647,8 @@ func (h *TaskHandler) MoveToProject(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, apierror.BadRequest("invalid project_id"))
 	}
 	// The target project comes from the body; the guard only saw the source task.
-	if !mw.MayAccessProject(c, projectID) {
-		return c.JSON(http.StatusForbidden, apierror.Forbidden("not a member of this project"))
+	if denied := mw.CheckProjectWrite(c, projectID, apierror.Forbidden("not a member of this project")); denied != nil {
+		return c.JSON(denied.Code, denied)
 	}
 
 	task, err := h.taskService.MoveToProject(c.Request().Context(), taskID, projectID)
@@ -1680,12 +1705,12 @@ func (h *TaskHandler) MoveToProjectBatch(c echo.Context) error {
 	}
 	// The route names no task, so the project guard on task paths never saw
 	// these: a task the caller may not reach answers like a missing one.
-	if !mw.MayAccessProject(c, projectID) {
-		return c.JSON(http.StatusForbidden, apierror.Forbidden("not a member of this project"))
+	if denied := mw.CheckProjectWrite(c, projectID, apierror.Forbidden("not a member of this project")); denied != nil {
+		return c.JSON(denied.Code, denied)
 	}
 	for _, id := range in.TaskIDs {
-		if !mw.MayAccessTask(c, id) {
-			return c.JSON(http.StatusNotFound, apierror.NotFound("Task"))
+		if denied := mw.CheckTaskWrite(c, id, apierror.NotFound("Task")); denied != nil {
+			return c.JSON(denied.Code, denied)
 		}
 	}
 	res, err := h.taskService.MoveToProjectBatch(c.Request().Context(), in)
@@ -2162,7 +2187,8 @@ func handleError(c echo.Context, err error) error {
 		})
 	}
 
-	if apiErr, ok := err.(*apierror.Error); ok {
+	var apiErr *apierror.Error
+	if errors.As(err, &apiErr) {
 		return c.JSON(apiErr.StatusCode(), apiErr)
 	}
 

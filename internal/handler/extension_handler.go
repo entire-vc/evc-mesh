@@ -116,6 +116,9 @@ func (h *ExtensionHandler) List(c echo.Context) error {
 // summary builds one catalog entry. A failing instance store fails the whole
 // listing: an unknown status must not look like "disabled, not configured".
 func (h *ExtensionHandler) summary(c echo.Context, row *domain.InstalledExtension) (extensionSummaryResponse, bool, error) {
+	if extensions.IsSystemPart(row.ExtensionID) {
+		return extensionSummaryResponse{}, false, nil
+	}
 	m, err := extensions.ParseManifest(row.Manifest)
 	if err != nil {
 		slog.Warn("skipping extension in catalog", "extension_id", row.ExtensionID, "error", err)

@@ -82,6 +82,20 @@ func (r *ProjectRepo) WithTenantDB(tenantDB *sqlx.DB) *ProjectRepo {
 	return r
 }
 
+// RunProjectCreate binds workflow initialization to the project write transaction.
+func (r *ProjectRepo) RunProjectCreate(ctx context.Context, workspaceID uuid.UUID, fn func(context.Context) error) error {
+	if ambientTxFromContext(ctx) != nil {
+		return fn(ctx)
+	}
+	db := r.tenantDB
+	if db == nil {
+		db = r.db
+	}
+	return WithExplicitWorkspaceTx(ctx, db, workspaceID, func(txCtx context.Context, tx *sqlx.Tx) error {
+		return fn(withAmbientTx(txCtx, tx))
+	})
+}
+
 func (r *ProjectRepo) Create(ctx context.Context, project *domain.Project) error {
 	const q = `
 		INSERT INTO projects (id, workspace_id, name, description, slug, icon, settings, default_assignee_type, is_archived, created_at, updated_at)
@@ -91,7 +105,7 @@ func (r *ProjectRepo) Create(ctx context.Context, project *domain.Project) error
 	if settings == nil {
 		settings = json.RawMessage(`{}`)
 	}
-	_, err := r.db.ExecContext(ctx, q,
+	_, err := dbOrAmbientTx(ctx, r.db).ExecContext(ctx, q,
 		project.ID, project.WorkspaceID, project.Name, project.Description,
 		project.Slug, project.Icon, settings, project.DefaultAssigneeType,
 		project.IsArchived, project.CreatedAt, project.UpdatedAt,
@@ -102,6 +116,16 @@ func (r *ProjectRepo) Create(ctx context.Context, project *domain.Project) error
 func (r *ProjectRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Project, error) {
 	const q = `SELECT ` + projectSelectCols + ` FROM projects WHERE id = $1 AND deleted_at IS NULL`
 	var row projectRow
+	if tx := ambientTxFromContext(ctx); tx != nil {
+		if err := tx.GetContext(ctx, &row, q, id); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		p := row.toDomain()
+		return &p, nil
+	}
 	var notFound bool
 	err := runTenantQuery(ctx, r.db, r.tenantDB, func(qCtx context.Context, qRunner dbQueryer) error {
 		if getErr := qRunner.GetContext(qCtx, &row, q, id); getErr != nil {
@@ -121,6 +145,30 @@ func (r *ProjectRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Projec
 	}
 	p := row.toDomain()
 	return &p, nil
+}
+
+// ResolveProjectWorkspaceForUser resolves project-ID routes when FORCE RLS
+// hides the row from the unscoped system pool. Only the user's live workspaces
+// are eligible, and each project lookup remains subject to their workspace RLS.
+func (r *ProjectRepo) ResolveProjectWorkspaceForUser(ctx context.Context, projectID, userID uuid.UUID) (uuid.UUID, error) {
+	workspaces, err := NewWorkspaceRepo(r.db).ListForUser(ctx, userID)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	db := r.tenantDB
+	if db == nil {
+		db = r.db
+	}
+	const q = `SELECT workspace_id FROM projects WHERE id=$1 AND workspace_id=$2 AND deleted_at IS NULL`
+	for _, ws := range workspaces {
+		var workspaceID uuid.UUID
+		err := workspaceGet(ctx, db, ws.ID, &workspaceID, q, projectID, ws.ID)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		return workspaceID, err
+	}
+	return uuid.Nil, nil
 }
 
 func (r *ProjectRepo) GetBySlug(ctx context.Context, workspaceID uuid.UUID, slug string) (*domain.Project, error) {
@@ -158,19 +206,21 @@ func (r *ProjectRepo) Update(ctx context.Context, project *domain.Project) error
 	if settings == nil {
 		settings = json.RawMessage(`{}`)
 	}
-	res, err := r.db.ExecContext(ctx, q,
-		project.ID, project.Name, project.Description, project.Slug,
-		project.Icon, settings, project.DefaultAssigneeType,
-		project.IsArchived, project.UpdatedAt,
-	)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return apierror.NotFound("Project")
-	}
-	return nil
+	return runAmbientTenantQuery(ctx, r.db, r.tenantDB, func(qCtx context.Context, runner dbQueryer) error {
+		res, err := runner.ExecContext(qCtx, q,
+			project.ID, project.Name, project.Description, project.Slug,
+			project.Icon, settings, project.DefaultAssigneeType,
+			project.IsArchived, project.UpdatedAt,
+		)
+		if err != nil {
+			return err
+		}
+		n, _ := res.RowsAffected()
+		if n == 0 {
+			return apierror.NotFound("Project")
+		}
+		return nil
+	})
 }
 
 // ListForUserInWorkspace returns the projects in workspaceID that userID is a

@@ -7,7 +7,7 @@ const SHOTS = process.env.CONSTRAINT_SHOTS ?? (process.env.CI ? "constraint-shot
 const BOOT_MS = 60_000;
 const LONG_REF = `decision:@${"very-long-recipient-name-".repeat(8)}`;
 const k = (id: string, cls: string, over: Record<string, unknown> = {}) => ({
-  id, class: cls, reason_code: "local_wait", next_actor: { kind: "agent", name: "Liam" },
+  id, class: cls, reason_code: "local_wait", next_actor: { kind: "agent", name: "Alice" },
   wake: { predicate: "card:#5eed001c", ref: "card:#5eed001c" }, source: { kind: "mesh" },
   observed_at: "2026-11-03T10:00:00Z", stale: false, ...over,
 });
@@ -50,7 +50,7 @@ const GITLAB_BASE = (process.env.VITE_GITLAB_BASE_URL || "https://gitlab.example
 const MR_HREF = `${GITLAB_BASE}/entire-vc/evc-mesh/-/merge_requests/1764`;
 const wants = (lng: string): Record<string, Want[]> => {
   const l = L[lng];
-  const base = { actor: "Liam", wake: "card:#5eed001c", ref: "#5eed001c", href: CARD_HREF as string | RegExp | null, source: "mesh", stale: false, ci: null, timeKnown: true };
+  const base = { actor: "Alice", wake: "card:#5eed001c", ref: "#5eed001c", href: CARD_HREF as string | RegExp | null, source: "mesh", stale: false, ci: null, timeKnown: true };
   return {
     "fixture-task-315": [
       { ...base, cls: "mesh_dependency", reason: l.reason.mesh_dependency },

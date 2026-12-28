@@ -48,7 +48,8 @@
     "search": {
       "placeholder": "Search tasks...",
       "searching": "Searching...",
-      "noResults": "No results found"
+      "noResults": "No results found",
+      "close": "Close search"
     },
     "installApp": "Install Mesh as app",
     "teamTabs": {
@@ -59,7 +60,8 @@
       "userFallback": "User",
       "logOut": "Log out",
       "profile": "Open profile",
-      "notifications": "Notifications"
+      "notifications": "Notifications",
+      "portalFallback": "Account portal"
     },
     "toggleSidebar": "Toggle sidebar",
     "breadcrumbs": "Breadcrumbs"
@@ -153,6 +155,38 @@
       "agent-sessions": "Agent sessions",
       "analytics": "Analytics",
       "events": "Events"
+    }
+  },
+  "quota": {
+    "bytes": ["B", "KB", "MB", "GB", "TB"],
+    "plans": {
+      "demo": "Demo mode",
+      "team": "Team"
+    },
+    "resources": {
+      "workspaces": "workspaces",
+      "users": "users",
+      "agents": "agents",
+      "projects": "projects",
+      "total_projects": "total projects",
+      "storage_bytes": "storage",
+      "tasks": "tasks",
+      "docs": "docs",
+      "memories": "memories",
+      "default": "workspace resources"
+    },
+    "sidebar": {
+      "upgradeLink": "Upgrade limits"
+    },
+    "modal": {
+      "title": "Workspace limit reached",
+      "descriptionWithUsage": "You have reached the {{resource}} limit ({{usage}}){{planSuffix}}.",
+      "planSuffix": " on {{plan}}",
+      "descriptionFallback": "This workspace has reached its current resource limit.",
+      "nextStep": "Choose an option below to expand your limits or join the waitlist for higher tiers.",
+      "pilotCta": "Request corporate pilot / on-prem",
+      "waitlistCta": "Join Team waitlist",
+      "close": "Close"
     }
   }
 }

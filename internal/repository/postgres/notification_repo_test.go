@@ -40,10 +40,12 @@ func TestFilterWorkspaceMembers_KeepsMembersAndDropsStrangers(t *testing.T) {
 	member := uuid.New()
 	stranger := uuid.New()
 
+	expectWorkspaceTx(mock, wsID)
 	mock.ExpectQuery("FROM workspace_members").
 		WithArgs(wsID, pq.StringArray{member.String(), stranger.String()}).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(member))
 
+	mock.ExpectCommit()
 	got, err := repo.FilterWorkspaceMembers(context.Background(), wsID, []uuid.UUID{member, stranger})
 	require.NoError(t, err)
 
@@ -66,10 +68,12 @@ func TestFilterWorkspaceMembers_AsksAboutOwnershipToo(t *testing.T) {
 
 	// The regexp is the assertion: the query has to consult workspaces.owner_id,
 	// not just workspace_members.
+	expectWorkspaceTx(mock, wsID)
 	mock.ExpectQuery("owner_id").
 		WithArgs(wsID, pq.StringArray{owner.String()}).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(owner))
 
+	mock.ExpectCommit()
 	got, err := repo.FilterWorkspaceMembers(context.Background(), wsID, []uuid.UUID{owner})
 	require.NoError(t, err)
 
@@ -96,10 +100,13 @@ func TestFilterWorkspaceMembers_QueryErrorIsReturned(t *testing.T) {
 	repo, mock := newNotificationRepoMock(t)
 
 	userID := uuid.New()
+	wsID := uuid.New()
+	expectWorkspaceTx(mock, wsID)
 	mock.ExpectQuery("FROM workspace_members").
 		WillReturnError(errors.New("connection reset"))
 
-	got, err := repo.FilterWorkspaceMembers(context.Background(), uuid.New(), []uuid.UUID{userID})
+	mock.ExpectRollback()
+	got, err := repo.FilterWorkspaceMembers(context.Background(), wsID, []uuid.UUID{userID})
 
 	require.Error(t, err)
 	assert.Nil(t, got, "a failed membership lookup must not read as \"nobody is a member\"")
@@ -113,12 +120,15 @@ func TestFilterWorkspaceMembers_RowsErrorIsReturned(t *testing.T) {
 	repo, mock := newNotificationRepoMock(t)
 
 	member := uuid.New()
+	wsID := uuid.New()
+	expectWorkspaceTx(mock, wsID)
 	mock.ExpectQuery("FROM workspace_members").
 		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).
 			AddRow(member).
 			RowError(0, errors.New("connection reset")))
 
-	got, err := repo.FilterWorkspaceMembers(context.Background(), uuid.New(), []uuid.UUID{member})
+	mock.ExpectRollback()
+	got, err := repo.FilterWorkspaceMembers(context.Background(), wsID, []uuid.UUID{member})
 
 	require.Error(t, err)
 	assert.Nil(t, got, "a truncated result was returned as the membership of the workspace")
@@ -128,10 +138,13 @@ func TestFilterWorkspaceMembers_ScanErrorIsReturned(t *testing.T) {
 	repo, mock := newNotificationRepoMock(t)
 
 	userID := uuid.New()
+	wsID := uuid.New()
+	expectWorkspaceTx(mock, wsID)
 	mock.ExpectQuery("FROM workspace_members").
 		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow("not-a-uuid"))
 
-	_, err := repo.FilterWorkspaceMembers(context.Background(), uuid.New(), []uuid.UUID{userID})
+	mock.ExpectRollback()
+	_, err := repo.FilterWorkspaceMembers(context.Background(), wsID, []uuid.UUID{userID})
 	require.Error(t, err)
 }
 
@@ -408,10 +421,12 @@ func TestFilterProjectReaders_AsksOwnersAdminsAndProjectMembers(t *testing.T) {
 	wsID, projID := uuid.New(), uuid.New()
 	reader, outsider := uuid.New(), uuid.New()
 
+	expectWorkspaceTx(mock, wsID)
 	mock.ExpectQuery(`(?s)FROM workspace_members wm.*role IN \('owner', 'admin'\).*FROM workspaces w.*owner_id.*FROM project_members pm.*p\.workspace_id = \$1`).
 		WithArgs(wsID, projID, pq.StringArray{reader.String(), outsider.String()}).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(reader))
 
+	mock.ExpectCommit()
 	got, err := repo.FilterProjectReaders(context.Background(), wsID, projID, []uuid.UUID{reader, outsider})
 	require.NoError(t, err)
 

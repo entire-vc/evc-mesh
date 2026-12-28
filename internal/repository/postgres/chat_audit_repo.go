@@ -46,7 +46,7 @@ func (r *ChatAuditRepo) authorize(ctx context.Context, actor UserRuntimeActor, w
 	// Same rule as the workspace middleware: the owner_id of the workspace counts
 	// as owner even when no workspace_members row exists.
 	var role string
-	err := r.db.GetContext(ctx, &role, `SELECT CASE WHEN w.owner_id = $2 THEN 'owner' ELSE COALESCE(m.role::text, '') END
+	err := workspaceGet(ctx, r.db, ws, &role, `SELECT CASE WHEN w.owner_id = $2 THEN 'owner' ELSE COALESCE(m.role::text, '') END
 		FROM workspaces w
 		LEFT JOIN workspace_members m ON m.workspace_id = w.id AND m.user_id = $2
 		WHERE w.id = $1`, ws, actor.UserID)

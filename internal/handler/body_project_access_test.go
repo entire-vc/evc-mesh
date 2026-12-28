@@ -102,7 +102,7 @@ func TestBodyNamedTasksAndProjects_RequireProjectAccess(t *testing.T) {
 var bodyIDFieldTag = regexp.MustCompile("json:\"([a-z_]*(?:task_id|task_ids|project_id))(?:,[a-z]+)*\"")
 
 // bodyIDFields classifies every such field in the handlers. "checked" means the
-// file applies MayAccessTask / MayAccessProject (or, for ui-context, the same
+// file applies the project access checks (or, for ui-context, the same
 // UserMayAccessProject rule) to it; anything else says why the rule does not
 // apply. TestBodyIDFieldsAreClassified fails on a new field until it is placed
 // here: the project guard reads only the path, so a body id nobody looked at is
@@ -150,11 +150,11 @@ func TestBodyIDFieldsAreClassified(t *testing.T) {
 			key := f + " " + m[1]
 			verdict, ok := bodyIDFields[key]
 			if !assert.True(t, ok, "%s: field %q names a task or project in a request and is unclassified. "+
-				"Apply mw.MayAccessTask / mw.MayAccessProject to it and add it here as checked, or say why the rule does not apply", f, m[1]) {
+				"Apply a project access check to it and add it here as checked, or say why the rule does not apply", f, m[1]) {
 				continue
 			}
 			if strings.HasPrefix(verdict, "checked") {
-				assert.Regexp(t, `MayAccessTask|MayAccessProject|UserMayAccessProject`, string(src), "%s is marked checked but applies no check", key)
+				assert.Regexp(t, `MayAccessTask|MayAccessProject|CheckTaskWrite|CheckProjectWrite`, string(src), "%s is marked checked but applies no check", key)
 			}
 		}
 	}

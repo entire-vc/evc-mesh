@@ -26,9 +26,11 @@ func TestWorkspaceMemberRepo_GetRole_Found(t *testing.T) {
 	repo, mock := newWorkspaceMemberRepoMock(t)
 	wsID, userID := uuid.New(), uuid.New()
 
+	expectWorkspaceTx(mock, wsID)
 	mock.ExpectQuery("SELECT wm[.]role FROM workspace_members wm").
 		WithArgs(wsID, userID).
 		WillReturnRows(sqlmock.NewRows([]string{"role"}).AddRow("admin"))
+	mock.ExpectCommit()
 
 	role, err := repo.GetRole(context.Background(), wsID, userID)
 	require.NoError(t, err)
@@ -48,9 +50,11 @@ func TestWorkspaceMemberRepo_GetRole_DeletedWorkspaceIsNotAMembership(t *testing
 	// The join's own WHERE w.deleted_at IS NULL is what excludes the row —
 	// modelled here as the query simply returning nothing, the same as
 	// sqlmock has for any WHERE clause it doesn't evaluate itself.
+	expectWorkspaceTx(mock, wsID)
 	mock.ExpectQuery("SELECT wm[.]role FROM workspace_members wm").
 		WithArgs(wsID, userID).
 		WillReturnRows(sqlmock.NewRows([]string{"role"}))
+	mock.ExpectRollback()
 
 	_, err := repo.GetRole(context.Background(), wsID, userID)
 	require.Error(t, err, "a role must not resolve for a deleted workspace")
@@ -70,9 +74,12 @@ func TestWorkspaceMemberRepo_GetRole_SQL(t *testing.T) {
 	defer func() { _ = rawDB.Close() }()
 
 	repo := NewWorkspaceMemberRepo(sqlx.NewDb(rawDB, "postgres"))
-	mock.ExpectQuery(".*").WillReturnRows(sqlmock.NewRows([]string{"role"}).AddRow("owner"))
+	wsID := uuid.New()
+	expectWorkspaceTx(mock, wsID)
+	mock.ExpectQuery("SELECT wm").WillReturnRows(sqlmock.NewRows([]string{"role"}).AddRow("owner"))
+	mock.ExpectCommit()
 
-	_, err = repo.GetRole(context.Background(), uuid.New(), uuid.New())
+	_, err = repo.GetRole(context.Background(), wsID, uuid.New())
 	require.NoError(t, err)
 
 	normalized := regexp.MustCompile(`\s+`).ReplaceAllString(captured, " ")

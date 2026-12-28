@@ -76,7 +76,13 @@ type agentService struct {
 	// keyRepo holds the additional keys issued through POST /agents/{id}/keys
 	// (migration 20261014005). Optional: nil means every key is the agent's
 	// original one, which is the behavior before that migration.
-	keyRepo repository.AgentAPIKeyRepository
+	keyRepo  repository.AgentAPIKeyRepository
+	quotaSvc QuotaService
+}
+
+// SetQuotaService wires optional quota enforcement into agent registration.
+func (s *agentService) SetQuotaService(q QuotaService) {
+	s.quotaSvc = q
 }
 
 // Compile-time proof that *agentService still satisfies GrantRevocationChecker
@@ -370,7 +376,13 @@ func (s *agentService) Register(ctx context.Context, input RegisterAgentInput) (
 	// home agent_workspace_grants row, atomically, so a newly registered
 	// agent is visible through agent_workspace_grants immediately instead of
 	// living on the legacy agents-table path indefinitely.
-	if err := s.agentRepo.CreateWithHomeGrant(ctx, agent); err != nil {
+	if s.quotaSvc != nil {
+		if err := s.quotaSvc.WithAddAgentQuota(ctx, input.WorkspaceID, agent.ReaderProjectID != nil, func(txCtx context.Context) error {
+			return s.agentRepo.CreateWithHomeGrant(txCtx, agent)
+		}); err != nil {
+			return nil, err
+		}
+	} else if err := s.agentRepo.CreateWithHomeGrant(ctx, agent); err != nil {
 		return nil, err
 	}
 

@@ -32,6 +32,12 @@ type agentWorkspaceGrantService struct {
 	agentRepo     repository.AgentRepository
 	workspaceRepo repository.WorkspaceRepository
 	activityRepo  repository.ActivityLogRepository
+	quotaSvc      QuotaService
+}
+
+// SetQuotaService wires optional quota enforcement into agent grant creation and reactivation.
+func (s *agentWorkspaceGrantService) SetQuotaService(q QuotaService) {
+	s.quotaSvc = q
 }
 
 // NewAgentWorkspaceGrantService returns a new AgentWorkspaceGrantService.
@@ -51,6 +57,22 @@ func NewAgentWorkspaceGrantService(
 	}
 }
 
+type agentInviteLookup interface {
+	InviteNeedsSlot(context.Context, uuid.UUID, uuid.UUID) (*bool, error)
+}
+
+func (s *agentWorkspaceGrantService) inviteNeedsSlot(ctx context.Context, workspaceID, agentID uuid.UUID) (*bool, error) {
+	if lookup, ok := s.agentRepo.(agentInviteLookup); ok {
+		return lookup.InviteNeedsSlot(ctx, workspaceID, agentID)
+	}
+	agent, err := s.agentRepo.GetByID(ctx, agentID)
+	if err != nil || agent == nil {
+		return nil, err
+	}
+	needsSlot := agent.WorkspaceID != workspaceID && agent.ReaderProjectID == nil
+	return &needsSlot, nil
+}
+
 // InviteAgent connects agentID to workspaceID — see the interface doc for the
 // three-way branch (insert / conflict / reactivate) this implements.
 func (s *agentWorkspaceGrantService) InviteAgent(ctx context.Context, workspaceID, agentID uuid.UUID, role string, invitedBy uuid.UUID) (*InviteAgentResult, error) {
@@ -63,11 +85,11 @@ func (s *agentWorkspaceGrantService) InviteAgent(ctx context.Context, workspaceI
 		})
 	}
 
-	agent, err := s.agentRepo.GetByID(ctx, agentID)
+	needsSlot, err := s.inviteNeedsSlot(ctx, workspaceID, agentID)
 	if err != nil {
 		return nil, fmt.Errorf("agent_workspace_grant_service.InviteAgent: %w", err)
 	}
-	if agent == nil {
+	if needsSlot == nil {
 		return nil, apierror.NotFound("Agent")
 	}
 
@@ -105,10 +127,18 @@ func (s *agentWorkspaceGrantService) InviteAgent(ctx context.Context, workspaceI
 		invitedByPtr = &invitedBy
 	}
 
+	alreadyCounted := !*needsSlot
 	if existing != nil {
 		// Revoked — reactivate the same row (AC6: exactly one way to not
 		// multiply rows; the unique index would reject a second INSERT anyway).
-		if err := s.grantRepo.Reactivate(ctx, existing.ID, role, prefix, string(hash), invitedByPtr); err != nil {
+		reactivate := func(txCtx context.Context) error {
+			return s.grantRepo.Reactivate(repository.WithWorkspaceID(txCtx, workspaceID), existing.ID, role, prefix, string(hash), invitedByPtr)
+		}
+		if s.quotaSvc != nil {
+			if err := s.quotaSvc.WithAddAgentQuota(ctx, workspaceID, alreadyCounted, reactivate); err != nil {
+				return nil, err
+			}
+		} else if err := reactivate(ctx); err != nil {
 			return nil, fmt.Errorf("agent_workspace_grant_service.InviteAgent: %w", err)
 		}
 		grant := &domain.AgentWorkspaceGrant{
@@ -138,7 +168,14 @@ func (s *agentWorkspaceGrantService) InviteAgent(ctx context.Context, workspaceI
 		InvitedBy:    invitedByPtr,
 		CreatedAt:    time.Now(),
 	}
-	if err := s.grantRepo.Create(ctx, grant); err != nil {
+	create := func(txCtx context.Context) error {
+		return s.grantRepo.Create(txCtx, grant)
+	}
+	if s.quotaSvc != nil {
+		if err := s.quotaSvc.WithAddAgentQuota(ctx, workspaceID, alreadyCounted, create); err != nil {
+			return nil, err
+		}
+	} else if err := create(ctx); err != nil {
 		return nil, fmt.Errorf("agent_workspace_grant_service.InviteAgent: %w", err)
 	}
 

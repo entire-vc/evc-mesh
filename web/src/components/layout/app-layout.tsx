@@ -1,4 +1,4 @@
-import { type FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type FormEvent, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Navigate, Outlet, useLocation, useNavigate, useParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { APP_NAMESPACES } from "@/i18n";
@@ -16,6 +16,9 @@ import { prefetchNextRouteOnIdle } from "@/lib/prefetch-next-route";
 import { InstallPromptBanner } from "@/components/install-prompt";
 import { Sidebar } from "./sidebar";
 import { Header } from "./header";
+import { useQuotaExceededStore } from "@/stores/quota-exceeded";
+
+const QuotaExceededDialog = lazy(() => import("@/components/quota-exceeded-dialog"));
 import { Skeleton } from "@/components/ui/skeleton";
 import { AuthLoadingSkeleton } from "@/components/layout/auth-loading-skeleton";
 import { Button } from "@/components/ui/button";
@@ -49,6 +52,7 @@ export function AppLayout() {
   const wsDisconnect = useWebSocketStore((s) => s.disconnect);
 
   const installPrompt = useInstallPrompt();
+  const quotaOpen = useQuotaExceededStore((s) => s.open);
   useDynamicFavicon();
   useWorkspaceTheme(wsSlug, isAuthenticated);
   useColorMode(isAuthenticated);
@@ -337,6 +341,11 @@ export function AppLayout() {
           </div>
         )}
       </div>
+      {quotaOpen && (
+        <Suspense fallback={null}>
+          <QuotaExceededDialog />
+        </Suspense>
+      )}
     </div>
   );
 }

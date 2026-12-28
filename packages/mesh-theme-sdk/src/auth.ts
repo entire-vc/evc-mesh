@@ -33,6 +33,8 @@ export interface AuthScreenData {
   submitting: boolean;
   formError: string | null;
   registrationEnabled: boolean;
+  passwordAuthEnabled?: boolean;
+  ssoProviders?: Array<{ id: string; name: string; login_url: string }>;
   invite?: { workspaceName: string; inviterName: string } | null;
   links: { login: string; register: string | null; forgot: string | null };
   // (+) the line under the form: «Already have an account? Sign in».

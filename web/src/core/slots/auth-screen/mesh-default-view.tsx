@@ -1,5 +1,6 @@
 import { type FormEvent, useState } from "react";
 import { Link } from "react-router";
+import { useTranslation } from "react-i18next";
 import { Eye, EyeOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -111,6 +112,7 @@ function InviteField({
 }
 
 export const MeshDefaultAuthScreen: AuthScreenView = ({ data, actions }) => {
+  const { t } = useTranslation("misc", { useSuspense: false });
   const [shown, setShown] = useState(false);
   const { heading, footer } = data;
   const onSubmit = (e: FormEvent) => {
@@ -143,6 +145,30 @@ export const MeshDefaultAuthScreen: AuthScreenView = ({ data, actions }) => {
     );
   }
 
+  const ssoProviders = data.ssoProviders ?? [];
+  const showForm = data.passwordAuthEnabled !== false ||
+    (data.mode === "accept-invite" ? data.fields.length === 0 : ssoProviders.length === 0);
+  const ssoLinks = ssoProviders.length > 0 && (
+    <div className="w-full space-y-2">
+      {ssoProviders.map((provider) => (
+        <a
+          key={provider.id}
+          href={provider.login_url}
+          className={
+            showForm
+              ? "inline-flex h-9 w-full items-center justify-center rounded-lg border border-border bg-background px-4 py-2 text-sm font-medium transition-colors hover:bg-accent hover:text-accent-foreground"
+              : "inline-flex h-9 w-full items-center justify-center rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+          }
+        >
+          {t("auth.signInWith", {
+            defaultValue: "Sign in with {{provider}}",
+            provider: provider.name,
+          })}
+        </a>
+      ))}
+    </div>
+  );
+
   if (data.mode === "accept-invite") {
     return (
       <div className="flex min-h-screen items-center justify-center p-4">
@@ -152,25 +178,34 @@ export const MeshDefaultAuthScreen: AuthScreenView = ({ data, actions }) => {
             <p className="text-muted-foreground">{heading.subtitle}</p>
             <p className="text-sm text-muted-foreground">{heading.detail}</p>
           </div>
-          <form onSubmit={onSubmit} className="space-y-4">
-            {data.fields.map((f) => (
-              <InviteField
-                key={f.name}
-                field={f}
-                shown={shown}
-                onToggle={() => setShown((v) => !v)}
-                onChange={(v) => actions.setValue(f.name, v)}
-              />
-            ))}
-            {data.formError && (
-              <p role="alert" className="text-sm text-destructive">
+          {ssoLinks}
+          {showForm ? (
+            <form onSubmit={onSubmit} className="space-y-4">
+              {data.fields.map((f) => (
+                <InviteField
+                  key={f.name}
+                  field={f}
+                  shown={shown}
+                  onToggle={() => setShown((v) => !v)}
+                  onChange={(v) => actions.setValue(f.name, v)}
+                />
+              ))}
+              {data.formError && (
+                <p role="alert" className="text-sm text-destructive">
+                  {data.formError}
+                </p>
+              )}
+              <Button type="submit" className="w-full" disabled={data.submitting}>
+                {data.submitLabel}
+              </Button>
+            </form>
+          ) : (
+            data.formError && (
+              <p role="alert" className="text-sm text-destructive text-center">
                 {data.formError}
               </p>
-            )}
-            <Button type="submit" className="w-full" disabled={data.submitting}>
-              {data.submitLabel}
-            </Button>
-          </form>
+            )
+          )}
         </div>
       </div>
     );
@@ -205,31 +240,43 @@ export const MeshDefaultAuthScreen: AuthScreenView = ({ data, actions }) => {
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
       <Card className="w-full max-w-md">
         {header}
-        <form onSubmit={onSubmit}>
+        {showForm ? (
+          <form onSubmit={onSubmit}>
+            <CardContent className="space-y-4">
+              {data.formError && (
+                <div role="alert" className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive">
+                  {data.formError}
+                </div>
+              )}
+              {data.fields.map((f) => (
+                <CardField key={f.name} field={f} onChange={(v) => actions.setValue(f.name, v)} />
+              ))}
+            </CardContent>
+            <CardFooter className="flex-col gap-4">
+              <Button type="submit" className="w-full" disabled={data.submitting}>
+                {data.submitLabel}
+              </Button>
+              {ssoLinks}
+              {footer && (
+                <p className="text-center text-sm text-muted-foreground">
+                  {footer.text}{" "}
+                  <Link to={footer.to} className="text-primary hover:underline">
+                    {footer.linkLabel}
+                  </Link>
+                </p>
+              )}
+            </CardFooter>
+          </form>
+        ) : (
           <CardContent className="space-y-4">
             {data.formError && (
               <div role="alert" className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive">
                 {data.formError}
               </div>
             )}
-            {data.fields.map((f) => (
-              <CardField key={f.name} field={f} onChange={(v) => actions.setValue(f.name, v)} />
-            ))}
+            {ssoLinks}
           </CardContent>
-          <CardFooter className="flex-col gap-4">
-            <Button type="submit" className="w-full" disabled={data.submitting}>
-              {data.submitLabel}
-            </Button>
-            {footer && (
-              <p className="text-center text-sm text-muted-foreground">
-                {footer.text}{" "}
-                <Link to={footer.to} className="text-primary hover:underline">
-                  {footer.linkLabel}
-                </Link>
-              </p>
-            )}
-          </CardFooter>
-        </form>
+        )}
       </Card>
     </div>
   );

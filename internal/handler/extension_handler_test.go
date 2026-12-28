@@ -15,6 +15,7 @@ import (
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
 	"github.com/entire-vc/evc-mesh/internal/extensions"
+	"github.com/entire-vc/evc-mesh/internal/extensions/catalog"
 )
 
 type fakeInstalledRepo struct {
@@ -50,6 +51,52 @@ func doExt(t *testing.T, h echo.HandlerFunc, method string) *httptest.ResponseRe
 	c := e.NewContext(httptest.NewRequest(method, "/", http.NoBody), rec)
 	require.NoError(t, h(c))
 	return rec
+}
+
+func TestExtensionListingsHideSystemParts(t *testing.T) {
+	repo := builtinRepo()
+	for _, id := range []string{"dashboards", "runner"} {
+		manifest := strings.Replace(testManifest, "team-relay", id, 1)
+		repo.rows = append(repo.rows, domain.InstalledExtension{
+			ExtensionID: id, Version: "1.2.0", Manifest: json.RawMessage(manifest),
+		})
+	}
+	spark := fakeCatalog{cat: &catalog.Catalog{
+		Extensions: []catalog.Entry{
+			{ID: "dashboards", Runtime: "builtin"},
+			{ID: "runner", Runtime: "external"},
+			{ID: "mesh-ext-hello", Runtime: "external"},
+		},
+	}}
+	known := func(string) bool { return true }
+	h := NewExtensionHandler(repo, nil).WithCatalog(spark).WithBuiltins(known)
+	sparkOnly := NewExtensionHandler(builtinRepo(), nil).WithCatalog(spark).WithBuiltins(known)
+
+	for _, tc := range []struct {
+		name string
+		list echo.HandlerFunc
+		want []string
+	}{
+		{"installed", h.List, []string{"team-relay"}},
+		{"catalog", h.Catalog, []string{"team-relay", "mesh-ext-hello"}},
+		{"catalog without installed system parts", sparkOnly.Catalog, []string{"team-relay", "mesh-ext-hello"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doExt(t, tc.list, http.MethodGet)
+			require.Equal(t, http.StatusOK, rec.Code)
+			var body struct {
+				Extensions []struct {
+					ID string `json:"id"`
+				} `json:"extensions"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+			var ids []string
+			for _, row := range body.Extensions {
+				ids = append(ids, row.ID)
+			}
+			assert.Equal(t, tc.want, ids)
+		})
+	}
 }
 
 func TestExtensionList_Contract(t *testing.T) {

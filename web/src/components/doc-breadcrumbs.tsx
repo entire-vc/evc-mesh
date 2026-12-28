@@ -41,10 +41,13 @@ export function DocBreadcrumbs({
   // the old title in the crumb next to the new one in the heading.
   const ancestors = path.length > 0 ? path.slice(0, -1) : [];
 
+  const hasCollapsedAncestors = ancestors.length >= 2;
+  const lastAncestorIndex = ancestors.length - 1;
+
   return (
     <nav aria-label={t("breadcrumbs.label")} className={cn("min-w-0", className)}>
-      <ol className="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-muted-foreground">
-        <li className="flex items-center gap-x-1">
+      <ol className="flex flex-nowrap items-center gap-x-1 overflow-hidden text-xs text-muted-foreground md:flex-wrap md:gap-y-0.5 md:overflow-visible">
+        <li className="flex shrink-0 items-center gap-x-1">
           <button
             type="button"
             onClick={onNavigateRoot}
@@ -52,23 +55,55 @@ export function DocBreadcrumbs({
           >
             {rootLabel ?? t("tree.heading")}
           </button>
-          <ChevronRight aria-hidden="true" className="h-3 w-3 shrink-0 opacity-60" />
+          <ChevronRight
+            aria-hidden="true"
+            className={cn(
+              "h-3 w-3 shrink-0 opacity-60",
+              ancestors.length === 0 && "hidden md:inline-block",
+            )}
+          />
         </li>
 
-        {ancestors.map((ancestor) => (
-          <li key={ancestor.id} className="flex min-w-0 items-center gap-x-1">
-            <button
-              type="button"
-              onClick={() => onNavigate(ancestor)}
-              className="max-w-[14rem] truncate rounded-sm hover:text-foreground hover:underline"
-            >
-              {ancestor.title}
-            </button>
-            <ChevronRight aria-hidden="true" className="h-3 w-3 shrink-0 opacity-60" />
+        {hasCollapsedAncestors && (
+          <li
+            aria-hidden="true"
+            data-testid="doc-breadcrumbs-ellipsis"
+            className="flex shrink-0 items-center gap-x-1 md:hidden"
+          >
+            <span>…</span>
+            <ChevronRight className="h-3 w-3 shrink-0 opacity-60" />
           </li>
-        ))}
+        )}
 
-        <li className="min-w-0">
+        {ancestors.map((ancestor, index) => {
+          const isImmediateParent = index === lastAncestorIndex;
+          return (
+            <li
+              key={ancestor.id}
+              className={cn(
+                "min-w-0 items-center gap-x-1",
+                isImmediateParent ? "flex" : "hidden md:flex",
+              )}
+            >
+              <button
+                type="button"
+                onClick={() => onNavigate(ancestor)}
+                className="min-w-0 max-w-full truncate rounded-sm text-left hover:text-foreground hover:underline md:max-w-[14rem]"
+              >
+                {ancestor.title}
+              </button>
+              <ChevronRight
+                aria-hidden="true"
+                className={cn(
+                  "h-3 w-3 shrink-0 opacity-60",
+                  isImmediateParent && "hidden md:inline-block",
+                )}
+              />
+            </li>
+          );
+        })}
+
+        <li className="hidden min-w-0 md:block">
           <span
             aria-current="page"
             className="block max-w-[22rem] truncate font-medium text-foreground"

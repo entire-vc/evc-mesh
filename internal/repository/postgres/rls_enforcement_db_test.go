@@ -153,7 +153,7 @@ func TestRLS_NonSuperuserAppRoleEnforcement(t *testing.T) {
 	})
 
 	// 1. Verify pg_class reports relrowsecurity = true AND relforcerowsecurity = true
-	// for all 157 tenant tables (147 core + 7 ext_agent_chat_* + 3 ext_dashboards_*).
+	// for all 158 tenant tables (148 core + 7 ext_agent_chat_* + 3 ext_dashboards_*).
 	type pgClassRow struct {
 		RelName    string `db:"relname"`
 		RLSEnabled bool   `db:"relrowsecurity"`
@@ -195,7 +195,7 @@ func TestRLS_NonSuperuserAppRoleEnforcement(t *testing.T) {
 	require.Empty(t, unexpectedExempt, "exempt tables must not enable RLS")
 	require.Empty(t, missingEnable, "tenant tables missing pg_class.relrowsecurity")
 	require.Empty(t, missingForce, "tenant tables missing pg_class.relforcerowsecurity")
-	require.Len(t, tenantTables, 157, "expected 157 tenant tables with ENABLE+FORCE RLS in pg_class")
+	require.Len(t, tenantTables, 158, "expected 158 tenant tables with ENABLE+FORCE RLS in pg_class")
 
 	// 2. Idempotently create non-superuser, non-bypassrls app role and open a 1-conn pool.
 	tenantDB := setupRLSTestRoleAndPool(t, ctx, systemDB, dsn)

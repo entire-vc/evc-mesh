@@ -12,6 +12,7 @@ import {
   type CatalogFilters,
 } from "@/lib/extension-catalog-filter";
 import { useIsMobile } from "@/lib/use-is-mobile";
+import { useIsInstanceAdmin } from "@/lib/extension-admin";
 import { extensionState } from "@/lib/extensionState";
 import { ExtensionStateBadge, ExtensionStateNote } from "@/components/extensions/extension-state";
 import { cn } from "@/lib/cn";
@@ -135,11 +136,22 @@ function Card({ entry, wsSlug }: { entry: CatalogEntry; wsSlug: string }) {
   );
 }
 
+export function isTenantConnectable(entry: CatalogEntry): boolean {
+  return (
+    !entry.hidden &&
+    entry.installed &&
+    entry.allowed &&
+    !entry.blocked &&
+    entry.manifest.levels?.workspace === true
+  );
+}
+
 export function ExtensionsCatalog({ catalog }: { catalog: CatalogState }) {
   const { t } = useTranslation("integrations");
   const { wsSlug = "" } = useParams();
   const [params, setParams] = useSearchParams();
   const isMobile = useIsMobile();
+  const isInstanceAdmin = useIsInstanceAdmin();
   // Local state is the source of truth while typing: router updates land in a
   // transition, and a controlled input read straight from the URL lags a click
   // and drops fast keystrokes. The URL mirrors it so a filtered view can be linked.
@@ -172,13 +184,26 @@ export function ExtensionsCatalog({ catalog }: { catalog: CatalogState }) {
   }
 
   // Built-in parts of Mesh (Runner) stay in the catalog state but are not listed.
-  const listed = catalog.entries.filter((e) => !e.hidden);
-  const shown = applyFilters(listed, filters);
-  const active = filters.kinds.length + filters.categories.length + filters.trusts.length + (filters.q ? 1 : 0);
+  // Non-instance-admins only see installed, allowed, unblocked extensions that support workspace level.
+  const listed = isInstanceAdmin
+    ? catalog.entries.filter((e) => !e.hidden)
+    : catalog.entries.filter(isTenantConnectable);
+  const availableThemes = listed.filter((e) => e.kind === "theme").length;
+  const hideThemeKind = !isInstanceAdmin && availableThemes <= 1;
+  const kindOptions = hideThemeKind ? KINDS.filter((k) => k !== "theme") : KINDS;
+  const effectiveFilters: CatalogFilters = hideThemeKind
+    ? { ...filters, kinds: filters.kinds.filter((k) => k !== "theme") }
+    : filters;
+  const shown = applyFilters(listed, effectiveFilters);
+  const active =
+    effectiveFilters.kinds.length +
+    effectiveFilters.categories.length +
+    effectiveFilters.trusts.length +
+    (effectiveFilters.q ? 1 : 0);
 
   const panel = (
     <div className="space-y-5">
-      <CheckGroup title={t("catalog.filters.kind")} name="kind" options={KINDS} selected={filters.kinds}
+      <CheckGroup title={t("catalog.filters.kind")} name="kind" options={kindOptions} selected={effectiveFilters.kinds}
         label={(o) => t(o === "theme" ? "catalog.filters.kindTheme" : `catalog.kind.${o}`)} onToggle={toggle("kinds")} />
       <CheckGroup title={t("catalog.filters.category")} name="category" options={CATEGORIES} selected={filters.categories}
         label={(o) => t(`catalog.category.${o}`)} onToggle={toggle("categories")} />

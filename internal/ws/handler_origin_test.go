@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,6 +39,23 @@ func TestOriginPatternsFromAllowed(t *testing.T) {
 	}, got)
 }
 
+// httptest.Server.Close stops tracking connections after a WebSocket upgrade.
+// Wait for the handlers (including ReadPump) before the next test starts.
+func newWSTestServer(t *testing.T, handler http.Handler) *httptest.Server {
+	t.Helper()
+	var handlers sync.WaitGroup
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handlers.Add(1)
+		defer handlers.Done()
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(func() {
+		srv.Close()
+		handlers.Wait()
+	})
+	return srv
+}
+
 func startWSOriginTestServer(t *testing.T, allowedOrigins []string) (wsBaseURL, srvHost, jwtToken string) {
 	t.Helper()
 
@@ -48,8 +66,13 @@ func startWSOriginTestServer(t *testing.T, allowedOrigins []string) (wsBaseURL, 
 	hub := NewHub(nil)
 
 	stop := make(chan struct{})
-	t.Cleanup(func() { close(stop) })
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		close(stop)
+		<-done
+	})
 	go func() {
+		defer close(done)
 		for {
 			select {
 			case <-stop:
@@ -63,15 +86,14 @@ func startWSOriginTestServer(t *testing.T, allowedOrigins []string) (wsBaseURL, 
 
 	e := echo.New()
 	e.GET("/ws", HandlerWithOrigins(hub, authService, agentKeyFixture(), authz, allowedOrigins))
-	srv := httptest.NewServer(e)
-	t.Cleanup(srv.Close)
+	srv := newWSTestServer(t, e)
 
 	u, err := url.Parse(srv.URL)
 	require.NoError(t, err)
 	return "ws" + srv.URL[len("http"):], u.Host, mintToken(t, member)
 }
 
-func dialWSWithOrigin(t *testing.T, rawURL, origin string, hasOrigin bool) (*websocket.Conn, *http.Response, error) {
+func dialWSWithOrigin(t *testing.T, rawURL, origin string, hasOrigin bool) (*http.Response, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -82,7 +104,11 @@ func dialWSWithOrigin(t *testing.T, rawURL, origin string, hasOrigin bool) (*web
 			HTTPHeader: http.Header{"Origin": []string{origin}},
 		}
 	}
-	return websocket.Dial(ctx, rawURL, opts) //nolint:bodyclose // handshake response body is drained by websocket.Dial
+	conn, resp, err := websocket.Dial(ctx, rawURL, opts) //nolint:bodyclose // handshake response body is drained by websocket.Dial
+	if err == nil {
+		_ = conn.Close(websocket.StatusNormalClosure, "")
+	}
+	return resp, err
 }
 
 func TestHandler_OriginCheck(t *testing.T) {
@@ -95,30 +121,26 @@ func TestHandler_OriginCheck(t *testing.T) {
 		agentURL := wsBase + "/ws?agent_key=" + url.QueryEscape(ordinaryKey)
 
 		t.Run("same-origin allowed", func(t *testing.T) {
-			conn, resp, err := dialWSWithOrigin(t, userURL, "http://"+srvHost, true)
+			resp, err := dialWSWithOrigin(t, userURL, "http://"+srvHost, true)
 			require.NoError(t, err)
 			require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
-			_ = conn.Close(websocket.StatusNormalClosure, "")
 		})
 
 		t.Run("configured cross-origin allowed", func(t *testing.T) {
-			conn, resp, err := dialWSWithOrigin(t, userURL, "https://app.example.test", true)
+			resp, err := dialWSWithOrigin(t, userURL, "https://app.example.test", true)
 			require.NoError(t, err)
 			require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
-			_ = conn.Close(websocket.StatusNormalClosure, "")
 		})
 
 		t.Run("configured wildcard subdomain origin allowed", func(t *testing.T) {
-			conn, resp, err := dialWSWithOrigin(t, userURL, "https://tenant.sub.example.test", true)
+			resp, err := dialWSWithOrigin(t, userURL, "https://tenant.sub.example.test", true)
 			require.NoError(t, err)
 			require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
-			_ = conn.Close(websocket.StatusNormalClosure, "")
 		})
 
 		t.Run("disallowed cross-origin returns 403 for user JWT", func(t *testing.T) {
-			conn, resp, err := dialWSWithOrigin(t, userURL, "https://evil.attacker.test", true)
+			resp, err := dialWSWithOrigin(t, userURL, "https://evil.attacker.test", true)
 			if err == nil {
-				_ = conn.Close(websocket.StatusNormalClosure, "")
 				t.Fatal("expected disallowed cross-origin WebSocket handshake to be rejected")
 			}
 			require.NotNil(t, resp)
@@ -126,9 +148,8 @@ func TestHandler_OriginCheck(t *testing.T) {
 		})
 
 		t.Run("disallowed cross-origin returns 403 for agent key", func(t *testing.T) {
-			conn, resp, err := dialWSWithOrigin(t, agentURL, "https://evil.attacker.test", true)
+			resp, err := dialWSWithOrigin(t, agentURL, "https://evil.attacker.test", true)
 			if err == nil {
-				_ = conn.Close(websocket.StatusNormalClosure, "")
 				t.Fatal("expected disallowed cross-origin agent WebSocket handshake to be rejected")
 			}
 			require.NotNil(t, resp)
@@ -136,15 +157,13 @@ func TestHandler_OriginCheck(t *testing.T) {
 		})
 
 		t.Run("non-browser client without Origin header allowed (user and agent)", func(t *testing.T) {
-			uConn, uResp, uErr := dialWSWithOrigin(t, userURL, "", false)
+			uResp, uErr := dialWSWithOrigin(t, userURL, "", false)
 			require.NoError(t, uErr)
 			require.Equal(t, http.StatusSwitchingProtocols, uResp.StatusCode)
-			_ = uConn.Close(websocket.StatusNormalClosure, "")
 
-			aConn, aResp, aErr := dialWSWithOrigin(t, agentURL, "", false)
+			aResp, aErr := dialWSWithOrigin(t, agentURL, "", false)
 			require.NoError(t, aErr)
 			require.Equal(t, http.StatusSwitchingProtocols, aResp.StatusCode)
-			_ = aConn.Close(websocket.StatusNormalClosure, "")
 		})
 	})
 
@@ -153,15 +172,13 @@ func TestHandler_OriginCheck(t *testing.T) {
 		userURL := wsBase + "/ws?token=" + token + "&workspace=ws-11111111"
 
 		// Same-origin still works.
-		conn, resp, err := dialWSWithOrigin(t, userURL, "http://"+srvHost, true)
+		resp, err := dialWSWithOrigin(t, userURL, "http://"+srvHost, true)
 		require.NoError(t, err)
 		require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
-		_ = conn.Close(websocket.StatusNormalClosure, "")
 
 		// Cross-origin attacker is rejected with 403.
-		badConn, badResp, badErr := dialWSWithOrigin(t, userURL, "https://evil.attacker.test", true)
+		badResp, badErr := dialWSWithOrigin(t, userURL, "https://evil.attacker.test", true)
 		if badErr == nil {
-			_ = badConn.Close(websocket.StatusNormalClosure, "")
 			t.Fatal("default wildcard CORS must not allow arbitrary cross-origin WebSocket connections")
 		}
 		require.NotNil(t, badResp)

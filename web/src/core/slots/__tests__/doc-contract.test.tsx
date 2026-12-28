@@ -330,6 +330,20 @@ describe("doc.view contract on mesh-default", () => {
     expect(mounts.editor).toBe(1);
     expect(screen.getByLabelText("stub editor")).toHaveValue("half a sentence");
   });
+
+  it("keeps header and body in one unified scroller below md and preserves desktop split scroller", () => {
+    mountView(viewData());
+    const scroller = screen.getByTestId("doc-view-scroll");
+    const header = screen.getByTestId("doc-view-header");
+    const body = screen.getByTestId("doc-view-body");
+
+    expect(scroller).toContainElement(header);
+    expect(scroller).toContainElement(body);
+    expect(scroller.className).toContain("overflow-y-auto");
+    expect(scroller.className).toContain("md:overflow-hidden");
+    expect(body.className).toContain("md:overflow-y-auto");
+    expect(body.className).not.toMatch(/(?:^|\s)overflow-y-auto(?:\s|$)/);
+  });
 });
 
 // ---------------------------------------------------------------------------

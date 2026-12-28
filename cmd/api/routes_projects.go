@@ -42,6 +42,9 @@ func registerProjectRoutes(deps *apiDeps) {
 
 	// Project-scoped routes — RequireProjectMember enforces membership for :proj_id routes.
 	projAccess := mw.RequireProjectMember(db)
+	if deps.projectMemberRepo != nil {
+		projAccess = mw.RequireProjectMemberWithRepo(deps.projectMemberRepo)
+	}
 
 	// Body-scoped guard — for the routes whose tenant is named in the request body
 	// rather than the path, where RequireWorkspaceMemberScoped has nothing to see.

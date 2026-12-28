@@ -50,7 +50,7 @@ func (r *TaskRepo) UpdateTransition(ctx context.Context, task *domain.Task, inpu
 	if input.Finish != nil && input.AlarmDue != nil {
 		return fmt.Errorf("a finish cannot also arm a park alarm")
 	}
-	if input.DisallowParkedWait || input.Audit != nil || input.Finish != nil || input.Fence != nil {
+	if input.DisallowParkedWait || input.Audit != nil || input.Finish != nil || input.Fence != nil || input.RuleAssignment != nil {
 		var err error
 		tx, err = r.db.BeginTxx(ctx, nil)
 		if err != nil {
@@ -59,6 +59,11 @@ func (r *TaskRepo) UpdateTransition(ctx context.Context, task *domain.Task, inpu
 		defer func() { _ = tx.Rollback() }()
 		if err := checkResultFenceTx(ctx, tx, input.Fence); err != nil {
 			return err
+		}
+		if guard := input.RuleAssignment; guard != nil {
+			if err := checkRuleAssignment(ctx, tx, task.ID, input); err != nil || guard.CheckOnly {
+				return err
+			}
 		}
 		if input.DisallowParkedWait {
 			// Registration holds this same row lock but does not advance task.version.
@@ -154,6 +159,10 @@ func (r *TaskRepo) UpdateTransition(ctx context.Context, task *domain.Task, inpu
 		args = append(args, f.Caller)
 		q += fmt.Sprintf(` AND (t.checked_out_by IS NULL OR t.checked_out_by=$%d OR t.checkout_expires<clock_timestamp())`, len(args))
 	}
+	if guard := input.RuleAssignment; guard != nil {
+		args = append(args, guard.Deadline)
+		q += fmt.Sprintf(` AND clock_timestamp() < $%d::timestamptz`, len(args))
+	}
 	q += ` RETURNING version,checked_out_by,checkout_token,checkout_expires,checkout_acquired_at,checkout_session_id,checkout_request_id,checkout_generation,false AS changed`
 	var result struct {
 		domain.CheckoutLease
@@ -161,6 +170,10 @@ func (r *TaskRepo) UpdateTransition(ctx context.Context, task *domain.Task, inpu
 	}
 	if err := sqlx.GetContext(ctx, queryer, &result, q, args...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
+			// checkRuleAssignment already matched the CAS under the row lock.
+			if input.RuleAssignment != nil {
+				return domain.ErrAssignmentExpired
+			}
 			// The locked row is authoritative and cannot change until rollback.
 			// Do not request another pool connection while holding this one.
 			if lockedConflict != nil {
@@ -214,5 +227,58 @@ func (r *TaskRepo) UpdateTransition(ctx context.Context, task *domain.Task, inpu
 	lease := result.CheckoutLease
 	task.CheckedOutBy, task.CheckoutToken, task.CheckoutExpires, task.CheckoutAcquiredAt = lease.Holder, lease.Token, lease.ExpiresAt, lease.AcquiredAt
 	task.CheckoutSessionID, task.CheckoutRequestID, task.CheckoutGeneration = lease.SessionID, lease.RequestID, lease.Generation
+	return nil
+}
+
+// Lock in graph-writer order. A separate statement after both waits sees
+// committed edges, and the UPDATE cannot evaluate its clock before a row wait.
+func checkRuleAssignment(ctx context.Context, tx *sqlx.Tx, id uuid.UUID, input domain.TaskTransition) error {
+	if _, err := tx.ExecContext(ctx, `SELECT completion_graph_lock(p.workspace_id)
+		FROM tasks t JOIN projects p ON p.id=t.project_id WHERE t.id=$1`, id); err != nil {
+		return err
+	}
+	current, err := lockParkedTask(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if current.Version != input.ExpectedVersion || (input.ExpectedUpdatedAt != nil && !current.UpdatedAt.Equal(*input.ExpectedUpdatedAt)) {
+		return &domain.TaskConflict{CurrentVersion: current.Version, CurrentStatusID: current.StatusID,
+			CurrentUpdatedAt: current.UpdatedAt, CurrentAssigneeID: current.AssigneeID}
+	}
+	// PUT runtime-state leaves both CAS fields intact. Use the state read
+	// under FOR UPDATE, including on retries that would skip the UPDATE.
+	if state := current.RuntimeState; state != nil && state.Kind == domain.RuntimeKindWaiting {
+		// Match review_router.awaiting_reviewer. Only the router's own
+		// handoff marker can be cleared by assigning a reviewer.
+		if state.Ref != nil || state.Until != nil || state.Reason == nil ||
+			*state.Reason != "Ожидает назначения независимого ревьюера" {
+			return domain.ErrAssignmentBlocked
+		}
+		var review bool
+		if err := tx.GetContext(ctx, &review, `SELECT category='review' FROM task_statuses WHERE id=$1`, current.StatusID); err != nil {
+			return err
+		}
+		if !review {
+			return domain.ErrAssignmentBlocked
+		}
+	}
+	var blocked bool
+	q := `SELECT EXISTS (SELECT 1 FROM ` + taskDependencyFrom +
+		` WHERE d.task_id=$1 AND d.dependency_type='blocks' AND NOT ` + domain.DependencyReleasedSQL("d", "bt", "bts.category") + `) `
+	if err := tx.GetContext(ctx, &blocked, q, id); err != nil {
+		return err
+	}
+	if blocked {
+		return domain.ErrAssignmentBlocked
+	}
+	if input.RuleAssignment.CheckOnly {
+		var valid bool
+		if err := tx.GetContext(ctx, &valid, `SELECT clock_timestamp() < $1::timestamptz`, input.RuleAssignment.Deadline); err != nil {
+			return err
+		}
+		if !valid {
+			return domain.ErrAssignmentExpired
+		}
+	}
 	return nil
 }

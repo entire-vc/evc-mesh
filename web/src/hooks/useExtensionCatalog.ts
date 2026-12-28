@@ -131,6 +131,7 @@ export interface SummaryDto {
   publisher: string; description: string; category: string; source: string;
   trust_level: string; blocked: boolean; blocked_reason: string;
   allowed?: boolean; created_at?: string; updated_at?: string;
+  levels?: ExtensionManifest["levels"];
   manifest?: ExtensionManifest;
   versions?: VersionEntry[]; checks?: ChecksCard;
   commit_sha?: string;
@@ -184,7 +185,10 @@ export function mergeCatalog(
       themeActive: theme && activeThemeId !== undefined ? activeThemeId === s.id : undefined,
       enabled: Boolean(status?.enabled),
       createdAt: s.created_at ?? "", updatedAt: s.updated_at ?? "",
-      manifest: s.manifest ?? {}, status, connection: w?.connection, activity: w?.activity, versions: s.versions, checks: s.checks,
+      manifest: s.manifest
+        ? (s.manifest.levels ? s.manifest : s.levels ? { ...s.manifest, levels: s.levels } : s.manifest)
+        : (s.levels ? { levels: s.levels } : {}),
+      status, connection: w?.connection, activity: w?.activity, versions: s.versions, checks: s.checks,
       commitSha: s.commit_sha || undefined,
       canPurgeData: Boolean(w?.can_purge_data), managedElsewhere: Boolean(w?.settings_managed_elsewhere),
       hidden: Boolean(w?.hidden),

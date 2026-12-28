@@ -74,7 +74,8 @@ func TestTaskRepo_QueryTasks_AllFiltersInSQL(t *testing.T) {
 		regexp.QuoteMeta("ts.category::text = ANY($4)") + `[\s\S]*` +
 		regexp.QuoteMeta("t.priority::text = ANY($5)") + `[\s\S]*` +
 		regexp.QuoteMeta("t.due_date < $6") + `[\s\S]*` +
-		regexp.QuoteMeta("(ts.category = $7 OR (t.human_gate = true AND NOT (ts.category::text = ANY($8))))")
+		regexp.QuoteMeta("(ts.category = $7 OR (t.human_gate = true AND NOT (ts.category::text = ANY($8)))") + `[\s\S]*` +
+		regexp.QuoteMeta("ts.category IN ('todo', 'in_progress') AND t.assignee_type = 'user' AND NOT t.human_gate")
 	args := []driver.Value{ws, me, proj, pq.Array([]string{"todo", "review"}), pq.Array([]string{"urgent"}), due, domain.StatusCategoryTriage, closedCats}
 
 	mock.ExpectQuery(where).WithArgs(args...).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))

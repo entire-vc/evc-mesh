@@ -3593,6 +3593,44 @@ func TestTaskHandler_Update_Preconditions(t *testing.T) {
 	}
 }
 
+func TestTaskHandler_AssignmentDeadline(t *testing.T) {
+	for _, raw := range []string{`null`, `""`, `123`, `"2026-03-01T12:00:00+01:00"`, `"2026-02-30T12:00:00Z"`, `"2026-03-01T12:00:00.1234567Z"`} {
+		t.Run(raw, func(t *testing.T) {
+			h, e := setupTaskTest(&MockTaskService{})
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"source":"rule","assignment_deadline":`+raw+`}`))
+			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			rec := httptest.NewRecorder()
+			c := e.NewContext(req, rec)
+			c.SetParamNames("task_id")
+			c.SetParamValues(uuid.NewString())
+			require.NoError(t, h.AssignTask(c))
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+		})
+	}
+	for _, refusal := range []error{domain.ErrAssignmentBlocked, domain.ErrAssignmentExpired} {
+		t.Run(refusal.Error(), func(t *testing.T) {
+			h, e := setupTaskTest(&MockTaskService{
+				AssignTaskFunc: func(_ context.Context, _ uuid.UUID, in service.AssignTaskInput) error {
+					require.Equal(t, domain.AssignmentSourceRule, in.Source)
+					require.NotNil(t, in.AssignmentDeadline)
+					require.Equal(t, "2026-03-01T12:00:00.123456Z", in.AssignmentDeadline.UTC().Format(time.RFC3339Nano))
+					return refusal
+				},
+			})
+			body := `{"source":"rule","assignee_id":"` + uuid.NewString() + `","assignment_deadline":"2026-03-01T12:00:00.123456+00:00"}`
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			rec := httptest.NewRecorder()
+			c := e.NewContext(req, rec)
+			c.SetParamNames("task_id")
+			c.SetParamValues(uuid.NewString())
+			require.NoError(t, h.AssignTask(c))
+			require.Equal(t, http.StatusConflict, rec.Code)
+			require.JSONEq(t, `{"code":"`+refusal.Error()+`","error_code":"`+refusal.Error()+`"}`, rec.Body.String())
+		})
+	}
+}
+
 func TestTaskHandler_AssignTask_PassesPreconditionsThrough(t *testing.T) {
 	taskID := uuid.New()
 	updatedAt := time.Date(2026, 10, 14, 12, 0, 0, 0, time.UTC)
