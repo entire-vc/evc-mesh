@@ -21,16 +21,31 @@ import (
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
+// MemoryReadOnlyChecker reports whether a workspace is in read-only mode.
+type MemoryReadOnlyChecker = mw.WorkspaceReadOnlyReader
+
 // MemoryHandler handles HTTP requests for agent persistent memory management.
 type MemoryHandler struct {
 	memoryService service.MemoryService
 	docIndexer    *service.DocumentIndexer // optional; nil → doc-index endpoints answer 503
 	members       repository.WorkspaceMemberRepository
+	readOnly      MemoryReadOnlyChecker
 	// agentRole resolves a calling agent's team-directory role for the archive
 	// bar on workspace memories. Nil → agents are never curators (fail closed).
 	agentRole func(ctx context.Context, agentID uuid.UUID) (string, error)
 	// projectRole resolves the caller's project role for the archive rule.
 	projectRole ProjectRoleLookup
+}
+
+// SetReadOnlyChecker wires workspace read-only enforcement for memory writes
+// whose workspace ID is resolved from the request body or target memory row.
+func (h *MemoryHandler) SetReadOnlyChecker(r MemoryReadOnlyChecker) { h.readOnly = r }
+
+func (h *MemoryHandler) checkWorkspaceWritable(ctx context.Context, wsID uuid.UUID) error {
+	if checkErr := mw.CheckWorkspaceWritable(ctx, h.readOnly, wsID); checkErr != nil {
+		return checkErr
+	}
+	return nil
 }
 
 // SetAgentRoleLookup wires the directory-role lookup used by archive/unarchive.
@@ -199,6 +214,9 @@ func (h *MemoryHandler) Remember(c echo.Context) error {
 	if wsErr != nil {
 		return handleError(c, wsErr)
 	}
+	if roErr := h.checkWorkspaceWritable(c.Request().Context(), wsID); roErr != nil {
+		return handleError(c, roErr)
+	}
 	req.WorkspaceID = wsID
 
 	// The workspace check above does not cover a project or task named in the
@@ -213,11 +231,15 @@ func (h *MemoryHandler) Remember(c echo.Context) error {
 			}
 		}
 	}
-	if req.ProjectID != nil && !mw.MayAccessProject(c, *req.ProjectID) {
-		return c.JSON(http.StatusNotFound, apierror.NotFound("Project"))
+	if req.ProjectID != nil {
+		if denied := mw.CheckProjectWrite(c, *req.ProjectID, apierror.NotFound("Project")); denied != nil {
+			return c.JSON(denied.Code, denied)
+		}
 	}
-	if req.SourceTaskID != nil && !mw.MayAccessTask(c, *req.SourceTaskID) {
-		return c.JSON(http.StatusNotFound, apierror.NotFound("Task"))
+	if req.SourceTaskID != nil {
+		if denied := mw.CheckTaskWrite(c, *req.SourceTaskID, apierror.NotFound("Task")); denied != nil {
+			return c.JSON(denied.Code, denied)
+		}
 	}
 
 	// Determine actor from context.
@@ -277,7 +299,7 @@ func (h *MemoryHandler) Remember(c echo.Context) error {
 		Reason:          req.Reason,
 		ExpectedVersion: req.ExpectedVersion,
 		ActorAgentID:    mem.AgentID,
-	})
+	}, agentMemoryProjectWrites(c)...)
 	if err != nil {
 		// A lost conditional write is 409, not 500: the request was well-formed
 		// and the server is healthy — someone else simply got there first. The
@@ -810,6 +832,16 @@ func (h *MemoryHandler) Delete(c echo.Context) error {
 	if target == nil || !h.workspaceAllowed(c, target.WorkspaceID) {
 		return handleError(c, apierror.NotFound("Memory"))
 	}
+	if roErr := h.checkWorkspaceWritable(c.Request().Context(), target.WorkspaceID); roErr != nil {
+		return handleError(c, roErr)
+	}
+
+	if mw.IsAgent(c) && target.ProjectID != nil {
+		c.Set(mw.ContextKeyWorkspaceID, target.WorkspaceID)
+		if denied := mw.CheckProjectWrite(c, *target.ProjectID, apierror.NotFound("Memory")); denied != nil {
+			return c.JSON(denied.Code, denied)
+		}
+	}
 
 	// Determine actor and admin status.
 	//
@@ -884,6 +916,9 @@ func (h *MemoryHandler) setArchived(c echo.Context, archived bool) error {
 	}
 	if target == nil || !h.workspaceAllowed(c, target.WorkspaceID) {
 		return handleError(c, apierror.NotFound("Memory"))
+	}
+	if roErr := h.checkWorkspaceWritable(ctx, target.WorkspaceID); roErr != nil {
+		return handleError(c, roErr)
 	}
 
 	// The project rule reads the workspace off the request; a user token has
@@ -1127,6 +1162,19 @@ func (h *MemoryHandler) ExportMemories(c echo.Context) error {
 	return c.Blob(http.StatusOK, "application/x-yaml", data)
 }
 
+// agentMemoryProjectWrites covers destinations resolved inside the memory service.
+func agentMemoryProjectWrites(c echo.Context) []service.MemoryProjectWriteCheck {
+	if !mw.IsAgent(c) {
+		return nil
+	}
+	return []service.MemoryProjectWriteCheck{func(projectID uuid.UUID) error {
+		if denied := mw.CheckProjectWrite(c, projectID, apierror.NotFound("Project")); denied != nil {
+			return denied
+		}
+		return nil
+	}}
+}
+
 // ImportMemories handles POST /api/v1/memories/import
 // Accepts a YAML body matching the export format and upserts each memory.
 func (h *MemoryHandler) ImportMemories(c echo.Context) error {
@@ -1134,6 +1182,9 @@ func (h *MemoryHandler) ImportMemories(c echo.Context) error {
 	wsID, err := h.requireWorkspaceID(c, wsIDStr)
 	if err != nil {
 		return handleError(c, err)
+	}
+	if roErr := h.checkWorkspaceWritable(c.Request().Context(), wsID); roErr != nil {
+		return handleError(c, roErr)
 	}
 
 	body := c.Request().Body
@@ -1159,7 +1210,8 @@ func (h *MemoryHandler) ImportMemories(c echo.Context) error {
 		}
 	}
 
-	count, err := h.memoryService.ImportMemories(c.Request().Context(), wsID, buf)
+	c.Set(mw.ContextKeyWorkspaceID, wsID)
+	count, err := h.memoryService.ImportMemories(c.Request().Context(), wsID, buf, agentMemoryProjectWrites(c)...)
 	if err != nil {
 		return handleError(c, err)
 	}

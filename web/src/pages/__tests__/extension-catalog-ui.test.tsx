@@ -19,8 +19,24 @@ vi.mock("@/components/markdown-view", () => ({ MarkdownView: ({ content }: { con
 import { setLanguage } from "@/i18n";
 import { ExtensionsCatalog } from "@/components/extensions/catalog";
 import { ExtensionDetailPage } from "@/pages/extension-detail";
+import { useAuthStore } from "@/stores/auth";
 import { useMemberStore } from "@/stores/member";
 import { useWorkspaceStore } from "@/stores/workspace";
+
+const setAdmin = (isAdmin: boolean) => {
+  useAuthStore.setState({
+    user: {
+      id: "u1",
+      email: "u@example.com",
+      name: "User",
+      avatar_url: "",
+      is_active: true,
+      is_instance_admin: isAdmin,
+      created_at: "",
+      updated_at: "",
+    },
+  });
+};
 
 const sum = (id: string, over: Record<string, unknown> = {}) => ({
   id, name: id, version: "1.2.0", kind: "integration", runtime: "builtin", publisher: "Entire VC",
@@ -48,6 +64,7 @@ beforeEach(async () => {
   await setLanguage("en");
   apiMock.mockReset();
   apiMock.mockRejectedValue(new Error("no card"));
+  setAdmin(true);
   useWorkspaceStore.setState({ currentWorkspace: { id: "ws1", slug: "acme" } } as never);
   useMemberStore.setState({ myRole: "member", myRoleLoaded: true, myRoleError: null, myRoleWorkspaceId: "ws1" } as never);
   state.value = {
@@ -200,18 +217,19 @@ describe("Spark-listed extension", () => {
 
   it("offers catalog install by instance-admin status, not by the workspace role", async () => {
     state.value = { ...state.value, entries: mergeCatalog([], [], [hello()]) };
-    // workspace admin who is not an instance admin: overview is refused
+    // workspace admin who is not an instance admin: no overview probe, no install button
+    setAdmin(false);
     useMemberStore.setState({ myRole: "admin" } as never);
     mount("/w/acme/extensions/mesh-ext-hello", "detail");
-    await waitFor(() => expect(apiMock).toHaveBeenCalledWith("/api/v1/extensions/instance/overview"));
     expect(screen.queryByRole("button", { name: "Install to instance" })).toBeNull();
+    expect(apiMock.mock.calls.some(([url]) => String(url).includes("instance/overview"))).toBe(false);
     cleanup();
 
     // instance admin who is only a member of this workspace
+    setAdmin(true);
     useMemberStore.setState({ myRole: "member" } as never);
     apiMock.mockImplementation((url: string) =>
       url === "/api/v1/extensions/install" ? Promise.resolve({ extension_id: "mesh-ext-hello", version: "1.0.0" })
-        : url === "/api/v1/extensions/instance/overview" ? Promise.resolve({ auto_update: false, items: [] })
         : Promise.reject(new Error("no card")));
     mount("/w/acme/extensions/mesh-ext-hello", "detail");
     const btn = (await screen.findByRole("button", { name: "Install to instance" })) as HTMLButtonElement;
@@ -393,15 +411,57 @@ describe("theme status", () => {
   });
 
   it("an instance admin with an unknown workspace role is not told to ask an admin either", async () => {
+    setAdmin(true);
     useMemberStore.setState({ myRole: null, myRoleLoaded: true, myRoleError: "boom", myRoleWorkspaceId: "ws1" } as never);
-    apiMock.mockImplementation((url: string) => url.endsWith("/instance/overview") || url.endsWith("/extensions/instance/overview")
-      ? Promise.resolve({ extensions: [], auto_update: false })
-      : Promise.reject(new Error("no card")));
+    apiMock.mockRejectedValue(new Error("no card"));
     state.value = { ...state.value, entries: themes("graphite") };
     mount("/w/acme/extensions/mesh-default", "detail");
-    await waitFor(() => expect(apiMock.mock.calls.some((c) => String(c[0]).includes("instance/overview"))).toBe(true));
-    await new Promise((r) => setTimeout(r, 50)); // let the instance-admin answer land
     expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.queryByText(/workspace owner or admin enables the workspace theme/)).toBeNull();
+    expect(apiMock.mock.calls.some((c) => String(c[0]).includes("instance/overview"))).toBe(false);
+  });
+});
+
+describe("non-InstanceAdmin catalog visibility", () => {
+  it("shows only installed, allowed, unblocked workspace-level extensions and hides Themes filter when <= 1 theme", () => {
+    setAdmin(false);
+    state.value = {
+      ...state.value,
+      entries: mergeCatalog(
+        [
+          sum("gitlab", { allowed: true, manifest: { levels: { workspace: true } } }),
+          sum("disallowed-ext", { allowed: false, manifest: { levels: { workspace: true } } }),
+          sum("blocked-ext", { allowed: true, blocked: true, manifest: { levels: { workspace: true } } }),
+          sum("instance-only", { allowed: true, manifest: { levels: { instance: true, workspace: false } } }),
+          sum("mesh-default", { kind: "theme", allowed: true, manifest: { levels: { workspace: true } } }),
+        ],
+        [
+          { id: "runner", name: "Runner", version: "1.0.0", kind: "plugin", category: "agents", hidden: true, manifest: { levels: { workspace: true } } },
+        ],
+        [
+          sum("catalog-only", { runtime: "external", source: "catalog", allowed: true, manifest: { levels: { workspace: true } } }),
+        ],
+      ),
+    };
+    mount("/w/acme/extensions", "catalog");
+    const hrefs = screen.getAllByRole("link").map((a) => a.getAttribute("href"));
+    expect(hrefs.sort()).toEqual(["/w/acme/extensions/gitlab", "/w/acme/extensions/mesh-default"]);
+    expect(screen.queryByRole("checkbox", { name: "Themes" })).toBeNull();
+  });
+
+  it("shows Themes filter for non-InstanceAdmin when > 1 allowed workspace themes exist", () => {
+    setAdmin(false);
+    state.value = {
+      ...state.value,
+      entries: mergeCatalog(
+        [
+          sum("mesh-default", { kind: "theme", allowed: true, manifest: { levels: { workspace: true } } }),
+          sum("graphite", { kind: "theme", allowed: true, manifest: { levels: { workspace: true } } }),
+        ],
+        [],
+      ),
+    };
+    mount("/w/acme/extensions", "catalog");
+    expect(screen.getByRole("checkbox", { name: "Themes" })).toBeTruthy();
   });
 });

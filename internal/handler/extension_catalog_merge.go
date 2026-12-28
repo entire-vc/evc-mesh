@@ -93,7 +93,7 @@ func (h *ExtensionHandler) Catalog(c echo.Context) error {
 	if cat != nil {
 		for i := range cat.Extensions {
 			e := &cat.Extensions[i]
-			if have[e.ID] {
+			if extensions.IsSystemPart(e.ID) || have[e.ID] {
 				continue
 			}
 			src := domain.ExtensionSourceCatalog

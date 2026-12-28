@@ -15,12 +15,19 @@ import (
 
 // ProjectMemberRepo implements repository.ProjectMemberRepository with PostgreSQL.
 type ProjectMemberRepo struct {
-	db *sqlx.DB
+	db       *sqlx.DB
+	tenantDB *sqlx.DB
 }
 
 // NewProjectMemberRepo creates a new ProjectMemberRepo.
 func NewProjectMemberRepo(db *sqlx.DB) *ProjectMemberRepo {
 	return &ProjectMemberRepo{db: db}
+}
+
+// WithTenantDB configures the workspace-scoped pool for member creation and access checks.
+func (r *ProjectMemberRepo) WithTenantDB(db *sqlx.DB) *ProjectMemberRepo {
+	r.tenantDB = db
+	return r
 }
 
 // Create inserts a project membership row. workspace_id is derived from the
@@ -35,21 +42,23 @@ func (r *ProjectMemberRepo) Create(ctx context.Context, member *domain.ProjectMe
 		SELECT $1, $2, p.workspace_id, $3, $4, $5, $6, $7
 		FROM projects p WHERE p.id = $2
 	`
-	res, err := r.db.ExecContext(ctx, q,
-		member.ID, member.ProjectID, member.UserID, member.AgentID,
-		member.Role, member.CreatedAt, member.UpdatedAt,
-	)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return fmt.Errorf("project_member_repo: project %s not found", member.ProjectID)
-	}
-	return nil
+	return runAmbientTenantQuery(ctx, r.db, r.tenantDB, func(ctx context.Context, db dbQueryer) error {
+		res, err := db.ExecContext(ctx, q,
+			member.ID, member.ProjectID, member.UserID, member.AgentID,
+			member.Role, member.CreatedAt, member.UpdatedAt,
+		)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return fmt.Errorf("project_member_repo: project %s not found", member.ProjectID)
+		}
+		return nil
+	})
 }
 
 func (r *ProjectMemberRepo) GetByProjectAndUser(ctx context.Context, projectID, userID uuid.UUID) (*domain.ProjectMember, error) {
@@ -168,37 +177,52 @@ func (r *ProjectMemberRepo) DeleteAgent(ctx context.Context, projectID, agentID 
 	return err
 }
 
-// DeleteByWorkspaceAndUser removes all project memberships for a user across a workspace.
-func (r *ProjectMemberRepo) DeleteByWorkspaceAndUser(ctx context.Context, workspaceID, userID uuid.UUID) error {
+// DeleteByWorkspaceAndUser removes and returns a user's project memberships in a workspace.
+func (r *ProjectMemberRepo) DeleteByWorkspaceAndUser(ctx context.Context, workspaceID, userID uuid.UUID) ([]domain.ProjectMember, error) {
 	const q = `
 		DELETE FROM project_members pm
 		USING projects p
 		WHERE pm.project_id = p.id
 		  AND p.workspace_id = $1
 		  AND pm.user_id = $2
+		RETURNING pm.id, pm.project_id, pm.user_id, pm.agent_id, pm.role, pm.created_at, pm.updated_at
 	`
-	_, err := r.db.ExecContext(ctx, q, workspaceID, userID)
-	return err
+	var removed []domain.ProjectMember
+	if err := r.db.SelectContext(ctx, &removed, q, workspaceID, userID); err != nil {
+		return nil, err
+	}
+	return removed, nil
 }
 
 // ExistsMember returns true if the given user or agent is a member of the project.
 func (r *ProjectMemberRepo) ExistsMember(ctx context.Context, projectID uuid.UUID, userID, agentID *uuid.UUID) (bool, error) {
 	var exists bool
-	if userID != nil {
-		err := r.db.QueryRowContext(ctx,
-			"SELECT EXISTS(SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2)",
-			projectID, *userID,
-		).Scan(&exists)
-		return exists, err
+	err := runAmbientTenantQuery(ctx, r.db, r.tenantDB, func(ctx context.Context, db dbQueryer) error {
+		switch {
+		case userID != nil:
+			return db.GetContext(ctx, &exists,
+				"SELECT EXISTS(SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2)", projectID, *userID)
+		case agentID != nil:
+			return db.GetContext(ctx, &exists,
+				"SELECT EXISTS(SELECT 1 FROM project_members WHERE project_id = $1 AND agent_id = $2)", projectID, *agentID)
+		default:
+			return nil
+		}
+	})
+	return exists, err
+}
+
+// AgentProjectRole returns the agent's role, or an empty role when no row exists.
+func (r *ProjectMemberRepo) AgentProjectRole(ctx context.Context, projectID, agentID uuid.UUID) (string, error) {
+	var role string
+	err := runAmbientTenantQuery(ctx, r.db, r.tenantDB, func(ctx context.Context, db dbQueryer) error {
+		return db.GetContext(ctx, &role,
+			"SELECT role FROM project_members WHERE project_id = $1 AND agent_id = $2", projectID, agentID)
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
 	}
-	if agentID != nil {
-		err := r.db.QueryRowContext(ctx,
-			"SELECT EXISTS(SELECT 1 FROM project_members WHERE project_id = $1 AND agent_id = $2)",
-			projectID, *agentID,
-		).Scan(&exists)
-		return exists, err
-	}
-	return false, nil
+	return role, err
 }
 
 // ListByWorkspaceAndUser returns every project membership row userID holds

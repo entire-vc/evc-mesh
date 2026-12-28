@@ -198,6 +198,7 @@ var auditPublicWrites = map[string]string{
 	"e POST /internal/chat-sessions/tokens":             "DirectOnly plus ChatControllerAuth: reachable only by the chat runner's controller credential; ChatSessionService re-checks user, agent and project against live state",
 	"e POST /internal/chat-sessions/:session_id/renew":  "DirectOnly plus ChatControllerAuth: runner-only; renewal copies the stored binding and re-checks it",
 	"e POST /internal/chat-sessions/:session_id/revoke": "DirectOnly plus ChatControllerAuth: runner-only; revokes every token of one chat session",
+	"adminGroup PUT /workspaces/:ws_id/limits":          "gated by quotaHandler.AdminAuth (constant-time MESH_ADMIN_API_TOKEN or verified human InstanceAdmin; fails closed when unset and refuses agent keys and non-admin JWTs)",
 }
 
 // auditRoute is one api.<METHOD>("<path>", handler, middleware...) registration.

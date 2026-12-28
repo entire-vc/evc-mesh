@@ -46,6 +46,12 @@ type ProjectRepository interface {
 	List(ctx context.Context, workspaceID uuid.UUID, filter ProjectFilter, pg pagination.Params) (*pagination.Page[domain.Project], error)
 }
 
+// ProjectCreateTransactor runs project creation and workflow initialization in a
+// single workspace-scoped transaction when no quota lock is required.
+type ProjectCreateTransactor interface {
+	RunProjectCreate(ctx context.Context, workspaceID uuid.UUID, fn func(context.Context) error) error
+}
+
 // ProjectReaderRepository issues project readers (docs/project-reader.md).
 type ProjectReaderRepository interface {
 	// CreateProjectReader inserts agent (ReaderProjectID set), its home grant
@@ -93,6 +99,51 @@ type UserRepository interface {
 // ErrEmailTaken is returned by UserRepository.UpdateEmail when the address
 // already belongs to another account.
 var ErrEmailTaken = errors.New("email already belongs to another account")
+
+// ErrOIDCEmailConflict is returned when an inbound OIDC identity cannot be
+// linked to an existing local user with the same email (unverified email or
+// conflicting identity already linked for the same issuer).
+var ErrOIDCEmailConflict = errors.New("oidc identity conflicts with existing account")
+
+// ErrOIDCUserInactive is returned when an inbound OIDC login matches a
+// deactivated user account.
+var ErrOIDCUserInactive = errors.New("oidc user account is inactive")
+
+// UserIdentityRepository manages persistence for external OIDC user identities.
+type UserIdentityRepository interface {
+	GetByIssuerSubject(ctx context.Context, issuer, subject string) (*domain.UserIdentity, error)
+	Create(ctx context.Context, identity *domain.UserIdentity) error
+	TouchLastLogin(ctx context.Context, id uuid.UUID, emailAtLogin string, at time.Time) error
+	ListByUserID(ctx context.Context, userID uuid.UUID) ([]domain.UserIdentity, error)
+}
+
+// OIDCProvisionInput holds verified identity claims for transactional JIT user
+// provisioning or linking on OIDC callback.
+type OIDCProvisionInput struct {
+	DefaultLocale           string
+	Issuer                  string
+	Subject                 string
+	Email                   string
+	EmailVerified           bool
+	Name                    string
+	CreatePersonalWorkspace bool
+	Now                     time.Time
+	GeneratePasswordHash    func() (string, error)
+	UsernameCandidate       func(attempt int) string
+}
+
+// OIDCProvisionResult reports the resolved Mesh user and whether it was created.
+type OIDCProvisionResult struct {
+	User    *domain.User
+	Created bool
+}
+
+// OIDCProvisioner atomically resolves, links, or provisions a Mesh user (and at
+// most one personal workspace when CreatePersonalWorkspace is true) for a
+// verified external OIDC identity.
+type OIDCProvisioner interface {
+	ProvisionOIDCUser(ctx context.Context, in OIDCProvisionInput) (*OIDCProvisionResult, error)
+}
 
 // RefreshToken represents a stored refresh token record.
 type RefreshToken struct {
@@ -176,8 +227,8 @@ type ProjectMemberRepository interface {
 	Delete(ctx context.Context, projectID, userID uuid.UUID) error
 	// DeleteAgent removes the project membership for the given agent.
 	DeleteAgent(ctx context.Context, projectID, agentID uuid.UUID) error
-	// DeleteByWorkspaceAndUser removes all project memberships for a user across a workspace.
-	DeleteByWorkspaceAndUser(ctx context.Context, workspaceID, userID uuid.UUID) error
+	// DeleteByWorkspaceAndUser removes and returns a user's project memberships in a workspace.
+	DeleteByWorkspaceAndUser(ctx context.Context, workspaceID, userID uuid.UUID) ([]domain.ProjectMember, error)
 	// ExistsMember returns true if the given user or agent is a member of the project.
 	ExistsMember(ctx context.Context, projectID uuid.UUID, userID, agentID *uuid.UUID) (bool, error)
 	// ListByWorkspaceAndUser returns every project membership row userID holds

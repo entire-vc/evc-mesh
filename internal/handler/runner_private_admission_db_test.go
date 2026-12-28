@@ -254,7 +254,7 @@ func newPAFixture(t *testing.T, mode string) *paFixture {
 		owner:     uuid.New(),
 		intID:     uuid.New(),
 		grantID:   uuid.New(),
-		ctrlRef:   "mini-safe-" + uuid.NewString()[:8],
+		ctrlRef:   "runner-safe-" + uuid.NewString()[:8],
 		archID:    uuid.New(),
 		srcSHA:    "b255e357d8caed6ce8ae9ede581d4f4c5da929c7",
 		mergeSHA:  "00397ba3b40d47f4e7391abd4b553f13001a2009",
@@ -367,7 +367,7 @@ func newPAFixture(t *testing.T, mode string) *paFixture {
 		SchemaVersion: 2,
 		Controllers: map[string]domain.RuntimeController{
 			f.ctrlRef: {
-				Host:                   "mini-safe.local",
+				Host:                   "runner-safe.local",
 				Version:                "0.2.166",
 				ReporterGrantID:        f.grantID,
 				Capabilities:           []string{"mesh-runner"},

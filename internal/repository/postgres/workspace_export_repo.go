@@ -14,7 +14,7 @@ import (
 
 // WorkspaceExportRepo reads the workspace hierarchy for the extension export
 // (W3.5) and records agents.sponsor_user_id. It is its own repo, not a method of
-// the agent or project repo, because the export is one snapshot over five tables
+// the agent or project repo, because the export spans several tables
 // and should not grow any of their interfaces.
 type WorkspaceExportRepo struct {
 	db *sqlx.DB
@@ -43,7 +43,7 @@ func (r *WorkspaceExportRepo) SetAgentOperator(ctx context.Context, agentID, use
 // the workspace: an active owner or member of it.
 func (r *WorkspaceExportRepo) UserCanOperate(ctx context.Context, workspaceID, userID uuid.UUID) (bool, error) {
 	var ok bool
-	err := r.db.GetContext(ctx, &ok, `SELECT EXISTS (
+	err := workspaceGet(ctx, r.db, workspaceID, &ok, `SELECT EXISTS (
 		SELECT 1 FROM users u WHERE u.id=$2 AND u.is_active
 		AND (EXISTS (SELECT 1 FROM workspaces w WHERE w.id=$1 AND w.deleted_at IS NULL AND w.owner_id=u.id)
 		  OR EXISTS (SELECT 1 FROM workspace_members m WHERE m.workspace_id=$1 AND m.user_id=u.id)))`, workspaceID, userID)
@@ -51,10 +51,15 @@ func (r *WorkspaceExportRepo) UserCanOperate(ctx context.Context, workspaceID, u
 }
 
 // Hierarchy reads the whole snapshot. ok is false when the workspace does not
-// exist. Every list is ordered by id so two exports of the same state are
+// exist. Lists are deterministically ordered so two exports of the same state are
 // byte-identical (the ETag depends on it).
 func (r *WorkspaceExportRepo) Hierarchy(ctx context.Context, workspaceID uuid.UUID) (*domain.HierarchyExport, bool, error) {
-	out := &domain.HierarchyExport{Projects: []domain.HierarchyProject{}, Members: []domain.HierarchyMember{}, Agents: []domain.HierarchyAgent{}}
+	out := &domain.HierarchyExport{
+		Projects:       []domain.HierarchyProject{},
+		Members:        []domain.HierarchyMember{},
+		Agents:         []domain.HierarchyAgent{},
+		ProjectMembers: []domain.HierarchyProjectMember{},
+	}
 	err := r.db.GetContext(ctx, &out.Workspace, `SELECT id, slug, name FROM workspaces WHERE id = $1`, workspaceID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
@@ -67,10 +72,17 @@ func (r *WorkspaceExportRepo) Hierarchy(ctx context.Context, workspaceID uuid.UU
 		  FROM projects WHERE workspace_id = $1 AND deleted_at IS NULL ORDER BY id`, workspaceID); err != nil {
 		return nil, false, err
 	}
-	if err := r.db.SelectContext(ctx, &out.Members, `
+	if err := workspaceSelect(ctx, r.db, workspaceID, &out.Members, `
 		SELECT wm.user_id, u.email, u.display_name AS name, wm.role::text AS role
 		  FROM workspace_members wm JOIN users u ON u.id = wm.user_id
 		 WHERE wm.workspace_id = $1 ORDER BY wm.user_id`, workspaceID); err != nil {
+		return nil, false, err
+	}
+	if err := workspaceSelect(ctx, r.db, workspaceID, &out.ProjectMembers, `
+		SELECT pm.project_id, pm.user_id, pm.role::text AS role
+		  FROM project_members pm JOIN projects p ON p.id = pm.project_id
+		 WHERE p.workspace_id = $1 AND p.deleted_at IS NULL AND pm.user_id IS NOT NULL
+		 ORDER BY pm.project_id, pm.user_id`, workspaceID); err != nil {
 		return nil, false, err
 	}
 	if err := r.db.SelectContext(ctx, &out.Agents, `

@@ -106,11 +106,16 @@ func (r *ArtifactRepo) Create(ctx context.Context, artifact *domain.Artifact) er
 // reservation stops counting after ttl, so one left by a crashed process does
 // not hold the room for good; expired ones are purged here.
 func (r *ArtifactRepo) ReserveTaskBytes(ctx context.Context, reservationID, taskID uuid.UUID, size, maxTaskBytes int64, ttl time.Duration) (reserved bool, used int64, err error) {
-	tx, err := r.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return false, 0, err
+	tx := ambientTxFromContext(ctx)
+	ownsTx := tx == nil
+	if ownsTx {
+		var beginErr error
+		tx, beginErr = r.db.BeginTxx(ctx, nil)
+		if beginErr != nil {
+			return false, 0, beginErr
+		}
+		defer func() { _ = tx.Rollback() }() // no-op once committed
 	}
-	defer func() { _ = tx.Rollback() }() // no-op once committed
 
 	if _, lockErr := tx.ExecContext(ctx,
 		`SELECT pg_advisory_xact_lock(hashtextextended('artifact-task:' || $1::text, 0))`, taskID,
@@ -138,7 +143,10 @@ func (r *ArtifactRepo) ReserveTaskBytes(ctx context.Context, reservationID, task
 	); insertErr != nil {
 		return false, used, insertErr
 	}
-	return true, used, tx.Commit()
+	if ownsTx {
+		return true, used, tx.Commit()
+	}
+	return true, used, nil
 }
 
 // TaskBytesUsed is what the task's artifacts and live reservations hold now:

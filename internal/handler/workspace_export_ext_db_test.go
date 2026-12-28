@@ -53,8 +53,10 @@ func TestWorkspaceExport_ExtensionActor_DB(t *testing.T) {
 	}{{owner.ID, domain.RoleOwner}, {second.ID, domain.RoleMember}} {
 		require.NoError(t, members.Create(ctx, &domain.WorkspaceMember{ID: uuid.New(), WorkspaceID: ws.ID, UserID: m.u, Role: m.role, CreatedAt: now, UpdatedAt: now}))
 	}
-	require.NoError(t, postgres.NewProjectRepo(db).Create(ctx, &domain.Project{ID: uuid.New(), WorkspaceID: ws.ID, Name: "P1", Slug: "p1-" + suffix,
-		Settings: []byte(`{}`), DefaultAssigneeType: domain.DefaultAssigneeUser}))
+	project := &domain.Project{ID: uuid.New(), WorkspaceID: ws.ID, Name: "P1", Slug: "p1-" + suffix,
+		Settings: []byte(`{}`), DefaultAssigneeType: domain.DefaultAssigneeUser}
+	projects := postgres.NewProjectRepo(db)
+	require.NoError(t, projects.Create(ctx, project))
 	agent := &domain.Agent{ID: uuid.New(), WorkspaceID: ws.ID, Name: "Bot", Slug: "bot-" + suffix, AgentType: domain.AgentTypeClaudeCode,
 		Status: domain.AgentStatusOffline, APIKeyHash: "$2a$12$" + suffix, APIKeyPrefix: suffix, APIKeySHA256: "d-" + uuid.NewString()}
 	require.NoError(t, postgres.NewAgentRepo(db).Create(ctx, agent))
@@ -91,17 +93,44 @@ func TestWorkspaceExport_ExtensionActor_DB(t *testing.T) {
 	rec := get(full, "")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	var out struct {
-		Counts map[string]int `json:"counts"`
-		Agents []struct {
+		Counts         map[string]int                  `json:"counts"`
+		Cursor         string                          `json:"cursor"`
+		ProjectMembers []domain.HierarchyProjectMember `json:"project_members"`
+		Agents         []struct {
 			SponsorUserID string `json:"sponsor_user_id"`
 		} `json:"agents"`
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
-	assert.Equal(t, map[string]int{"projects": 1, "members": 2, "agents": 1}, out.Counts)
+	assert.Equal(t, map[string]int{"projects": 1, "members": 2, "agents": 1, "project_members": 0}, out.Counts)
+	assert.Equal(t, []domain.HierarchyProjectMember{}, out.ProjectMembers)
 	require.Len(t, out.Agents, 1)
 	assert.Equal(t, owner.ID.String(), out.Agents[0].SponsorUserID)
 	etag := rec.Header().Get("ETag")
 	assert.Equal(t, http.StatusNotModified, get(full, etag).Code)
+
+	projectMembers := service.NewProjectMemberService(postgres.NewProjectMemberRepo(db), members, projects)
+	assertProjectMembers := func(expected []domain.HierarchyProjectMember) {
+		t.Helper()
+		response := get(full, etag)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &out))
+		next := response.Header().Get("ETag")
+		assert.NotEqual(t, etag, next)
+		assert.Equal(t, `"`+out.Cursor+`"`, next)
+		assert.Equal(t, expected, out.ProjectMembers)
+		assert.Equal(t, len(expected), out.Counts["project_members"])
+		assert.Equal(t, http.StatusNotModified, get(full, next).Code)
+		etag = next
+	}
+	_, addErr := projectMembers.AddMember(ctx, project.ID, second.ID, domain.ProjectRoleMember)
+	require.NoError(t, addErr)
+	member := domain.HierarchyProjectMember{ProjectID: project.ID, UserID: second.ID, Role: domain.ProjectRoleMember}
+	assertProjectMembers([]domain.HierarchyProjectMember{member})
+	require.NoError(t, projectMembers.UpdateMemberRole(ctx, project.ID, second.ID, domain.ProjectRoleViewer))
+	member.Role = domain.ProjectRoleViewer
+	assertProjectMembers([]domain.HierarchyProjectMember{member})
+	require.NoError(t, projectMembers.RemoveMember(ctx, project.ID, second.ID))
+	assertProjectMembers([]domain.HierarchyProjectMember{})
 
 	// Red control: an extension without members:read is refused by the guard
 	// chain (403) and gets no data.

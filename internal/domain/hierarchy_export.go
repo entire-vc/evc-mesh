@@ -8,10 +8,11 @@ import (
 
 // HierarchyExport is the snapshot behind GET /workspaces/{ws}/export/hierarchy.
 type HierarchyExport struct {
-	Workspace HierarchyWorkspace `json:"workspace"`
-	Projects  []HierarchyProject `json:"projects"`
-	Members   []HierarchyMember  `json:"members"`
-	Agents    []HierarchyAgent   `json:"agents"`
+	Workspace      HierarchyWorkspace       `json:"workspace"`
+	Projects       []HierarchyProject       `json:"projects"`
+	Members        []HierarchyMember        `json:"members"`
+	Agents         []HierarchyAgent         `json:"agents"`
+	ProjectMembers []HierarchyProjectMember `json:"project_members"`
 }
 
 // HierarchyWorkspace identifies the exported workspace.
@@ -37,6 +38,13 @@ type HierarchyMember struct {
 	Email  string    `json:"email" db:"email"`
 	Name   string    `json:"name" db:"name"`
 	Role   string    `json:"role" db:"role"`
+}
+
+// HierarchyProjectMember is a user's explicit membership in a project.
+type HierarchyProjectMember struct {
+	ProjectID uuid.UUID `json:"project_id" db:"project_id"`
+	UserID    uuid.UUID `json:"user_id" db:"user_id"`
+	Role      string    `json:"role" db:"role"`
 }
 
 // HierarchyAgent is one live agent. Keys carry metadata only: the prefix is the

@@ -30,6 +30,7 @@
   "dod_gate_blocked": "The definition of done is not met yet.",
   "triage_entry_requires_human_gate": "A task can enter triage only with a question for a person.",
   "park_requires_wakeup": "A parked task needs a wake-up condition.",
+  "user_assignee_requires_human_gate": "Use set_human_gate before assigning an active task to a user, assign an agent, or use backlog.",
   "human_gate_frozen": "This task is waiting for a person's decision and cannot be changed now.",
   "task_shipped": "The task is marked as shipped. Reopen it before moving it.",
   "ambiguous_quote": "The quoted text matches several places. Quote a longer fragment.",
@@ -63,5 +64,10 @@
   "dashboard_order_mismatch": "The menu changed. Reload and try again.",
   "dashboard_not_hideable": "Only a shared dashboard can be hidden.",
   "layout_invalid": "The dashboard layout is not valid.",
-  "not_default_dashboard": "Only the default dashboard can be reset."
+  "not_default_dashboard": "Only the default dashboard can be reset.",
+  "payment_required": "Payment is required to continue.",
+  "quota_exceeded": "Workspace quota exceeded. Upgrade your plan to add more resources.",
+  "workspace_creation_disabled": "Creating new workspaces is disabled on this instance.",
+  "workspace_deletion_disabled": "Deleting workspaces is disabled on this instance.",
+  "workspace_read_only": "This workspace is currently in read-only mode."
 }

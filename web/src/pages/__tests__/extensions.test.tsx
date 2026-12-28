@@ -38,9 +38,28 @@ vi.mock("@/hooks/useExtensionCatalog", () => ({
 }));
 
 import { setLanguage } from "@/i18n";
+import { api } from "@/lib/api";
+import { useAuthStore } from "@/stores/auth";
 import { useMemberStore } from "@/stores/member";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { ExtensionsPage, IntegrationsRedirect, extensionsTab } from "@/pages/extensions";
+
+const mockedApi = vi.mocked(api);
+const setInstanceAdmin = (isAdmin: boolean) => {
+  role.instanceAdmin = isAdmin;
+  useAuthStore.setState({
+    user: {
+      id: "u1",
+      email: "u@example.com",
+      name: "User",
+      avatar_url: "",
+      is_active: true,
+      is_instance_admin: isAdmin,
+      created_at: "",
+      updated_at: "",
+    },
+  });
+};
 
 // An earlier test replaces fetchMyRole with a spy; the role tests below need the real one.
 const realFetchMyRole = useMemberStore.getState().fetchMyRole;
@@ -64,7 +83,8 @@ function renderAt(url: string) {
 }
 
 beforeEach(async () => {
-  role.instanceAdmin = true;
+  mockedApi.mockClear();
+  setInstanceAdmin(true);
   overview.value = { state: "ready", catalogCount: 0 };
   repoUpdates.value = { status: "ready", updates: [], count: 0 };
   repoUpdates.reload.mockClear();
@@ -160,11 +180,22 @@ describe("Extensions section", () => {
     expect(extensionsTab(new URLSearchParams("tab=nope"))).toBe("catalog");
   });
 
+  it("hides Updates tab, redirects ?tab=updates to catalog, and never calls instance/overview for non-InstanceAdmin", async () => {
+    setInstanceAdmin(false);
+    renderAt("/w/acme/extensions?tab=updates");
+    await screen.findByText("The catalog is empty");
+    expect(screen.getByTestId("where").textContent).toBe("/w/acme/extensions");
+    expect(screen.queryByRole("tab", { name: /Updates/ })).toBeNull();
+    expect(screen.queryByText("Install from repository")).toBeNull();
+    expect(mockedApi.mock.calls.some(([path]) => String(path).includes("/extensions/instance/overview"))).toBe(false);
+  });
+
   it("hides the install button from anyone but the instance administrator (red control)", async () => {
-    role.instanceAdmin = false;
+    setInstanceAdmin(false);
     renderAt("/w/acme/extensions");
     await screen.findByText("The catalog is empty");
     await waitFor(() => expect(screen.queryByText("Install from repository")).toBeNull());
+    expect(mockedApi.mock.calls.some(([path]) => String(path).includes("/extensions/instance/overview"))).toBe(false);
   });
 
   it("offers the instance administrator the settings link and the install button", async () => {
@@ -177,7 +208,7 @@ describe("Extensions section", () => {
   describe("instance settings link on the catalog tab", () => {
     function mountWith(workspaceRole: string, instanceAdmin: boolean) {
       role.value = workspaceRole;
-      role.instanceAdmin = instanceAdmin;
+      setInstanceAdmin(instanceAdmin);
       useMemberStore.setState({ myRole: null, fetchMyRole: realFetchMyRole });
       useWorkspaceStore.setState({ currentWorkspace: { id: "ws-1" } as never });
       renderAt("/w/acme/extensions");

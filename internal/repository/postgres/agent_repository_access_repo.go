@@ -188,8 +188,7 @@ func (r *AgentRepositoryAccessRepo) authorize(ctx context.Context, tx *sqlx.Tx, 
 	var admin bool
 	if err := tx.GetContext(ctx, &admin, `SELECT EXISTS (
 		SELECT 1 FROM workspaces w WHERE w.id = $1 AND w.deleted_at IS NULL
-		AND (w.owner_id = $2 OR EXISTS (SELECT 1 FROM workspace_members m
-			WHERE m.workspace_id = w.id AND m.user_id = $2 AND m.role IN ('owner','admin'))))`,
+		AND (w.owner_id = $2 OR COALESCE(mesh_workspace_member_role(w.id, $2) IN ('owner','admin'),false)))`,
 		row.WorkspaceID, actor.UserID); err != nil {
 		return "", uuid.Nil, err
 	}

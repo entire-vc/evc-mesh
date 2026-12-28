@@ -26,7 +26,7 @@ func TestUserIsWorkspaceMember(t *testing.T) {
 
 	wsID := uuid.New()
 	member := uuid.New()
-	mock.ExpectQuery(`SELECT wm.role FROM workspace_members wm\s+JOIN workspaces w ON w.id = wm.workspace_id\s+WHERE wm.workspace_id = \$1 AND wm.user_id = \$2 AND w.deleted_at IS NULL`).
+	mock.ExpectQuery(`SELECT m.role FROM workspaces w\s+CROSS JOIN LATERAL mesh_workspace_member_role\(w.id, \$2\) AS m\(role\)\s+WHERE w.id = \$1 AND w.deleted_at IS NULL AND m.role IS NOT NULL`).
 		WithArgs(wsID, member).
 		WillReturnRows(sqlmock.NewRows([]string{"role"}).AddRow("viewer"))
 	assert.True(t, UserIsWorkspaceMember(context.Background(), sqlxDB, wsID, member))
@@ -46,7 +46,7 @@ func TestUserIsWorkspaceMember_OwnerWithoutMemberRow(t *testing.T) {
 
 	wsID := uuid.New()
 	owner := uuid.New()
-	mock.ExpectQuery(`SELECT wm.role FROM workspace_members wm\s+JOIN workspaces w ON w.id = wm.workspace_id\s+WHERE wm.workspace_id = \$1 AND wm.user_id = \$2 AND w.deleted_at IS NULL`).
+	mock.ExpectQuery(`SELECT m.role FROM workspaces w\s+CROSS JOIN LATERAL mesh_workspace_member_role\(w.id, \$2\) AS m\(role\)\s+WHERE w.id = \$1 AND w.deleted_at IS NULL AND m.role IS NOT NULL`).
 		WithArgs(wsID, owner).
 		WillReturnError(errors.New("no rows"))
 	mock.ExpectQuery("SELECT owner_id FROM workspaces").
@@ -67,7 +67,7 @@ func TestUserIsWorkspaceMember_EmptyRoleIsNotMembership(t *testing.T) {
 
 	wsID := uuid.New()
 	userID := uuid.New()
-	mock.ExpectQuery(`SELECT wm.role FROM workspace_members wm\s+JOIN workspaces w ON w.id = wm.workspace_id\s+WHERE wm.workspace_id = \$1 AND wm.user_id = \$2 AND w.deleted_at IS NULL`).
+	mock.ExpectQuery(`SELECT m.role FROM workspaces w\s+CROSS JOIN LATERAL mesh_workspace_member_role\(w.id, \$2\) AS m\(role\)\s+WHERE w.id = \$1 AND w.deleted_at IS NULL AND m.role IS NOT NULL`).
 		WithArgs(wsID, userID).
 		WillReturnRows(sqlmock.NewRows([]string{"role"}).AddRow(""))
 	mock.ExpectQuery("SELECT owner_id FROM workspaces").
@@ -94,7 +94,7 @@ func TestUserIsWorkspaceMember_DeletedWorkspaceMemberRowIsNotMembership(t *testi
 	// The join's own deleted_at filter is what excludes the row — modelled
 	// here as the query returning nothing, same as sqlmock has no way to
 	// evaluate a WHERE clause itself.
-	mock.ExpectQuery(`SELECT wm.role FROM workspace_members wm\s+JOIN workspaces w ON w.id = wm.workspace_id\s+WHERE wm.workspace_id = \$1 AND wm.user_id = \$2 AND w.deleted_at IS NULL`).
+	mock.ExpectQuery(`SELECT m.role FROM workspaces w\s+CROSS JOIN LATERAL mesh_workspace_member_role\(w.id, \$2\) AS m\(role\)\s+WHERE w.id = \$1 AND w.deleted_at IS NULL AND m.role IS NOT NULL`).
 		WithArgs(wsID, member).
 		WillReturnRows(sqlmock.NewRows([]string{"role"}))
 	mock.ExpectQuery("SELECT owner_id FROM workspaces").

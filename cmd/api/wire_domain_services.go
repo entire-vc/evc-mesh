@@ -121,6 +121,9 @@ func wireDomainServices(deps *apiDeps) {
 
 	// Member services.
 	workspaceMemberService := service.NewWorkspaceMemberService(workspaceMemberRepo, userRepo, projectMemberRepo, activityLogRepo, agentRepo)
+	if qc, ok := workspaceMemberService.(interface{ SetQuotaService(service.QuotaService) }); ok {
+		qc.SetQuotaService(deps.quotaService)
+	}
 	if r, ok := workspaceMemberService.(interface {
 		SetEventDispatcher(service.PublicEventDispatcher)
 	}); ok {
@@ -137,6 +140,7 @@ func wireDomainServices(deps *apiDeps) {
 	projectMemberService := service.NewProjectMemberService(projectMemberRepo, workspaceMemberRepo, projectRepo,
 		service.WithAgentRepo(agentRepo),
 		service.WithAgentWorkspaceGrantRepo(agentWorkspaceGrantRepo),
+		service.WithProjectMemberEvents(webhookService),
 	)
 
 	// Invite service (email-link flow).
@@ -165,7 +169,10 @@ func wireDomainServices(deps *apiDeps) {
 	// emailSvc was created earlier, ahead of notificationService — reused here
 	// rather than constructed again so the two channels share one SMTP client
 	// and one boot-time "Email ready"/"not configured" log line.
-	inviteService := service.NewInviteService(inviteRepo, userRepo, workspaceMemberRepo, workspaceRepo, emailSvc, authService, cfg.Email.BaseURL)
+	inviteService := service.NewInviteService(inviteRepo, userRepo, workspaceMemberRepo, workspaceRepo, emailSvc, authService, cfg.Email.BaseURL, service.WithInviteSSOOnly(cfg.SSOOIDC.SSOOnly))
+	if qc, ok := inviteService.(interface{ SetQuotaService(service.QuotaService) }); ok {
+		qc.SetQuotaService(deps.quotaService)
+	}
 
 	savedViewService := service.NewSavedViewService(savedViewRepo)
 	vcsLinkService := service.NewVCSLinkService(vcsLinkRepo,
@@ -315,6 +322,9 @@ func wireDomainServices(deps *apiDeps) {
 		service.WithAttachmentRepository(documentAttachmentRepo),
 		service.WithRelayURLResolver(teamRelayExt, projectRepo),
 	)
+	if qc, ok := teamRelayMountService.(interface{ SetQuotaService(service.QuotaService) }); ok {
+		qc.SetQuotaService(deps.quotaService)
+	}
 
 	// The comment repository is here because a body write moves the comments
 	// anchored into that body: PATCH re-resolves every anchor against the markdown
@@ -331,6 +341,9 @@ func wireDomainServices(deps *apiDeps) {
 		// on save. Wiring one without the other is what produces a copy that can
 		// drift — see the write-back ordering note in updateOnce.
 		service.WithTeamRelayWriter(teamRelayMountService))
+	if qc, ok := documentService.(interface{ SetQuotaService(service.QuotaService) }); ok {
+		qc.SetQuotaService(deps.quotaService)
+	}
 
 	// The attachment service takes the full StorageClient, not documentStore: an
 	// attachment is fetched by the browser through a presigned URL (an <img> cannot
@@ -378,6 +391,9 @@ func wireDomainServices(deps *apiDeps) {
 	relayClient := teamrelay.NewClient(projectIntegrationRepo, taskRepo, projectRepo, teamRelayExt)
 	if asc, ok := deps.artifactService.(service.ArtifactServiceConfigurable); ok {
 		asc.SetRelayPublisher(relayClient)
+	}
+	if qc, ok := deps.artifactService.(interface{ SetQuotaService(service.QuotaService) }); ok {
+		qc.SetQuotaService(deps.quotaService)
 	}
 
 	deps.mentionService = mentionService

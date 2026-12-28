@@ -12,10 +12,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// nonTenantTablesAllowlist lists the ONLY 29 tables in migrations/ that are
+// nonTenantTablesAllowlist lists the ONLY 30 tables in migrations/ that are
 // intentionally exempt from workspace-scoped Row Level Security:
 //   - 1 top-level tenant root: workspaces
-//   - 9 user / OIDC / user-scoped tables
+//   - 10 user / OIDC / user-scoped tables
 //   - 11 instance / catalog tables
 //   - 8 one-off maintenance / backup tables (including transient TEMP table
 //     agent_usage_backfilled created ON COMMIT DROP in 20261119300)
@@ -27,8 +27,10 @@ var nonTenantTablesAllowlist = map[string]string{
 	// Root tenant table (1)
 	"workspaces": "top-level tenant table; RLS on workspaces itself is recursive",
 
-	// User / OIDC tables (9)
+	// User / OIDC tables (11)
 	"users":                 "cross-tenant user identity table",
+	"user_identities":       "cross-tenant external OIDC identity link table",
+	"user_quotas":           "user-scoped owned-workspace quota overrides",
 	"refresh_tokens":        "user-scoped refresh tokens",
 	"push_subscriptions":    "user-scoped WebPush subscriptions",
 	"oauth_clients":         "cross-tenant OAuth client registry",
@@ -76,11 +78,12 @@ var (
 	reAlterForceRLS  = regexp.MustCompile(`(?is)^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:public\.)?([a-zA-Z0-9_"]+)\s+(FORCE|NO\s+FORCE)\s+ROW\s+LEVEL\s+SECURITY\b`)
 	reCreatePolicy   = regexp.MustCompile(`(?is)^CREATE\s+POLICY\s+([a-zA-Z0-9_"]+)\s+ON\s+(?:public\.)?([a-zA-Z0-9_"]+)\b(.+)$`)
 	reDropPolicy     = regexp.MustCompile(`(?is)^DROP\s+POLICY\s+(?:IF\s+EXISTS\s+)?([a-zA-Z0-9_"]+)\s+ON\s+(?:public\.)?([a-zA-Z0-9_"]+)\b`)
+	rePolicyCommand  = regexp.MustCompile(`^(?:as (?:permissive|restrictive) )?for (all|select|insert|update|delete)\b`)
 	reWhitespace     = regexp.MustCompile(`\s+`)
 )
 
 func TestRLSSchemaCoverage(t *testing.T) {
-	require.Len(t, nonTenantTablesAllowlist, 29, "non-tenant allowlist must contain exactly 29 documented entries")
+	require.Len(t, nonTenantTablesAllowlist, 31, "non-tenant allowlist must contain exactly 31 documented entries")
 
 	migrations, err := goose.CollectMigrations("../../../migrations", 0, math.MaxInt64)
 	require.NoError(t, err)
@@ -115,9 +118,9 @@ func TestRLSSchemaCoverage(t *testing.T) {
 	require.Empty(t, unexpectedRLSOnExempt, "exempt non-tenant tables should not have RLS enabled")
 
 	// Verify every non-allowlisted live table has RLS enabled, FORCE RLS enabled,
-	// and a normalized workspace policy.
+	// and a normalized workspace policy for every command.
 	const wantExprNorm = "nullif(current_setting('app.current_workspace_id', true), '')::uuid"
-	var missingRLS, missingForceRLS, missingPolicy, unnormalizedPolicy []string
+	var missingRLS, missingForceRLS, missingPolicy, missingCommand, unnormalizedPolicy []string
 
 	liveNames := make([]string, 0, len(tables))
 	for name := range tables {
@@ -142,28 +145,36 @@ func TestRLSSchemaCoverage(t *testing.T) {
 			missingPolicy = append(missingPolicy, name)
 			continue
 		}
-		hasCompleteNormalized := false
+		covered := make(map[string]bool)
 		for pname, pdef := range st.policies {
 			norm := normalizeSQLSpaces(pdef)
-			hasExpr := strings.Contains(norm, wantExprNorm)
-			hasUsing := strings.Contains(norm, " using ")
-			hasWithCheck := strings.Contains(norm, " with check ")
-			if hasExpr && hasUsing && hasWithCheck {
-				hasCompleteNormalized = true
-			} else {
-				unnormalizedPolicy = append(unnormalizedPolicy, name+"."+pname)
+			command := "all"
+			if match := rePolicyCommand.FindStringSubmatch(norm); match != nil {
+				command = match[1]
 			}
+			using, check, _ := strings.Cut(" "+norm, " with check ")
+			_, using, _ = strings.Cut(using, " using ")
+			if (command != "insert" && !strings.Contains(using, wantExprNorm)) ||
+				(command != "select" && command != "delete" && !strings.Contains(check, wantExprNorm)) {
+				unnormalizedPolicy = append(unnormalizedPolicy, name+"."+pname)
+				continue
+			}
+			covered[command] = true
 		}
-		if !hasCompleteNormalized && len(unnormalizedPolicy) == 0 {
-			unnormalizedPolicy = append(unnormalizedPolicy, name)
+		for _, command := range []string{"select", "insert", "update", "delete"} {
+			if !covered["all"] && !covered[command] {
+				missingCommand = append(missingCommand, name+"."+command)
+			}
 		}
 	}
 
 	require.Empty(t, missingRLS, "tenant tables missing ENABLE ROW LEVEL SECURITY")
 	require.Empty(t, missingForceRLS, "tenant tables missing FORCE ROW LEVEL SECURITY")
 	require.Empty(t, missingPolicy, "tenant tables missing CREATE POLICY")
-	require.Empty(t, unnormalizedPolicy, "tenant policies missing USING + WITH CHECK with NULLIF(current_setting('app.current_workspace_id', true), '')::uuid")
-	require.Equal(t, 157, tenantCount, "expected tenant tables to include runtime ops-prechange SHIP publications")
+	sort.Strings(unnormalizedPolicy)
+	require.Empty(t, unnormalizedPolicy, "tenant policies missing NULLIF(current_setting('app.current_workspace_id', true), '')::uuid in USING or WITH CHECK for the policy command")
+	require.Empty(t, missingCommand, "tenant tables missing a workspace policy for a command")
+	require.Equal(t, 158, tenantCount, "expected tenant tables to include workspace_quotas")
 }
 
 func extractGooseUpBlocks(sqlText string) []string {
@@ -348,7 +359,7 @@ func applySchemaDDL(t *testing.T, tables map[string]*rlsTableState, stmt string)
 		tname := cleanIdent(m[2])
 		st, ok := tables[tname]
 		require.Truef(t, ok, "CREATE POLICY %q on unknown table %q", pname, tname)
-		st.policies[pname] = stmt
+		st.policies[pname] = m[3]
 		return
 	}
 	if m := reDropPolicy.FindStringSubmatch(stmt); m != nil {

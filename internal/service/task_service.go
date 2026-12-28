@@ -80,6 +80,12 @@ type taskService struct {
 	// reassignReleasesCheckout: a change of assignee ends the previous holder's
 	// checkout in the same write (instance setting, default off).
 	reassignReleasesCheckout bool
+	quotaSvc                 QuotaService
+}
+
+// SetQuotaService wires optional quota enforcement into task creation.
+func (s *taskService) SetQuotaService(q QuotaService) {
+	s.quotaSvc = q
 }
 
 // NewTaskService returns a new TaskService backed by the given repositories.

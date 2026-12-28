@@ -3,6 +3,7 @@ import { useNavigate, useParams } from "react-router";
 import { Trans, useTranslation } from "react-i18next";
 import { api, setAccessToken } from "@/lib/api";
 import { useAuthStore } from "@/stores/auth";
+import { useAuthConfig } from "@/hooks/use-auth-config";
 import { apiErrorMessage } from "@/lib/api-error";
 import { AuthScreenSlot, useSetValue } from "./use-auth-slot";
 import type { AuthScreenData } from "./types";
@@ -19,7 +20,8 @@ export function AcceptInviteContainer() {
   const { t } = useTranslation("misc");
   const { token } = useParams<{ token: string }>();
   const navigate = useNavigate();
-  const { fetchMe } = useAuthStore();
+  const { user, isAuthenticated, fetchMe } = useAuthStore();
+  const { passwordAuthEnabled, ssoProviders } = useAuthConfig("invite", token);
 
   const [invite, setInvite] = useState<InviteInfo | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -45,6 +47,30 @@ export function AcceptInviteContainer() {
   }, [token, t]);
 
   const submit = useCallback(async () => {
+    if (isAuthenticated && user) {
+      if (invite && user.email.trim().toLowerCase() !== invite.email.trim().toLowerCase()) {
+        setError(t("invite.accept.emailMismatch"));
+        return;
+      }
+      setIsSubmitting(true);
+      setError(null);
+      try {
+        const resp = await api<{ access_token: string }>(`/api/v1/invites/${token}/accept`, {
+          method: "POST",
+          body: {},
+          withCredentials: true,
+        });
+        setAccessToken(resp.access_token);
+        await fetchMe();
+        navigate("/", { replace: true });
+      } catch (err) {
+        setError(apiErrorMessage(err, t("invite.accept.failed")));
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
+
     // Required, not optional. When it was optional the server fell back to
     // storing the address in display_name, and nothing in the product could
     // correct it afterwards — which is how an instance ends up showing every
@@ -80,7 +106,7 @@ export function AcceptInviteContainer() {
     } finally {
       setIsSubmitting(false);
     }
-  }, [name, password, confirmPassword, token, fetchMe, navigate, t]);
+  }, [isAuthenticated, user, invite, name, password, confirmPassword, token, fetchMe, navigate, t]);
 
   const setValue = useSetValue({
     name: setName,
@@ -117,10 +143,44 @@ export function AcceptInviteContainer() {
       },
       footer: { linkLabel: t("invite.accept.goToLogin"), to: "/login" },
     };
-  } else {
+  } else if (isAuthenticated && user) {
+    const emailMatches = user.email.trim().toLowerCase() === invite.email.trim().toLowerCase();
     data = {
       ...base,
       status: "form",
+      heading: {
+        title: t("invite.accept.title"),
+        subtitle: (
+          <Trans
+            t={t}
+            i18nKey="invite.accept.invitedAs"
+            values={{ role: invite.role }}
+            components={{ b: <strong /> }}
+          />
+        ),
+        detail: (
+          <Trans
+            t={t}
+            i18nKey="invite.accept.signingInAs"
+            values={{ email: invite.email }}
+            components={{ b: <span className="font-medium text-foreground" /> }}
+          />
+        ),
+      },
+      fields: [],
+      submitLabel: isSubmitting ? t("invite.accept.submitting") : t("invite.accept.submit"),
+      submitting: isSubmitting || !emailMatches,
+      formError: error ?? (emailMatches ? null : t("invite.accept.emailMismatch")),
+      footer: null,
+    };
+  } else {
+    const inviteSSOLinks = token ? ssoProviders : [];
+    const effectivePasswordAuth = passwordAuthEnabled || inviteSSOLinks.length === 0;
+    data = {
+      ...base,
+      status: "form",
+      passwordAuthEnabled: effectivePasswordAuth,
+      ssoProviders: inviteSSOLinks,
       heading: {
         title: t("invite.accept.title"),
         subtitle: (

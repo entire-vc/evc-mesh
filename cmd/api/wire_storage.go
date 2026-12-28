@@ -175,7 +175,7 @@ func wireStorage(deps *apiDeps) {
 	// its 60+ existing call sites for one optional knob.
 	taskRepo.SetDefaultGateTimeoutHours(cfg.HumanGate.DefaultTimeoutHours)
 	taskRepo.SetBacklogPromotionConfig(cfg.BacklogPromotion)
-	taskStatusRepo := postgres.NewTaskStatusRepo(db)
+	taskStatusRepo := postgres.NewTaskStatusRepo(db).WithTenantDB(deps.TenantDB())
 	taskDependencyRepo := postgres.NewTaskDependencyRepo(db)
 	commentRepo := postgres.NewCommentRepo(db)
 	closedFollowUpRootRepo := postgres.NewClosedFollowUpRootRepo(db)
@@ -187,13 +187,14 @@ func wireStorage(deps *apiDeps) {
 	documentAttachmentRepo := postgres.NewDocumentAttachmentRepo(db)
 	documentCommentRepo := postgres.NewDocumentCommentRepo(db)
 	documentWatchRepo := postgres.NewDocumentWatchRepo(db)
-	agentRepo := postgres.NewAgentRepo(db)
+	agentRepo := postgres.NewAgentRepo(db).WithTenantDB(deps.TenantDB())
 	eventBusRepo := postgres.NewEventBusMessageRepo(db)
 	activityLogRepo := postgres.NewActivityLogRepo(db)
 	userRepo := postgres.NewUserRepo(db)
+	userIdentityRepo := postgres.NewUserIdentityRepo(db)
 	refreshTokenRepo := postgres.NewRefreshTokenRepo(db)
 	workspaceMemberRepo := postgres.NewWorkspaceMemberRepo(db)
-	projectMemberRepo := postgres.NewProjectMemberRepo(db)
+	projectMemberRepo := postgres.NewProjectMemberRepo(db).WithTenantDB(deps.TenantDB())
 	webhookRepo := postgres.NewWebhookRepo(db)
 	savedViewRepo := postgres.NewSavedViewRepo(db)
 	vcsLinkRepo := postgres.NewVCSLinkRepo(db)
@@ -205,7 +206,8 @@ func wireStorage(deps *apiDeps) {
 	// Instance-level extension settings: MESH_* env is copied into the table
 	// once (source=env, idempotent); for one release env stays a fallback
 	// (DBInstanceStore warns when it is used).
-	instanceSettingRepo := postgres.NewInstanceExtensionSettingRepo(db)
+	instanceSettingRepo := postgres.NewInstanceExtensionSettingRepo(db).
+		WithInstanceAdminWorkspaceID(cfg.InstanceAdminWorkspaceID)
 
 	// Secret store. Keep is reachable only when MESH_KEEP_URL/ORG_ID/WORKSPACE_ID/EVENTS_SECRET
 	// are set; without it a keep: reference is answered as degraded, never as
@@ -292,7 +294,7 @@ func wireStorage(deps *apiDeps) {
 	recurringRepo := postgres.NewRecurringRepo(db)
 	taskTemplateRepo := postgres.NewTaskTemplateRepo(db)
 	notificationRepo := postgres.NewNotificationRepo(db)
-	autoTransRuleRepo := postgres.NewAutoTransitionRuleRepo(db)
+	autoTransRuleRepo := postgres.NewAutoTransitionRuleRepo(db).WithTenantDB(deps.TenantDB())
 	memoryRepo := postgres.NewMemoryRepo(db)
 	schedulerStateRepo := postgres.NewSchedulerStateRepo(db)
 	memoryEdgesRepo := postgres.NewMemoryEdgesRepo(db)
@@ -321,6 +323,7 @@ func wireStorage(deps *apiDeps) {
 	deps.eventBusRepo = eventBusRepo
 	deps.activityLogRepo = activityLogRepo
 	deps.userRepo = userRepo
+	deps.userIdentityRepo = userIdentityRepo
 	deps.refreshTokenRepo = refreshTokenRepo
 	deps.workspaceMemberRepo = workspaceMemberRepo
 	deps.projectMemberRepo = projectMemberRepo

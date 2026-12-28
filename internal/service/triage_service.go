@@ -18,10 +18,9 @@ func NewTriageService(tasks repository.TaskQueryRepository) TriageService {
 }
 
 // ListTriageTasks returns the paginated human-attention queue across the workspace
-// projects the viewer may read: tasks in a triage-category status plus tasks with a
-// live human gate (auto-delegation cards are never moved to triage, so the gate is
-// the only signal for them). q narrows it by project or to hard gates; the gate
-// predicate and the inbox order are always applied.
+// projects the viewer may read: triage-category tasks, live human gates and
+// active ungated user assignments outside CRM. q can narrow the results by
+// project or to live gates.
 func (s *triageService) ListTriageTasks(ctx context.Context, q repository.TaskQuery, pg pagination.Params) (*pagination.Page[domain.Task], error) {
 	pg.Normalize()
 	q.Gated = true

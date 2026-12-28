@@ -96,12 +96,11 @@ func NewAgentChatRepo(db *sqlx.DB) *AgentChatRepo { return &AgentChatRepo{db: db
 const chatGateSQL = `SELECT p.workspace_id,
 		ic.is_active AS ws_active, ic.config AS ws_config,
 		pi.enabled AS pi_enabled, pi.settings AS pi_settings,
-		pm.role::text AS pm_role, wm.role::text AS wm_role
+		pm.role::text AS pm_role, mesh_workspace_member_role(p.workspace_id,$2)::text AS wm_role
 	FROM projects p
 	LEFT JOIN integration_configs ic ON ic.workspace_id = p.workspace_id AND ic.provider = 'agent-chat'
 	LEFT JOIN project_integrations pi ON pi.project_id = p.id AND pi.extension_id = 'agent-chat'
 	LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $2
-	LEFT JOIN workspace_members wm ON wm.workspace_id = p.workspace_id AND wm.user_id = $2
 	WHERE p.id = $1 AND p.deleted_at IS NULL`
 
 type chatGateRow struct {

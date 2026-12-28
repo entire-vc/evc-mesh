@@ -554,6 +554,13 @@ func (c *cachedAgentAuth) SetAgentSponsorRecorder(r AgentSponsorRecorder) {
 	}
 }
 
+// SetQuotaService forwards optional quota enforcement to the wrapped AgentService.
+func (c *cachedAgentAuth) SetQuotaService(q QuotaService) {
+	if configurable, ok := c.AgentService.(interface{ SetQuotaService(QuotaService) }); ok {
+		configurable.SetQuotaService(q)
+	}
+}
+
 var (
 	_ AgentSponsorConfigurable = (*cachedAgentAuth)(nil)
 	_ AgentSponsorConfigurable = (*agentService)(nil)

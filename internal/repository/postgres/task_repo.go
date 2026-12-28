@@ -572,7 +572,12 @@ func (r *TaskRepo) Create(ctx context.Context, task *domain.Task, activity *doma
 		delegationLevel = domain.DelegationLevelAuto
 	}
 
-	const maxRetries = 3
+	ambientTx := ambientTxFromContext(ctx)
+	ownsTx := ambientTx == nil
+	maxRetries := 3
+	if !ownsTx {
+		maxRetries = 1
+	}
 	for attempt := range maxRetries {
 		if attempt > 0 {
 			select {
@@ -583,28 +588,34 @@ func (r *TaskRepo) Create(ctx context.Context, task *domain.Task, activity *doma
 		}
 		dbStart := time.Now()
 		err := func() error {
-			tx, err := r.db.BeginTx(ctx, nil)
-			if err != nil {
-				return err
+			var tx *sql.Tx
+			if ownsTx {
+				var err error
+				tx, err = r.db.BeginTx(ctx, nil)
+				if err != nil {
+					return err
+				}
+				// Roll back on every path that does not commit (a no-op after Commit).
+				// A check on err alone missed returns of other errors (a create-tx
+				// hook's refusal, the start_after receipt): the transaction stayed
+				// open holding the project's advisory lock, blocking later creates.
+				defer func() { _ = tx.Rollback() }()
+			} else {
+				tx = ambientTx.Tx
 			}
-			// Roll back on every path that does not commit (a no-op after Commit).
-			// A check on err alone missed returns of other errors (a create-tx
-			// hook's refusal, the start_after receipt): the transaction stayed
-			// open holding the project's advisory lock, blocking later creates.
-			defer func() { _ = tx.Rollback() }()
 			// Statement 1: acquire the advisory lock; blocks until any concurrent holder
 			// for this project_id commits, ensuring the next statement's snapshot is fresh.
-			if _, err = tx.ExecContext(ctx, qLock, task.ProjectID); err != nil {
+			if _, err := tx.ExecContext(ctx, qLock, task.ProjectID); err != nil {
 				return err
 			}
 			if task.ParentTaskID != nil {
-				if _, err = tx.ExecContext(ctx, `SELECT completion_graph_lock(workspace_id) FROM projects WHERE id=$1`, task.ProjectID); err != nil {
+				if _, err := tx.ExecContext(ctx, `SELECT completion_graph_lock(workspace_id) FROM projects WHERE id=$1`, task.ProjectID); err != nil {
 					return err
 				}
 			}
 			// Statement 2: INSERT with fresh READ COMMITTED snapshot (taken now, after
 			// the lock was granted and all prior concurrent inserts have committed).
-			_, err = tx.ExecContext(ctx, qInsert,
+			_, err := tx.ExecContext(ctx, qInsert,
 				task.ID, task.ProjectID, task.StatusID, task.Title, task.Description,
 				task.AssigneeID, task.AssigneeType, task.Priority, task.ParentTaskID, task.Position,
 				task.DueDate, task.EstimatedHours, customFields, labels,
@@ -648,14 +659,17 @@ func (r *TaskRepo) Create(ctx context.Context, task *domain.Task, activity *doma
 					return hookErr
 				}
 			}
-			return tx.Commit()
+			if ownsTx {
+				return tx.Commit()
+			}
+			return nil
 		}()
 		pkgmetrics.RecordDBQuery("task.create", time.Since(dbStart))
 		if err == nil {
 			task.Version = 1
 			return nil
 		}
-		if isTaskNumberConflict(err) {
+		if ownsTx && isTaskNumberConflict(err) {
 			continue
 		}
 		return err

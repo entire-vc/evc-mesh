@@ -9,12 +9,20 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
+	"github.com/entire-vc/evc-mesh/internal/extensions"
 	"github.com/entire-vc/evc-mesh/pkg/actorctx"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
 // AssignTask assigns or unassigns a task.
 func (s *taskService) AssignTask(ctx context.Context, taskID uuid.UUID, input AssignTaskInput) error {
+	if deadline := input.AssignmentDeadline; deadline != nil {
+		_, offset := deadline.Zone()
+		if input.Source != domain.AssignmentSourceRule || input.AssigneeID == nil || *input.AssigneeID == uuid.Nil ||
+			deadline.IsZero() || offset != 0 || deadline.Nanosecond()%1000 != 0 {
+			return apierror.BadRequest("assignment_deadline requires a UTC deadline and a rule assignment to a principal")
+		}
+	}
 	task, err := s.taskRepo.GetByID(ctx, taskID)
 	if err != nil {
 		return err
@@ -46,6 +54,9 @@ func (s *taskService) AssignTask(ctx context.Context, taskID uuid.UUID, input As
 
 	// Normalize: look up assignee in agent/user directory to correct assignee_type.
 	resolvedType := s.resolveAssigneeType(ctx, input.AssigneeID, input.AssigneeType)
+	if err := s.requireHumanGateForUserAssignee(ctx, task, resolvedType, false); err != nil {
+		return err
+	}
 
 	// A re-assignment that changes nothing (same assignee and type, and for a real
 	// assignee the same source/pin; e.g. unassigning an unassigned task) is not
@@ -59,8 +70,15 @@ func (s *taskService) AssignTask(ctx context.Context, taskID uuid.UUID, input As
 	// beyond tidiness: taskRepo hands out a pointer to the live task, so mutating
 	// it first and refusing afterwards leaves the rejected assignee sitting on the
 	// in-memory object for anything else holding that pointer.
-	if err := s.prepareTaskPrincipal(ctx, task, input.AssigneeID, resolvedType); err != nil {
+	if err := s.validateTaskPrincipal(ctx, task.ProjectID, input.AssigneeID, resolvedType); err != nil {
 		return err
+	}
+	if input.AssignmentDeadline == nil {
+		s.enrollTaskPrincipal(ctx, task.ProjectID, input.AssigneeID, resolvedType)
+	} else {
+		// Avoid mutating a shared task or granting membership on a refused write.
+		candidate := *task
+		task = &candidate
 	}
 
 	task.AssigneeID = input.AssigneeID
@@ -70,7 +88,7 @@ func (s *taskService) AssignTask(ctx context.Context, taskID uuid.UUID, input As
 
 	changes := map[string]any{"assignee_id": map[string]any{"old": oldAssigneeID, "new": input.AssigneeID}, "assignee_type": map[string]any{"old": oldAssigneeType, "new": resolvedType}, "assignment_source": source}
 	durable := false
-	if !assignmentChanged {
+	if !assignmentChanged && input.AssignmentDeadline == nil {
 		// nothing to persist or log
 	} else if writer, ok := s.taskRepo.(interface {
 		UpdateTransition(context.Context, *domain.Task, domain.TaskTransition) error
@@ -78,6 +96,10 @@ func (s *taskService) AssignTask(ctx context.Context, taskID uuid.UUID, input As
 		audit := newTransitionAudit(ctx, task, MoveTaskInput{Source: "api"})
 		audit.Entries = []domain.TaskAuditEntry{{Action: "task.assigned", Changes: changes}}
 		transition := domain.TaskTransition{ExpectedVersion: task.Version, AssignedBy: &source, Audit: audit}
+		if input.AssignmentDeadline != nil {
+			transition.ExpectedUpdatedAt = input.ExpectedUpdatedAt
+			transition.RuleAssignment = &domain.RuleAssignmentGuard{Deadline: *input.AssignmentDeadline, CheckOnly: !assignmentChanged}
+		}
 		if s.reassignReleasesCheckout && reassignmentEndsLock(ctx, task.CheckedOutBy, oldAssigneeID, oldAssigneeType, input.AssigneeID, resolvedType) {
 			// Under the same version check as the assignment: a checkout taken
 			// after this read refuses the whole write, it is never cleared blind.
@@ -88,7 +110,15 @@ func (s *taskService) AssignTask(ctx context.Context, taskID uuid.UUID, input As
 		if err := writer.UpdateTransition(ctx, task, transition); err != nil {
 			return err
 		}
+		if input.AssignmentDeadline != nil {
+			if !assignmentChanged {
+				return nil
+			}
+			s.enrollTaskPrincipal(ctx, task.ProjectID, input.AssigneeID, resolvedType)
+		}
 		durable = true
+	} else if input.AssignmentDeadline != nil {
+		return apierror.InternalError("guarded assignment requires transactional task storage")
 	} else if err := s.taskRepo.Update(ctx, task); err != nil {
 		return err
 	}
@@ -428,6 +458,16 @@ func (s *taskService) ensureUserProjectMember(ctx context.Context, projectID, us
 	}
 	if err := s.projectMemberRepo.Create(ctx, member); err != nil {
 		slog.Warn("task: auto-enroll user failed", "user_id", userID, "project_id", projectID, "error", err)
+		return
+	}
+	if s.webhookSvc != nil && s.projectRepo != nil {
+		project, err := s.projectRepo.GetByID(ctx, projectID)
+		if err != nil {
+			slog.Warn("task: cannot resolve project for membership event", "project_id", projectID, "error", err)
+		}
+		if project != nil {
+			publishProjectMemberEvent(ctx, s.webhookSvc, extensions.EventProjectMemberAdded, project.WorkspaceID, projectID, userID, member.Role)
+		}
 	}
 }
 

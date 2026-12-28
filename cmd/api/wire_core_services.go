@@ -69,10 +69,31 @@ func wireCoreServices(deps *apiDeps) {
 		workspaceRepo,
 		workspaceMemberRepo,
 		cfg.Auth.JWTSecret,
+		auth.WithDefaultLocale(cfg.DefaultLocale),
 		auth.WithAllowRegistration(cfg.Auth.AllowRegistration),
 		auth.WithAgentRepo(agentRepo),
 		auth.WithRefreshReuseGraceWindow(cfg.Auth.RefreshReuseGraceWindow),
 	)
+	var oidcSSOService *auth.OIDCSSOService
+	if cfg.SSOOIDC.Enabled() {
+		oidcSSOService = auth.NewOIDCSSOService(auth.OIDCSSOConfig{
+			DefaultLocale: cfg.DefaultLocale,
+			Issuer:        cfg.SSOOIDC.Issuer,
+			ClientID:      cfg.SSOOIDC.ClientID,
+			ClientSecret:  cfg.SSOOIDC.ClientSecret,
+			RedirectURL:   cfg.SSOOIDC.RedirectURL,
+			Scopes:        cfg.SSOOIDC.ScopeList(),
+			DisplayName:   cfg.SSOOIDC.DisplayName,
+			JWTSecret:     cfg.Auth.JWTSecret,
+			AllowedOwner:  cfg.SSOOIDC.AllowedOwner,
+		}, authService, deps.userIdentityRepo)
+		slog.Info("Inbound OIDC SSO enabled",
+			"issuer", cfg.SSOOIDC.Issuer,
+			"display_name", oidcSSOService.DisplayName(),
+			"sso_only", cfg.SSOOIDC.SSOOnly,
+			"allowed_owner_restricted", cfg.SSOOIDC.AllowedOwner != "",
+		)
+	}
 
 	// Create the first admin on a fresh install — and always say what happened.
 	// Logic and tests live in internal/bootstrap.
@@ -93,11 +114,19 @@ func wireCoreServices(deps *apiDeps) {
 	})
 
 	// 6. Create all service instances.
+	quotaRepo := postgres.NewQuotaRepo(deps.TenantDB()).WithSystemDB(db)
+	quotaService := service.NewQuotaService(quotaRepo, cfg.Quota)
 	workspaceService := service.NewWorkspaceService(workspaceRepo, activityLogRepo, workspaceMemberRepo)
+	if qc, ok := workspaceService.(interface{ SetQuotaService(service.QuotaService) }); ok {
+		qc.SetQuotaService(quotaService)
+	}
 	projectService := service.NewProjectService(projectRepo, taskStatusRepo, activityLogRepo,
 		service.WithProjectMemberRepo(projectMemberRepo),
 		service.WithAutoTransRuleRepo(autoTransRuleRepo),
 	)
+	if qc, ok := projectService.(interface{ SetQuotaService(service.QuotaService) }); ok {
+		qc.SetQuotaService(quotaService)
+	}
 	customFieldDefRepo := postgres.NewCustomFieldDefinitionRepo(db)
 	customFieldService := service.NewCustomFieldService(customFieldDefRepo, activityLogRepo)
 
@@ -158,6 +187,9 @@ func wireCoreServices(deps *apiDeps) {
 		// checked before any recall sees it.
 		service.MemoryWithDocIndex(documentChunkRepo, os.Getenv("DOC_INDEX_RECALL") == "true"),
 	)
+	if qc, ok := memoryService.(interface{ SetQuotaService(service.QuotaService) }); ok {
+		qc.SetQuotaService(quotaService)
+	}
 
 	// Webhook service is created before taskService so it can be injected for agent wakeup dispatch.
 	// Extension subscriptions with delivery=webhook ride the same service; the
@@ -224,6 +256,9 @@ func wireCoreServices(deps *apiDeps) {
 		configurable.SetAgentActivityLogRepo(agentActLogRepo)
 		configurable.SetAgentWorkspaceGrantRepo(agentWorkspaceGrantRepo)
 	}
+	if qc, ok := agentService.(interface{ SetQuotaService(service.QuotaService) }); ok {
+		qc.SetQuotaService(quotaService)
+	}
 	// Additional agent keys (POST /agents/:id/keys): Authenticate consults them,
 	// the cache re-checks revocation on every hit.
 	agentAPIKeyRepo := postgres.NewAgentAPIKeyRepo(db)
@@ -255,6 +290,9 @@ func wireCoreServices(deps *apiDeps) {
 	// service from AgentService/agentService above: that one only ever READS
 	// agent_workspace_grants (the auth path), this one owns the writes.
 	agentWorkspaceGrantService := service.NewAgentWorkspaceGrantService(agentWorkspaceGrantRepo, agentRepo, workspaceRepo, activityLogRepo)
+	if qc, ok := agentWorkspaceGrantService.(interface{ SetQuotaService(service.QuotaService) }); ok {
+		qc.SetQuotaService(quotaService)
+	}
 
 	// OAuth 2.0 Authorization Server (task MCP-OAuth 1/5, migration
 	// 20260924004): lets an MCP client obtain a mot_ access token through
@@ -305,6 +343,7 @@ func wireCoreServices(deps *apiDeps) {
 	rulesService := service.NewRulesServiceWithOptions(wsRuleRepo, projRuleRepo, ruleViolationLogRepo, agentRepo, workspaceMemberRepo, workspaceRepo, projectRepo,
 		service.WithRulesRuleRepo(ruleRepo),
 		service.WithRulesStatusRepo(taskStatusRepo),
+		service.WithRulesMemberEvents(webhookService),
 		// Enables GET /workspaces/:ws_id/team to list guest agents (task
 		// U3) alongside home ones, each tagged is_home. Without
 		// this, the endpoint reverts to home-only — see GetTeamDirectory.
@@ -505,6 +544,9 @@ func wireCoreServices(deps *apiDeps) {
 		// see WithTaskListRevisionRepo's doc comment.
 		service.WithTaskListRevisionRepo(postgres.NewTaskListRevisionRepo(db)),
 	)
+	if qc, ok := taskService.(interface{ SetQuotaService(service.QuotaService) }); ok {
+		qc.SetQuotaService(quotaService)
+	}
 
 	// Wire auto-transition service. It calls taskService.MoveTask, so taskService must already
 	// exist. We inject it back via the configurable interface to trigger transitions on status
@@ -534,6 +576,7 @@ func wireCoreServices(deps *apiDeps) {
 	taskStatusService := service.NewTaskStatusService(taskStatusRepo, taskRepo, activityLogRepo)
 
 	deps.authService = authService
+	deps.oidcSSOService = oidcSSOService
 	deps.workspaceService = workspaceService
 	deps.projectService = projectService
 	deps.customFieldService = customFieldService
@@ -581,6 +624,7 @@ func wireCoreServices(deps *apiDeps) {
 	deps.runnerProv = runnerProv
 	deps.sparkIntegrationResolver = sparkIntegrationResolver
 	deps.taskService = taskService
+	deps.quotaService = quotaService
 	deps.autoTransitionSvc = autoTransitionSvc
 	deps.taskStatusService = taskStatusService
 }

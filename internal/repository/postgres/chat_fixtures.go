@@ -90,7 +90,10 @@ func chatFixturesWorkspace(ctx context.Context, tx *sqlx.Tx, slug string) (uuid.
 	if errors.Is(err, sql.ErrNoRows) {
 		return uuid.Nil, fmt.Errorf("workspace %q does not exist: create the sandbox first", slug)
 	}
-	return ws, err
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return ws, setWorkspaceScope(ctx, tx, ws)
 }
 
 // SeedChatFixtures creates or repairs the fixtures. passwords maps the user key

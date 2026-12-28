@@ -9,7 +9,11 @@ import { useAgentWorkspaceGrantStore } from "@/stores/agent-workspace-grant";
 import { useRulesStore } from "@/stores/rules";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { useAuthConfig } from "@/hooks/use-auth-config";
+import type { SummaryDto } from "@/hooks/useExtensionCatalog";
+import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
+import { useIsInstanceAdmin } from "@/lib/extension-admin";
 import { WorkspaceAssignmentTab } from "./workspace-settings/assignment-tab";
 import { WorkspaceConfigTab } from "./workspace-settings/config-tab";
 import { WorkspaceGeneralTab } from "./workspace-settings/general-tab";
@@ -40,11 +44,42 @@ export function WorkspaceSettingsPage() {
   } = useRulesStore();
 
   const [activeTab, setActiveTab] = useState("general");
+  const { allowWorkspaceDelete } = useAuthConfig();
+  const isInstanceAdmin = useIsInstanceAdmin();
+  const [availableThemeCount, setAvailableThemeCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (isInstanceAdmin) {
+      setAvailableThemeCount(null);
+      return;
+    }
+    let live = true;
+    api<{ extensions?: SummaryDto[] }>("/api/v1/extensions")
+      .then((res) => {
+        if (!live || !Array.isArray(res?.extensions)) return;
+        const count = res.extensions.filter((e) => {
+          if (e.kind !== "theme") return false;
+          const allowed = e.allowed ?? !e.blocked;
+          const levels = e.levels ?? e.manifest?.levels;
+          const workspaceLevel = levels ? levels.workspace === true : true;
+          return allowed && !e.blocked && workspaceLevel;
+        }).length;
+        setAvailableThemeCount(count);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [isInstanceAdmin]);
+
+  const showThemeTab =
+    isInstanceAdmin || availableThemeCount === null || availableThemeCount > 1;
+  const effectiveTab = !showThemeTab && activeTab === "theme" ? "general" : activeTab;
 
   const WS_TABS = [
     { id: "profile", label: t("workspace.tabs.profile") },
     { id: "general", label: t("workspace.tabs.general") },
-    { id: "theme", label: t("workspace.tabs.theme") },
+    ...(showThemeTab ? [{ id: "theme", label: t("workspace.tabs.theme") }] : []),
     { id: "members", label: t("workspace.tabs.members") },
     { id: "assignment", label: t("workspace.tabs.assignment") },
     { id: "violations", label: t("workspace.tabs.violations") },
@@ -80,7 +115,8 @@ export function WorkspaceSettingsPage() {
 
   const canManageMembers = myRole === "owner" || myRole === "admin";
   const canManageRules = myRole === "owner" || myRole === "admin";
-  const canDeleteWorkspace = myRole === "owner" || myRole === "admin";
+  const canDeleteWorkspace =
+    (myRole === "owner" || myRole === "admin") && (allowWorkspaceDelete || isInstanceAdmin);
 
   if (!currentWorkspace) {
     return (
@@ -115,7 +151,7 @@ export function WorkspaceSettingsPage() {
             }
             className={cn(
               "px-3 py-2 text-sm font-medium border-b-2 -mb-px transition-colors whitespace-nowrap",
-              activeTab === tab.id
+              effectiveTab === tab.id
                 ? "border-primary text-foreground"
                 : "border-transparent text-muted-foreground hover:text-foreground",
             )}
@@ -150,41 +186,42 @@ export function WorkspaceSettingsPage() {
           </div>
         )}
 
-        {activeTab === "general" && (
+        {effectiveTab === "general" && (
           <WorkspaceGeneralTab
             currentWorkspace={currentWorkspace}
             canDeleteWorkspace={canDeleteWorkspace}
+            showIconUpload={!showThemeTab}
           />
         )}
 
-        {activeTab === "theme" && (
+        {effectiveTab === "theme" && showThemeTab && (
           <WorkspaceThemeTab currentWorkspace={currentWorkspace} />
         )}
 
-        {activeTab === "members" && (
+        {effectiveTab === "members" && (
           <WorkspaceMembersTab
             workspaceId={currentWorkspace.id}
             canManageMembers={canManageMembers}
           />
         )}
 
-        {activeTab === "assignment" && (
+        {effectiveTab === "assignment" && (
           <WorkspaceAssignmentTab
             workspaceId={currentWorkspace.id}
             canManageRules={canManageRules}
           />
         )}
 
-        {activeTab === "violations" && <WorkspaceViolationsTab />}
+        {effectiveTab === "violations" && <WorkspaceViolationsTab />}
 
-        {activeTab === "workflow-templates" && (
+        {effectiveTab === "workflow-templates" && (
           <WorkspaceWorkflowTemplatesTab
             workspaceId={currentWorkspace.id}
             canManageRules={canManageRules}
           />
         )}
 
-        {activeTab === "config" && (
+        {effectiveTab === "config" && (
           <WorkspaceConfigTab
             currentWorkspace={currentWorkspace}
             canManageRules={canManageRules}

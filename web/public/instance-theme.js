@@ -92,4 +92,90 @@
       try { localStorage.setItem(KEY, JSON.stringify(t)); } catch (e) {}
     })
     .catch(function () {});
+
+  // Instance branding (title, favicon, apple-touch-icon, logo) and defaultLocale
+  // from /config.json, cached in localStorage so repeat visits apply before first paint.
+  var BRANDING_KEY = "mesh-instance-branding";
+  var LOCALE_KEY = "mesh-instance-default-locale";
+
+  function sanitizeAssetUrl(raw) {
+    if (typeof raw !== "string") return null;
+    var s = raw.trim();
+    if (!s || /[\u0000-\u001f\u007f]/.test(s)) return null;
+    if (s.charAt(0) === "/") {
+      return s.charAt(1) === "/" || s.charAt(1) === "\\" ? null : s;
+    }
+    try {
+      var u = new URL(s);
+      return u.protocol === "https:" ? u.toString() : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function normalizeBranding(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    var title = typeof raw.title === "string" && raw.title.trim() ? raw.title.trim() : null;
+    var faviconUrl = sanitizeAssetUrl(raw.faviconUrl);
+    var appleTouchIconUrl = sanitizeAssetUrl(raw.appleTouchIconUrl);
+    var logoUrl = sanitizeAssetUrl(raw.logoUrl);
+    if (!title && !faviconUrl && !appleTouchIconUrl && !logoUrl) return null;
+    return {
+      title: title,
+      faviconUrl: faviconUrl,
+      appleTouchIconUrl: appleTouchIconUrl,
+      logoUrl: logoUrl
+    };
+  }
+
+  function applyBranding(b) {
+    if (!b) return;
+    if (b.title) {
+      document.title = b.title;
+    }
+    if (b.faviconUrl) {
+      var existing = document.querySelectorAll('link[rel="icon"], link[rel="shortcut icon"]');
+      for (var i = 0; i < existing.length; i++) {
+        if (existing[i].parentNode) existing[i].parentNode.removeChild(existing[i]);
+      }
+      var iconLink = document.createElement("link");
+      iconLink.rel = "icon";
+      iconLink.href = b.faviconUrl;
+      document.head.appendChild(iconLink);
+    }
+    if (b.appleTouchIconUrl) {
+      var touch = document.querySelector('link[rel="apple-touch-icon"]');
+      if (!touch) {
+        touch = document.createElement("link");
+        touch.rel = "apple-touch-icon";
+        document.head.appendChild(touch);
+      }
+      touch.href = b.appleTouchIconUrl;
+    }
+  }
+
+  try {
+    var cachedBranding = normalizeBranding(JSON.parse(localStorage.getItem(BRANDING_KEY) || "null"));
+    if (cachedBranding) applyBranding(cachedBranding);
+  } catch (e) {}
+
+  fetch("/config.json", { cache: "no-store" })
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (cfg) {
+      if (!cfg || typeof cfg !== "object") return;
+      var b = normalizeBranding(cfg.branding);
+      if (b) {
+        applyBranding(b);
+        try { localStorage.setItem(BRANDING_KEY, JSON.stringify(b)); } catch (e) {}
+      } else {
+        try { localStorage.removeItem(BRANDING_KEY); } catch (e) {}
+      }
+      var loc = typeof cfg.defaultLocale === "string" ? cfg.defaultLocale.trim().toLowerCase().split(/[-_]/)[0] : "";
+      if (loc === "en" || loc === "ru") {
+        try { localStorage.setItem(LOCALE_KEY, loc); } catch (e) {}
+      } else {
+        try { localStorage.removeItem(LOCALE_KEY); } catch (e) {}
+      }
+    })
+    .catch(function () {});
 })();

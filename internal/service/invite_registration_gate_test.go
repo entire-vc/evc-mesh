@@ -118,7 +118,15 @@ func (r *minimalWorkspaceMemberRepo) List(_ context.Context, _ uuid.UUID) ([]dom
 func (r *minimalWorkspaceMemberRepo) ListWithProjects(_ context.Context, _ uuid.UUID) ([]repository.HumanWithProjects, error) {
 	return nil, nil
 }
-func (r *minimalWorkspaceMemberRepo) UpdateRole(_ context.Context, _, _ uuid.UUID, _ string) error {
+func (r *minimalWorkspaceMemberRepo) UpdateRole(_ context.Context, workspaceID, userID uuid.UUID, role string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, member := range r.members {
+		if member.WorkspaceID == workspaceID && member.UserID == userID {
+			member.Role = role
+			break
+		}
+	}
 	return nil
 }
 func (r *minimalWorkspaceMemberRepo) UpdateProfile(_ context.Context, _, _ uuid.UUID, _ domain.MemberProfileUpdate) (bool, error) {

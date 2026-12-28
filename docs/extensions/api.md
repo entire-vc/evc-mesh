@@ -529,13 +529,33 @@ For a `bound` connection every API route that addresses a project — by
 `{doc_id}`, `{artifact_id}`, `{event_id}` or `{link_id}` — answers `403` when
 that project is not bound (a missing id answers the same), and the refusal is
 counted in the connection's violations. `GET /workspaces/{ws}/projects` and
-`GET /workspaces/{ws}/export/hierarchy` list only the bound projects. Routes
+`GET /workspaces/{ws}/export/hierarchy` list only the bound projects. The
+export also limits `project_members` to those projects. Routes
 that address projects through their body (`PATCH /vcs-links/ship-sha`) or
 create one (`POST /workspaces/{ws}/projects`) are refused. Event deliveries
 (webhook and NATS) carry only events whose `project_id` is bound; events with
 no project (workspace members, agent keys) are not delivered. `POST
 /ext/{id}/ui-context` refuses a project or task that is not bound. Disabling or
 removing a binding stops both API access and events for that project at once.
+
+### Hierarchy export
+
+`GET /workspaces/{ws}/export/hierarchy` returns the workspace, its projects,
+workspace members, agents, and `project_members`. Each project membership has
+`project_id`, `user_id`, and `role` (`admin`, `member`, or `viewer`).
+The array contains explicit user memberships in live projects, sorted by
+project ID and user ID. It is empty when there are no matching memberships.
+`counts.project_members` counts the rows in the response.
+
+Apply the workspace role together with the project membership when projecting
+access. Workspace owners and admins have access to every project in the
+workspace. Other users need an explicit membership in the project, and the
+workspace viewer role limits them to read access.
+
+The response cursor is the value of the ETag without quotes. Send the ETag
+in `If-None-Match` to receive `304 Not Modified` when the visible snapshot is
+the same. Adding, changing, or removing a visible project membership changes
+both the cursor and the ETag.
 
 ## Project routes
 

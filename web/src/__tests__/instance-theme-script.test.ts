@@ -80,4 +80,76 @@ describe("public/instance-theme.js", () => {
     expect(style()).toBeNull();
     expect(meta().content).toBe("default-chrome");
   });
+
+  it("applies and caches branding (title, faviconUrl, appleTouchIconUrl) and defaultLocale from /config.json", async () => {
+    document.head.innerHTML = [
+      '<link rel="icon" type="image/svg+xml" href="/favicon.svg" />',
+      '<link rel="icon" type="image/x-icon" href="/favicon.ico" sizes="any" />',
+      '<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />',
+      '<meta name="theme-color" content="default-chrome" />',
+    ].join("");
+    document.title = "EVC Mesh";
+
+    window.history.pushState({}, "", "/login");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).endsWith("/config.json")) {
+          return new Response(
+            JSON.stringify({
+              defaultLocale: "ru",
+              branding: {
+                title: "Acme Mesh",
+                faviconUrl: "/brand/favicon.png",
+                appleTouchIconUrl: "https://cdn.example.com/apple-touch.png",
+                logoUrl: "/brand/logo.svg",
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify(theme("1 2% 3%")), { status: 200 });
+      }),
+    );
+
+    new Function(script)();
+    await flush();
+
+    expect(document.title).toBe("Acme Mesh");
+    const icons = Array.from(document.querySelectorAll('link[rel="icon"]')) as HTMLLinkElement[];
+    expect(icons).toHaveLength(1);
+    expect(icons[0]?.getAttribute("href")).toBe("/brand/favicon.png");
+    const touch = document.querySelector('link[rel="apple-touch-icon"]') as HTMLLinkElement;
+    expect(touch.getAttribute("href")).toBe("https://cdn.example.com/apple-touch.png");
+    expect(JSON.parse(localStorage.getItem("mesh-instance-branding")!).logoUrl).toBe("/brand/logo.svg");
+    expect(localStorage.getItem("mesh-instance-default-locale")).toBe("ru");
+  });
+
+  it("applies cached branding synchronously before /config.json resolves and ignores unsafe URLs", () => {
+    document.head.innerHTML = [
+      '<link rel="icon" type="image/svg+xml" href="/favicon.svg" />',
+      '<link rel="apple-touch-icon" href="/apple-touch-icon.png" />',
+      '<meta name="theme-color" content="default-chrome" />',
+    ].join("");
+    document.title = "EVC Mesh";
+    localStorage.setItem(
+      "mesh-instance-branding",
+      JSON.stringify({
+        title: "Cached Brand",
+        faviconUrl: "//evil.example.com/bad.ico",
+        appleTouchIconUrl: "javascript:alert(1)",
+      }),
+    );
+    window.history.pushState({}, "", "/login");
+    vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
+
+    new Function(script)();
+
+    expect(document.title).toBe("Cached Brand");
+    // Unsafe faviconUrl and appleTouchIconUrl must not replace defaults.
+    const icon = document.querySelector('link[rel="icon"]') as HTMLLinkElement;
+    expect(icon.getAttribute("href")).toBe("/favicon.svg");
+    const touch = document.querySelector('link[rel="apple-touch-icon"]') as HTMLLinkElement;
+    expect(touch.getAttribute("href")).toBe("/apple-touch-icon.png");
+  });
 });

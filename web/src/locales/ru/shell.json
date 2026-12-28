@@ -48,7 +48,8 @@
     "search": {
       "placeholder": "Поиск задач...",
       "searching": "Поиск...",
-      "noResults": "Ничего не найдено"
+      "noResults": "Ничего не найдено",
+      "close": "Закрыть поиск"
     },
     "installApp": "Установить Mesh как приложение",
     "teamTabs": {
@@ -59,7 +60,8 @@
       "userFallback": "Пользователь",
       "logOut": "Выйти",
       "profile": "Открыть профиль",
-      "notifications": "Уведомления"
+      "notifications": "Уведомления",
+      "portalFallback": "Личный кабинет"
     },
     "toggleSidebar": "Свернуть или развернуть панель",
     "breadcrumbs": "Навигация по разделам"
@@ -153,6 +155,38 @@
       "agent-sessions": "Сессии агентов",
       "analytics": "Аналитика",
       "events": "События"
+    }
+  },
+  "quota": {
+    "bytes": ["Б", "КБ", "МБ", "ГБ", "ТБ"],
+    "plans": {
+      "demo": "Демо-режим",
+      "team": "Team"
+    },
+    "resources": {
+      "workspaces": "рабочих пространств",
+      "users": "участников",
+      "agents": "агентов",
+      "projects": "проектов",
+      "total_projects": "всего проектов",
+      "storage_bytes": "хранилища",
+      "tasks": "задач",
+      "docs": "документов",
+      "memories": "записей памяти",
+      "default": "ресурсов пространства"
+    },
+    "sidebar": {
+      "upgradeLink": "Расширить лимиты"
+    },
+    "modal": {
+      "title": "Лимит рабочего пространства исчерпан",
+      "descriptionWithUsage": "Достигнут лимит по ресурсу «{{resource}}» ({{usage}}){{planSuffix}}.",
+      "planSuffix": " в тарифе «{{plan}}»",
+      "descriptionFallback": "Рабочее пространство достигло текущего лимита ресурсов.",
+      "nextStep": "Выберите подходящий вариант ниже, чтобы расширить лимиты или записаться в лист ожидания.",
+      "pilotCta": "Запросить корп-пилот / on-prem",
+      "waitlistCta": "Лист ожидания Team",
+      "close": "Закрыть"
     }
   }
 }

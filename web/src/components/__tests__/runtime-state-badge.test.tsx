@@ -22,7 +22,7 @@ function makeTask(overrides: Partial<Task> = {}): Task {
     title: "A card",
     assignee_id: "aaaaaaaa-1111-1111-1111-111111111111",
     assignee_type: "agent",
-    assignee_name: "Carl",
+    assignee_name: "worker-a",
     priority: "medium",
     parent_task_id: null,
     position: 0,
@@ -44,9 +44,9 @@ const kind = () => screen.getByTestId("runtime-state").getAttribute("data-runtim
 
 describe("RuntimeStateBadge", () => {
   it("working: names the lane and start time", () => {
-    render(<RuntimeStateBadge state={{ kind: "working", lane: "Carl", since: "2026-10-10T07:20:00Z" }} />);
+    render(<RuntimeStateBadge state={{ kind: "working", lane: "worker-a", since: "2026-10-10T07:20:00Z" }} />);
     expect(kind()).toBe("working");
-    expect(screen.getByTestId("runtime-state").textContent).toMatch(/Being worked on by Carl since \d\d:\d\d/);
+    expect(screen.getByTestId("runtime-state").textContent).toMatch(/Being worked on by worker-a since \d\d:\d\d/);
   });
 
   it("waiting: renders a clickable card ref", () => {
@@ -69,7 +69,7 @@ describe("RuntimeStateBadge", () => {
     expect(sanitizeGitlabBaseUrl("https:@gitlab.example.com")).toBeNull();
     expect(sanitizeGitlabBaseUrl("https:gitlab.example.com")).toBeNull();
     expect(sanitizeGitlabBaseUrl("https://gitlab.example.com\n")).toBeNull();
-    expect(parseRuntimeRef("decision:@gary")).toEqual({ label: "@gary", href: null });
+    expect(parseRuntimeRef("decision:@lead")).toEqual({ label: "@lead", href: null });
     expect(parseRuntimeRef(null)).toBeNull();
   });
 
@@ -79,9 +79,9 @@ describe("RuntimeStateBadge", () => {
   });
 
   it("queued: lane and position", () => {
-    render(<RuntimeStateBadge state={{ kind: "queued", lane: "Carl", position: 2 }} />);
+    render(<RuntimeStateBadge state={{ kind: "queued", lane: "worker-a", position: 2 }} />);
     expect(kind()).toBe("queued");
-    expect(screen.getByTestId("runtime-state").textContent).toContain("Queued in lane Carl, position 2");
+    expect(screen.getByTestId("runtime-state").textContent).toContain("Queued in lane worker-a, position 2");
   });
 
   it("stopped: shows the reason", () => {
@@ -91,7 +91,7 @@ describe("RuntimeStateBadge", () => {
   });
 
   it("stale: muted with an explicit note, kind is kept", () => {
-    render(<RuntimeStateBadge state={{ kind: "working", lane: "Carl", stale: true }} />);
+    render(<RuntimeStateBadge state={{ kind: "working", lane: "worker-a", stale: true }} />);
     const el = screen.getByTestId("runtime-state");
     expect(el.getAttribute("data-runtime-stale")).toBe("true");
     expect(el.className).toContain("opacity-60");
@@ -155,7 +155,7 @@ describe("RuntimeConstraints", () => {
     render(
       <RuntimeConstraints
         variant="full"
-        state={waiting([c({ id: k, class: k, reason_code: k === "mesh_dependency" ? "mesh_dependency" : "local_wait", wake: { predicate: "card:#5eed001c", ref: "card:#5eed001c" }, next_actor: { kind: "agent", name: "Liam" } })])}
+        state={waiting([c({ id: k, class: k, reason_code: k === "mesh_dependency" ? "mesh_dependency" : "local_wait", wake: { predicate: "card:#5eed001c", ref: "card:#5eed001c" }, next_actor: { kind: "agent", name: "Alice" } })])}
       />,
     );
     const li = screen.getByTestId("runtime-constraint");
@@ -163,7 +163,7 @@ describe("RuntimeConstraints", () => {
     expect(screen.getByTestId("constraint-class").textContent).not.toMatch(/^(Constraint)$/);
     expect(screen.getByTestId("constraint-reason").textContent).not.toBe("");
     expect(screen.getByTestId("constraint-ref").getAttribute("href")).toBe("/t/5eed001c");
-    expect(screen.getByTestId("constraint-next-actor").textContent).toBe("Liam");
+    expect(screen.getByTestId("constraint-next-actor").textContent).toBe("Alice");
     expect(screen.getByTestId("constraint-wake").textContent).toBe("card:#5eed001c");
   });
 
@@ -242,7 +242,7 @@ describe("RuntimeConstraints", () => {
   });
 
   it("lane position stays the lane's: a queued state does not become a CI position", () => {
-    render(<RuntimeStateBadge state={{ kind: "queued", lane: "Carl", position: 2, constraints: [c({ id: "q", class: "ci_capacity", ci: { state: "unavailable" } })] }} />);
+    render(<RuntimeStateBadge state={{ kind: "queued", lane: "worker-a", position: 2, constraints: [c({ id: "q", class: "ci_capacity", ci: { state: "unavailable" } })] }} />);
     expect(screen.getByTestId("runtime-state").textContent).toContain("position 2");
     render(<RuntimeConstraints state={{ kind: "queued", position: 2, constraints: [c({ id: "q", class: "ci_capacity", ci: { state: "unavailable" } })] }} />);
     expect(screen.getByTestId("constraint-ci").textContent).not.toContain("position");
@@ -502,8 +502,8 @@ describe("waiting brief: real contract shapes", () => {
   });
 
   it("decision ref is plain text; unsafe schemes never become links; stale tile keeps brief but no stale note", () => {
-    const a = render(<RuntimeStateBadge state={{ kind: "waiting", ref: "decision:@gary" }} variant="kind" />);
-    expect(text()).toBe("Waiting for decision@gary");
+    const a = render(<RuntimeStateBadge state={{ kind: "waiting", ref: "decision:@lead" }} variant="kind" />);
+    expect(text()).toBe("Waiting for decision@lead");
     expect(link().tagName).toBe("SPAN");
     a.unmount();
     const b = render(<RuntimeStateBadge state={{ kind: "waiting", ref: "javascript:alert(1)" }} variant="kind" />);
@@ -514,7 +514,7 @@ describe("waiting brief: real contract shapes", () => {
   });
 
   it("non-waiting kinds are unchanged on the tile (a ref on a working card is not a wait target)", () => {
-    render(<RuntimeStateBadge state={{ kind: "working", ref: "mr:g/p!3", lane: "Carl" }} variant="kind" />);
+    render(<RuntimeStateBadge state={{ kind: "working", ref: "mr:g/p!3", lane: "worker-a" }} variant="kind" />);
     expect(text()).toBe("Working");
     expect(screen.queryByTestId("runtime-state-ref")).toBeNull();
   });
@@ -633,8 +633,8 @@ describe("waiting brief: real contract shapes", () => {
 
   it("working / queued / stopped detail text is cleaned of control characters (lane and reason)", () => {
     for (const st of [
-      { kind: "working", lane: "Ca\u0007rl" },
-      { kind: "queued", lane: "Ca\u0007rl", position: 1 },
+      { kind: "working", lane: "work\u0007er-a" },
+      { kind: "queued", lane: "work\u0007er-a", position: 1 },
       { kind: "stopped", reason: "refeed\u001b[31m-cap" },
     ] as RuntimeState[]) {
       const { container, unmount } = render(<RuntimeStateBadge state={st} variant="line" />);

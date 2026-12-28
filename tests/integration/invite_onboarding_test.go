@@ -54,10 +54,29 @@ func TestInviteFlow_NewTeammateCanAcceptAndLogIn(t *testing.T) {
 
 	// --- Accept it as the brand-new user (public endpoint, no auth) ---
 	acceptClient := &TestEnv{BaseURL: env.BaseURL, HTTPClient: env.HTTPClient, DB: env.DB, t: t}
-	resp = acceptClient.Post(t, fmt.Sprintf("/api/v1/invites/%s/accept", token), map[string]string{
+	acceptPath := fmt.Sprintf("/api/v1/invites/%s/accept", token)
+	input := map[string]string{
 		"name":     "Frank Invitee",
 		"password": "TestPass123",
-	})
+	}
+	// Freeze the workspace after issuing the invite. A refused attempt must
+	// leave the invite usable and must not create even a partial account.
+	_, err := env.DB.ExecContext(t.Context(), `INSERT INTO workspace_quotas (workspace_id, read_only_mode)
+		VALUES ($1, true) ON CONFLICT (workspace_id) DO UPDATE SET read_only_mode = true`, wsID)
+	require.NoError(t, err)
+	resp = acceptClient.Post(t, acceptPath, input)
+	body = env.ReadBody(t, resp)
+	require.Equal(t, http.StatusForbidden, resp.StatusCode, "%s", body)
+	var refusal map[string]any
+	require.NoError(t, json.Unmarshal(body, &refusal))
+	require.Equal(t, "workspace_read_only", refusal["error_code"])
+	var accounts int
+	require.NoError(t, env.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM users WHERE email = $1`, inviteeEmail).Scan(&accounts))
+	require.Zero(t, accounts)
+
+	_, err = env.DB.ExecContext(t.Context(), `UPDATE workspace_quotas SET read_only_mode = false WHERE workspace_id = $1`, wsID)
+	require.NoError(t, err)
+	resp = acceptClient.Post(t, acceptPath, input)
 	body = env.ReadBody(t, resp)
 	require.Equal(t, http.StatusOK, resp.StatusCode,
 		"accepting an invite as a new user must succeed, got %d: %s", resp.StatusCode, body)

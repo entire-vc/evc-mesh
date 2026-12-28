@@ -929,7 +929,7 @@ func (m *MockMemoryService) ListMemories(ctx context.Context, filter domain.Memo
 	return &service.RecallResult{Items: []domain.ScoredMemory{}}, nil
 }
 
-func (m *MockMemoryService) Remember(ctx context.Context, mem *domain.Memory, intent domain.MemoryWriteIntent) (service.RememberResult, error) {
+func (m *MockMemoryService) Remember(ctx context.Context, mem *domain.Memory, intent domain.MemoryWriteIntent, _ ...service.MemoryProjectWriteCheck) (service.RememberResult, error) {
 	m.LastRememberIntent = intent
 	if m.RememberIntentFunc != nil {
 		return m.RememberIntentFunc(ctx, mem, intent)
@@ -991,7 +991,7 @@ func (m *MockMemoryService) GetByID(ctx context.Context, id uuid.UUID) (*domain.
 func (m *MockMemoryService) ExportMemories(ctx context.Context, workspaceID uuid.UUID, projectID *uuid.UUID) ([]byte, error) {
 	return nil, nil
 }
-func (m *MockMemoryService) ImportMemories(ctx context.Context, workspaceID uuid.UUID, data []byte) (int, error) {
+func (m *MockMemoryService) ImportMemories(ctx context.Context, workspaceID uuid.UUID, data []byte, _ ...service.MemoryProjectWriteCheck) (int, error) {
 	if m.ImportMemoriesFunc != nil {
 		return m.ImportMemoriesFunc(ctx, workspaceID, data)
 	}

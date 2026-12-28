@@ -18,12 +18,21 @@ import (
 
 // InstanceExtensionSettingRepo implements repository.InstanceExtensionSettingRepository.
 type InstanceExtensionSettingRepo struct {
-	db *sqlx.DB
+	db                       *sqlx.DB
+	instanceAdminWorkspaceID uuid.UUID
 }
 
 // NewInstanceExtensionSettingRepo creates a new InstanceExtensionSettingRepo.
 func NewInstanceExtensionSettingRepo(db *sqlx.DB) *InstanceExtensionSettingRepo {
 	return &InstanceExtensionSettingRepo{db: db}
+}
+
+// WithInstanceAdminWorkspaceID pins instance-admin checks strictly to the
+// given workspace ID (with no fallback to the oldest workspace when set).
+// Leaving it as uuid.Nil preserves the legacy oldest-workspace selection.
+func (r *InstanceExtensionSettingRepo) WithInstanceAdminWorkspaceID(id uuid.UUID) *InstanceExtensionSettingRepo {
+	r.instanceAdminWorkspaceID = id
+	return r
 }
 
 const instanceSettingCols = `extension_id, settings, enabled, source, updated_by, updated_at`
@@ -155,36 +164,53 @@ const instanceOwnerWorkspaceSQL = `
 	SELECT w.id, w.owner_id FROM workspaces w
 	WHERE w.deleted_at IS NULL
 	  AND (EXISTS (SELECT 1 FROM users u WHERE u.id = w.owner_id AND u.is_active)
-	    OR EXISTS (SELECT 1 FROM workspace_members m JOIN users u ON u.id = m.user_id
-	               WHERE m.workspace_id = w.id AND m.role IN ('owner', 'admin') AND u.is_active))
+	    OR mesh_workspace_has_active_admin(w.id))
 	ORDER BY w.created_at ASC, w.id ASC LIMIT 1`
 
 // IsInstanceAdmin reports whether userID is an owner/admin of the instance's
-// owner workspace — the oldest non-deleted workspace with a live administrator
-// (instanceOwnerWorkspaceSQL). The instance has no separate admin role today;
-// this is the decision recorded on an internal ticket.
+// owner workspace. When WithInstanceAdminWorkspaceID is configured with a
+// non-nil UUID, only that live workspace is checked (with no fallback to the
+// oldest workspace). Otherwise it uses the legacy oldest non-deleted workspace
+// with a live administrator (instanceOwnerWorkspaceSQL).
 func (r *InstanceExtensionSettingRepo) IsInstanceAdmin(ctx context.Context, userID uuid.UUID) (bool, error) {
 	var ok bool
+	if r.instanceAdminWorkspaceID != uuid.Nil {
+		err := workspaceGet(ctx, r.db, r.instanceAdminWorkspaceID, &ok, `
+		SELECT EXISTS (
+			SELECT 1 FROM workspaces w
+			WHERE w.id = $2 AND w.deleted_at IS NULL
+			  AND (w.owner_id = $1 OR EXISTS (
+				SELECT 1 FROM workspace_members m
+				WHERE m.workspace_id = w.id AND m.user_id = $1 AND m.role IN ('owner', 'admin')))
+		)`, userID, r.instanceAdminWorkspaceID)
+		return ok, err
+	}
 	err := r.db.GetContext(ctx, &ok, `
 		SELECT EXISTS (
 			SELECT 1 FROM workspaces w
 			WHERE w.id = (SELECT o.id FROM (`+instanceOwnerWorkspaceSQL+`) o)
-			  AND (w.owner_id = $1 OR EXISTS (
-				SELECT 1 FROM workspace_members m
-				WHERE m.workspace_id = w.id AND m.user_id = $1 AND m.role IN ('owner', 'admin')))
+			  AND (w.owner_id = $1 OR mesh_workspace_member_role(w.id, $1) IN ('owner', 'admin'))
 		)`, userID)
 	return ok, err
 }
 
 // InstanceAdminTargets returns the instance's owner workspace and the users who
 // administer it (its owner plus members with the owner/admin role): the people
-// an instance-level notice is addressed to. Empty when no workspace exists.
+// an instance-level notice is addressed to. When WithInstanceAdminWorkspaceID
+// is configured, only that live workspace is queried with no fallback; returns
+// empty when missing or deleted.
 func (r *InstanceExtensionSettingRepo) InstanceAdminTargets(ctx context.Context) (workspaceID uuid.UUID, adminIDs []uuid.UUID, err error) {
 	var ws struct {
 		ID      uuid.UUID  `db:"id"`
 		OwnerID *uuid.UUID `db:"owner_id"`
 	}
-	err = r.db.GetContext(ctx, &ws, instanceOwnerWorkspaceSQL)
+	if r.instanceAdminWorkspaceID != uuid.Nil {
+		err = r.db.GetContext(ctx, &ws, `
+			SELECT w.id, w.owner_id FROM workspaces w
+			WHERE w.id = $1 AND w.deleted_at IS NULL`, r.instanceAdminWorkspaceID)
+	} else {
+		err = r.db.GetContext(ctx, &ws, instanceOwnerWorkspaceSQL)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return uuid.Nil, nil, nil
 	}
@@ -192,7 +218,7 @@ func (r *InstanceExtensionSettingRepo) InstanceAdminTargets(ctx context.Context)
 		return uuid.Nil, nil, err
 	}
 	var ids []uuid.UUID
-	if serr := r.db.SelectContext(ctx, &ids, `
+	if serr := workspaceSelect(ctx, r.db, ws.ID, &ids, `
 		SELECT user_id FROM workspace_members
 		WHERE workspace_id = $1 AND role IN ('owner', 'admin') AND user_id IS NOT NULL`, ws.ID); serr != nil {
 		return uuid.Nil, nil, serr

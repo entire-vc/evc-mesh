@@ -633,7 +633,7 @@ once:
 ```
 [bootstrap] ────────────────────────────────────────────────────────
 [bootstrap] First admin created: admin@localhost
-[bootstrap] Generated password:  XaSfco7rmK4jSkhSGZETGM6a
+[bootstrap] Generated password:  <generated-password>
 [bootstrap] This password is shown ONCE and is not stored anywhere.
 ```
 

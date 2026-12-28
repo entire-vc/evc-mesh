@@ -326,6 +326,7 @@ func TestWireStorage_CallsVerifyRoleAndWiresTenantDBOnRepos(t *testing.T) {
 			"NewProjectRepo":  false,
 			"NewTaskRepo":     false,
 			"NewDocumentRepo": false,
+			"NewAgentRepo":    false,
 		}
 	)
 

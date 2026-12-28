@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/entire-vc/evc-mesh/internal/config"
 	"github.com/entire-vc/evc-mesh/internal/domain"
 	mw "github.com/entire-vc/evc-mesh/internal/middleware"
 	"github.com/entire-vc/evc-mesh/internal/repository/postgres"
@@ -216,6 +217,7 @@ func newUploadHTTP(t *testing.T) *uploadHTTP {
 		AttachmentSvc: service.NewDocumentAttachmentService(attachments, docs, f.store),
 		ArtifactSvc:   service.NewArtifactService(artifacts, f.store, postgres.NewActivityLogRepo(db)),
 		TaskBytes:     artifacts, Members: postgres.NewWorkspaceMemberRepo(db),
+		Quota: service.NewQuotaService(postgres.NewQuotaRepo(db), config.QuotaConfig{}),
 	})
 
 	f.e = echo.New()
@@ -328,6 +330,34 @@ func pngFile(size int) []byte {
 		b[i] = byte(i)
 	}
 	return b
+}
+
+func TestUploadSessionDB_ReadOnlyAfterDeclaration(t *testing.T) {
+	f := newUploadHTTP(t)
+	png := pngFile(600)
+	decl := uploadDecl("diagram.png", "image/png", png)
+	artifact, artifactKey := f.declare(t, actorMember, f.taskPath(), decl)
+	attachment, attachmentKey := f.declare(t, actorMember, f.docPath(), decl)
+	f.store.put(artifactKey, png)
+	f.store.put(attachmentKey, png)
+	f.exec(t, `INSERT INTO workspace_quotas (workspace_id, read_only_mode, read_only_reason)
+		VALUES ($1, true, 'trial_expired')`, f.ws)
+
+	for _, id := range []string{artifact, attachment} {
+		code, out := f.confirm(t, actorMember, id)
+		require.Equal(t, http.StatusForbidden, code, "%v", out)
+		assert.Equal(t, "workspace_read_only", out["error_code"])
+		assert.Equal(t, map[string]any{"reason": "trial_expired"}, out["context"])
+	}
+	assert.Zero(t, f.count(t, `SELECT count(*) FROM artifacts WHERE task_id = $1`, f.task))
+	assert.Zero(t, f.count(t, `SELECT count(*) FROM document_attachments WHERE document_id = $1`, f.doc))
+	assert.Zero(t, f.count(t, `SELECT count(*) FROM upload_sessions WHERE workspace_id = $1 AND pending_result_id IS NOT NULL`, f.ws))
+
+	f.exec(t, `UPDATE workspace_quotas SET read_only_mode = false WHERE workspace_id = $1`, f.ws)
+	for _, id := range []string{artifact, attachment} {
+		code, out := f.confirm(t, actorMember, id)
+		require.Equal(t, http.StatusCreated, code, "%v", out)
+	}
 }
 
 func TestUploadSessionDB_DocumentRoundTrip(t *testing.T) {
@@ -591,6 +621,15 @@ func TestUploadSessionDB_ConfirmChecksAccessNow(t *testing.T) {
 
 	code, _ = f.confirm(t, actorAgentOther, pendingArtifact)
 	assert.Equal(t, http.StatusNotFound, code, "the agent's key for another workspace does not reach this upload")
+
+	f.exec(t, `UPDATE project_members SET role='viewer' WHERE project_id=$1 AND agent_id=$2`, f.project, f.agent)
+	for _, id := range []string{pendingArtifact, pendingDoc, doneArtifact} {
+		code, out = f.confirm(t, actorAgent, id)
+		require.Equal(t, http.StatusForbidden, code, "%v", out)
+		require.Contains(t, out["message"], "project viewer is read-only")
+	}
+	assert.Equal(t, 1, f.count(t, `SELECT count(*) FROM artifacts WHERE task_id = $1`, f.task))
+	assert.Equal(t, 0, f.count(t, `SELECT count(*) FROM document_attachments WHERE document_id = $1`, f.doc))
 
 	f.exec(t, `DELETE FROM project_members WHERE project_id = $1 AND agent_id = $2`, f.project, f.agent)
 	code, _ = f.call(t, actorAgent, f.taskPath(), uploadDecl("after.png", "image/png", png))

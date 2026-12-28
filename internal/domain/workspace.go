@@ -2,10 +2,30 @@ package domain
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+// PersonalWorkspaceName formats the starter workspace name within the 100-rune limit.
+func PersonalWorkspaceName(name, email, locale string) string {
+	name = strings.TrimSpace(name)
+	if name == "" || strings.EqualFold(name, email) {
+		if locale == LocaleRU {
+			return "Моё пространство"
+		}
+		return "My Workspace"
+	}
+	title := name + "'s Workspace"
+	if locale == LocaleRU {
+		title = "Пространство — " + name
+	}
+	if runes := []rune(title); len(runes) > 100 {
+		return string(runes[:100])
+	}
+	return title
+}
 
 // Workspace represents a top-level tenant that isolates all data (multi-tenancy).
 type Workspace struct {

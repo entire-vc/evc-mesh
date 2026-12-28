@@ -2668,6 +2668,10 @@ func (m *mockTaskDepRepo) DeleteIfOwned(_ context.Context, _, _ uuid.UUID, _ int
 func (m *mockTaskDepRepo) GetByID(_ context.Context, _ uuid.UUID) (*domain.TaskDependency, error) {
 	return nil, nil
 }
+func (m *mockTaskDepRepo) HasActiveAgentWaiters(_ context.Context, _ uuid.UUID, _ domain.StatusCategory) (bool, error) {
+	return false, nil
+}
+
 func (m *mockTaskDepRepo) ListDependents(_ context.Context, _ uuid.UUID) ([]domain.TaskDependency, error) {
 	return nil, nil
 }

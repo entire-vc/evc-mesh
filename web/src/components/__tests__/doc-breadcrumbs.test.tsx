@@ -124,6 +124,34 @@ describe("DocBreadcrumbs", () => {
     renderCrumbs(leaf, [leaf]);
     expect(crumbs()).toEqual(["Documents", "ADR-004 Document storage"]);
   });
+
+  it("collapses intermediate ancestors and hides duplicate current title on mobile", () => {
+    renderCrumbs(leaf);
+    const nav = screen.getByRole("navigation", { name: "Breadcrumb" });
+    const list = nav.querySelector("ol")!;
+    expect(list.className).toContain("flex-nowrap");
+    expect(list.className).toContain("md:flex-wrap");
+
+    const ellipsis = screen.getByTestId("doc-breadcrumbs-ellipsis");
+    expect(ellipsis.className).toContain("md:hidden");
+
+    const intermediateLi = screen.getByRole("button", { name: "Engineering" }).closest("li")!;
+    expect(intermediateLi.className).toContain("hidden");
+    expect(intermediateLi.className).toContain("md:flex");
+
+    const parentLi = screen.getByRole("button", { name: "Decisions" }).closest("li")!;
+    expect(parentLi.className).toContain("flex");
+    expect(parentLi.className).not.toContain("hidden");
+
+    const currentLi = screen.getByText("ADR-004 Document storage").closest("li")!;
+    expect(currentLi.className).toContain("hidden");
+    expect(currentLi.className).toContain("md:block");
+  });
+
+  it("omits the mobile ellipsis when there are fewer than two ancestors", () => {
+    renderCrumbs(mid);
+    expect(screen.queryByTestId("doc-breadcrumbs-ellipsis")).toBeNull();
+  });
 });
 
 describe("buildDocPath", () => {

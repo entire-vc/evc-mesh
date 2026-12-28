@@ -57,6 +57,7 @@ export interface User {
   username?: string;
   avatar_url: string;
   is_active: boolean;
+  is_instance_admin?: boolean;
   locale?: string;
   locale_set_explicitly?: boolean;
   created_at: string;
@@ -540,8 +541,19 @@ export interface RefreshResponse {
   tokens: TokenPair;
 }
 
+export interface SSOProvider {
+  id: string;
+  name: string;
+  login_url: string;
+}
+
 export interface AuthConfig {
   registration_enabled: boolean;
+  password_auth_enabled?: boolean;
+  allow_workspace_create?: boolean;
+  allow_workspace_delete?: boolean;
+  default_locale?: string;
+  sso_providers?: SSOProvider[];
 }
 
 export interface PaginatedResponse<T> {
@@ -1067,6 +1079,7 @@ export interface ApiError {
   error_code?: string;
   details?: Record<string, string>;
   validation?: Record<string, string>;
+  context?: Record<string, unknown>;
 }
 
 // WebSocket / EventBus types

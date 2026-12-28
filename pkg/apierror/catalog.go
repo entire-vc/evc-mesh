@@ -5,18 +5,24 @@ package apierror
 // English message; clients translate by code and fall back to the message for
 // a code they do not know.
 const (
-	CodeBadRequest           = "bad_request"
-	CodeValidationFailed     = "validation_failed"
-	CodeUnauthorized         = "unauthorized"
-	CodeForbidden            = "forbidden"
-	CodeNotFound             = "not_found"
-	CodeConflict             = "conflict"
-	CodeRateLimited          = "rate_limited"
-	CodeServiceUnavailable   = "service_unavailable"
-	CodeInternalError        = "internal_error"
-	CodeTaskStatusDefault    = "task_status_default"
-	CodeTaskStatusInUse      = "task_status_in_use"
-	CodeTaskStatusReferenced = "task_status_referenced"
+	CodeBadRequest                    = "bad_request"
+	CodeValidationFailed              = "validation_failed"
+	CodeUnauthorized                  = "unauthorized"
+	CodeForbidden                     = "forbidden"
+	CodeNotFound                      = "not_found"
+	CodeConflict                      = "conflict"
+	CodeRateLimited                   = "rate_limited"
+	CodeServiceUnavailable            = "service_unavailable"
+	CodeInternalError                 = "internal_error"
+	CodeUserAssigneeRequiresHumanGate = "user_assignee_requires_human_gate"
+	CodeTaskStatusDefault             = "task_status_default"
+	CodeTaskStatusInUse               = "task_status_in_use"
+	CodeTaskStatusReferenced          = "task_status_referenced"
+	CodePaymentRequired               = "payment_required"
+	CodeQuotaExceeded                 = "quota_exceeded"
+	CodeWorkspaceCreationDisabled     = "workspace_creation_disabled"
+	CodeWorkspaceDeletionDisabled     = "workspace_deletion_disabled"
+	CodeWorkspaceReadOnly             = "workspace_read_only"
 )
 
 // Entry is one catalog row: the code and its text in every supported language.
@@ -62,6 +68,7 @@ var Catalog = []Entry{
 	{"dod_gate_blocked", "The definition of done is not met yet.", "Критерии готовности ещё не выполнены."},
 	{"triage_entry_requires_human_gate", "A task can enter triage only with a question for a person.", "В triage задача попадает только с вопросом к человеку."},
 	{"park_requires_wakeup", "A parked task needs a wake-up condition.", "Для отложенной задачи нужно условие пробуждения."},
+	{CodeUserAssigneeRequiresHumanGate, "Use set_human_gate before assigning an active task to a user, assign an agent, or use backlog.", "Поставьте human gate через set_human_gate перед назначением активной задачи на пользователя, назначьте агента или используйте backlog."},
 	{"human_gate_frozen", "This task is waiting for a person's decision and cannot be changed now.", "Задача ждёт решения человека, сейчас её нельзя менять."},
 	{"task_shipped", "The task is marked as shipped. Reopen it before moving it.", "Задача помечена как выпущенная. Сначала откройте её заново."},
 	{"ambiguous_quote", "The quoted text matches several places. Quote a longer fragment.", "Цитата встречается в нескольких местах. Выделите фрагмент подлиннее."},
@@ -96,6 +103,11 @@ var Catalog = []Entry{
 	{"dashboard_not_hideable", "Only a shared dashboard can be hidden.", "Скрыть можно только общий дашборд."},
 	{"layout_invalid", "The dashboard layout is not valid.", "Раскладка дашборда некорректна."},
 	{"not_default_dashboard", "Only the default dashboard can be reset.", "Сбросить можно только дашборд по умолчанию."},
+	{CodePaymentRequired, "Payment is required to continue.", "Для продолжения требуется оплата."},
+	{CodeQuotaExceeded, "Workspace quota exceeded. Upgrade your plan to add more resources.", "Превышена квота рабочего пространства. Перейдите на более высокий тариф, чтобы добавить ресурсы."},
+	{CodeWorkspaceCreationDisabled, "Creating new workspaces is disabled on this instance.", "Создание новых рабочих пространств отключено на этом сервере."},
+	{CodeWorkspaceDeletionDisabled, "Deleting workspaces is disabled on this instance.", "Удаление рабочих пространств отключено на этом сервере."},
+	{CodeWorkspaceReadOnly, "This workspace is currently in read-only mode.", "Это рабочее пространство сейчас находится в режиме только для чтения."},
 }
 
 // Lookup returns the text of code in locale ("ru" or anything else for

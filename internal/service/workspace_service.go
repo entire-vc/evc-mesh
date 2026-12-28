@@ -22,6 +22,12 @@ type workspaceService struct {
 	workspaceRepo       repository.WorkspaceRepository
 	workspaceMemberRepo repository.WorkspaceMemberRepository
 	activityRepo        repository.ActivityLogRepository
+	quotaSvc            QuotaService
+}
+
+// SetQuotaService wires optional quota enforcement into workspace creation and deletion.
+func (s *workspaceService) SetQuotaService(q QuotaService) {
+	s.quotaSvc = q
 }
 
 // NewWorkspaceService returns a new WorkspaceService backed by the given repositories.
@@ -81,7 +87,13 @@ func (s *workspaceService) Create(ctx context.Context, workspace *domain.Workspa
 	workspace.CreatedAt = now
 	workspace.UpdatedAt = now
 
-	if err := s.workspaceRepo.Create(ctx, workspace); err != nil {
+	if s.quotaSvc != nil {
+		if err := s.quotaSvc.WithCreateWorkspaceQuota(ctx, workspace.OwnerID, func(txCtx context.Context) error {
+			return s.workspaceRepo.Create(txCtx, workspace)
+		}); err != nil {
+			return err
+		}
+	} else if err := s.workspaceRepo.Create(ctx, workspace); err != nil {
 		return err
 	}
 
@@ -145,6 +157,11 @@ func (s *workspaceService) Update(ctx context.Context, workspace *domain.Workspa
 
 // Delete removes a workspace after verifying it exists.
 func (s *workspaceService) Delete(ctx context.Context, id uuid.UUID) error {
+	if s.quotaSvc != nil {
+		if err := s.quotaSvc.CheckWorkspaceDelete(ctx); err != nil {
+			return err
+		}
+	}
 	existing, err := s.workspaceRepo.GetByID(ctx, id)
 	if err != nil {
 		return err

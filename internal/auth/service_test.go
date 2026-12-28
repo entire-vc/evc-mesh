@@ -1383,3 +1383,19 @@ func TestRefreshTokens_LostConditionalRevokeWithoutRevokedAtLogsAndSweeps(t *tes
 	assert.Contains(t, logs, "reason=lost_conditional_revoke")
 	assert.Contains(t, logs, "grace=false")
 }
+
+func TestRegister_DefaultLocale(t *testing.T) {
+	svc, users, _, workspaces, _ := newTestService()
+	WithDefaultLocale("ru")(svc)
+	ctx := t.Context()
+	user, _, err := svc.Register(ctx, "test@example.com", "StrongP4ss", "Алексей")
+	require.NoError(t, err)
+	stored, err := users.GetByID(ctx, user.ID)
+	require.NoError(t, err)
+	require.Equal(t, "ru", stored.Locale)
+	require.False(t, stored.LocaleSetExplicitly)
+	list, err := workspaces.ListByOwner(ctx, user.ID)
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	require.Equal(t, "Пространство — Алексей", list[0].Name)
+}

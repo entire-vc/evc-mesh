@@ -1107,6 +1107,10 @@
     "notifications": {
       "title": "Уведомления",
       "description": "Что и где вы получаете: в приложении, по почте, в Telegram, push в браузере."
+    },
+    "portal": {
+      "defaultTitle": "Личный кабинет",
+      "defaultCta": "Перейти"
     }
   },
   "themes": {

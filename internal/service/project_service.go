@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
+	"github.com/entire-vc/evc-mesh/internal/extensions"
 	"github.com/entire-vc/evc-mesh/internal/repository"
 	"github.com/entire-vc/evc-mesh/pkg/actorctx"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
@@ -41,7 +42,13 @@ type projectService struct {
 	projectMemberRepo repository.ProjectMemberRepository
 	autoTransRuleRepo repository.AutoTransitionRuleRepository
 	// events receives project.created / project.updated; nil = not dispatched.
-	events PublicEventDispatcher
+	events   PublicEventDispatcher
+	quotaSvc QuotaService
+}
+
+// SetQuotaService wires optional quota enforcement into project creation and unarchiving.
+func (s *projectService) SetQuotaService(q QuotaService) {
+	s.quotaSvc = q
 }
 
 // PublicEventDispatcher fans a public extension event out to the workspace's
@@ -123,68 +130,29 @@ func (s *projectService) Create(ctx context.Context, project *domain.Project) er
 	project.CreatedAt = now
 	project.UpdatedAt = now
 
-	if err := s.projectRepo.Create(ctx, project); err != nil {
+	create := func(txCtx context.Context) error {
+		if err := s.projectRepo.Create(txCtx, project); err != nil {
+			return err
+		}
+		return s.createDefaultWorkflow(txCtx, project.ID, now)
+	}
+	var err error
+	switch {
+	case s.quotaSvc != nil:
+		err = s.quotaSvc.WithCreateProjectQuota(ctx, project.WorkspaceID, project.IsArchived, create)
+	default:
+		if txRepo, ok := s.projectRepo.(repository.ProjectCreateTransactor); ok {
+			err = txRepo.RunProjectCreate(ctx, project.WorkspaceID, create)
+		} else {
+			err = create(ctx)
+		}
+	}
+	if err != nil {
 		return err
 	}
 
-	// Create default task statuses for the new project.
-	for _, ds := range defaultStatuses {
-		status := &domain.TaskStatus{
-			ID:        uuid.New(),
-			ProjectID: project.ID,
-			Name:      ds.Name,
-			Slug:      ds.Slug,
-			Color:     ds.Color,
-			Category:  ds.Category,
-			IsDefault: ds.IsDefault,
-			Position:  ds.Position,
-		}
-		if err := s.statusRepo.Create(ctx, status); err != nil {
-			return err
-		}
-	}
-
-	// Create default auto-transition rules for the new project.
-	if s.autoTransRuleRepo != nil {
-		statuses, _ := s.statusRepo.ListByProject(ctx, project.ID)
-		var reviewOrDoneID, todoID uuid.UUID
-		for _, st := range statuses {
-			if reviewOrDoneID == uuid.Nil && (st.Category == domain.StatusCategoryReview || st.Category == domain.StatusCategoryDone) {
-				reviewOrDoneID = st.ID
-			}
-			if todoID == uuid.Nil && st.Category == domain.StatusCategoryTodo {
-				todoID = st.ID
-			}
-		}
-		ruleNow := time.Now()
-		if reviewOrDoneID != uuid.Nil {
-			if err := s.autoTransRuleRepo.Create(ctx, &domain.AutoTransitionRule{
-				ID:             uuid.New(),
-				ProjectID:      project.ID,
-				Trigger:        domain.TriggerAllSubtasksDone,
-				TargetStatusID: reviewOrDoneID,
-				IsEnabled:      true,
-				CreatedAt:      ruleNow,
-				UpdatedAt:      ruleNow,
-			}); err != nil {
-				slog.Warn("project: failed to create default all_subtasks_done rule", "project_id", project.ID, "error", err)
-			}
-		}
-		if todoID != uuid.Nil {
-			if err := s.autoTransRuleRepo.Create(ctx, &domain.AutoTransitionRule{
-				ID:             uuid.New(),
-				ProjectID:      project.ID,
-				Trigger:        domain.TriggerBlockingDepResolved,
-				TargetStatusID: todoID,
-				IsEnabled:      true,
-				CreatedAt:      ruleNow,
-				UpdatedAt:      ruleNow,
-			}); err != nil {
-				slog.Warn("project: failed to create default blocking_dep_resolved rule", "project_id", project.ID, "error", err)
-			}
-		}
-	}
-
+	// Creator membership remains best effort after the workflow commits.
+	ctx = repository.WithWorkspaceID(ctx, project.WorkspaceID)
 	// Auto-add the creator as a project member with admin role.
 	if s.projectMemberRepo != nil {
 		actorID, actorType := actorctx.FromContext(ctx)
@@ -206,11 +174,61 @@ func (s *projectService) Create(ctx context.Context, project *domain.Project) er
 			if err := s.projectMemberRepo.Create(ctx, member); err != nil {
 				slog.Warn("project: failed to auto-add creator to project_members", "project_id", project.ID, "error", err)
 				// Non-fatal: project is created, membership can be added manually.
+			} else if member.UserID != nil {
+				publishProjectMemberEvent(ctx, s.events, extensions.EventProjectMemberAdded, project.WorkspaceID, project.ID, *member.UserID, member.Role)
 			}
 		}
 	}
 
 	s.publish(ctx, "project.created", project)
+	return nil
+}
+
+func (s *projectService) createDefaultWorkflow(ctx context.Context, projectID uuid.UUID, now time.Time) error {
+	var reviewID, todoID uuid.UUID
+	for _, ds := range defaultStatuses {
+		status := &domain.TaskStatus{
+			ID:        uuid.New(),
+			ProjectID: projectID,
+			Name:      ds.Name,
+			Slug:      ds.Slug,
+			Color:     ds.Color,
+			Category:  ds.Category,
+			IsDefault: ds.IsDefault,
+			Position:  ds.Position,
+		}
+		if err := s.statusRepo.Create(ctx, status); err != nil {
+			return err
+		}
+		switch status.Category {
+		case domain.StatusCategoryReview:
+			reviewID = status.ID
+		case domain.StatusCategoryTodo:
+			todoID = status.ID
+		}
+	}
+	if s.autoTransRuleRepo == nil {
+		return nil
+	}
+	for _, rule := range []struct {
+		trigger domain.AutoTransitionTrigger
+		target  uuid.UUID
+	}{
+		{domain.TriggerAllSubtasksDone, reviewID},
+		{domain.TriggerBlockingDepResolved, todoID},
+	} {
+		if err := s.autoTransRuleRepo.Create(ctx, &domain.AutoTransitionRule{
+			ID:             uuid.New(),
+			ProjectID:      projectID,
+			Trigger:        rule.trigger,
+			TargetStatusID: rule.target,
+			IsEnabled:      true,
+			CreatedAt:      now,
+			UpdatedAt:      now,
+		}); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -273,11 +291,46 @@ func (s *projectService) Unarchive(ctx context.Context, id uuid.UUID) error {
 		return apierror.NotFound("Project")
 	}
 
-	project.IsArchived = false
-	project.UpdatedAt = timeNow()
-	if err := s.projectRepo.Update(ctx, project); err != nil {
-		return err
+	var updated domain.Project
+	if s.quotaSvc != nil {
+		needUpdate := false
+		if err := s.quotaSvc.WithUnarchiveProjectQuotaIf(ctx, project.WorkspaceID, func(txCtx context.Context) (bool, error) {
+			// Re-read is_archived inside the workspace lock to eliminate TOCTOU.
+			fresh, getErr := s.projectRepo.GetByID(txCtx, id)
+			if getErr != nil {
+				return false, getErr
+			}
+			if fresh == nil {
+				return false, apierror.NotFound("Project")
+			}
+			updated = *fresh
+			if !fresh.IsArchived {
+				return false, nil
+			}
+			needUpdate = true
+			updated.IsArchived = false
+			updated.UpdatedAt = timeNow()
+			return true, nil
+		}, func(txCtx context.Context) error {
+			if !needUpdate {
+				return nil
+			}
+			return s.projectRepo.Update(txCtx, &updated)
+		}); err != nil {
+			return err
+		}
+		if !needUpdate {
+			return nil
+		}
+	} else {
+		updated = *project
+		updated.IsArchived = false
+		updated.UpdatedAt = timeNow()
+		if err := s.projectRepo.Update(ctx, &updated); err != nil {
+			return err
+		}
 	}
+	*project = updated
 	s.publish(ctx, "project.updated", project)
 	return nil
 }

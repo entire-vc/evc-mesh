@@ -121,8 +121,10 @@ func (h *SecretHandler) Create(c echo.Context) error {
 	}
 
 	// The route guard checked the workspace, not a project named in the body.
-	if req.ProjectID != nil && !middleware.MayAccessProject(c, *req.ProjectID) {
-		return c.JSON(http.StatusNotFound, apierror.NotFound("Project"))
+	if req.ProjectID != nil {
+		if denied := middleware.CheckProjectWrite(c, *req.ProjectID, apierror.NotFound("Project")); denied != nil {
+			return c.JSON(denied.Code, denied)
+		}
 	}
 
 	actorID, actorType := actorctx.FromContext(c.Request().Context())

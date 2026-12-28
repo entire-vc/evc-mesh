@@ -103,7 +103,7 @@ func (r *ExtensionProjectScopeRepo) SetProjectScope(ctx context.Context, workspa
 // person. Ordered by project name. It backs scope "project" dashboard widgets.
 func (r *ExtensionProjectScopeRepo) WidgetProjects(ctx context.Context, workspaceID uuid.UUID, extensionID string, userID uuid.UUID) ([]uuid.UUID, error) {
 	ids := []uuid.UUID{}
-	err := r.db.SelectContext(ctx, &ids, `
+	err := workspaceSelect(ctx, r.db, workspaceID, &ids, `
 		SELECT p.id FROM projects p
 		 WHERE p.workspace_id = $1
 		   AND p.deleted_at IS NULL

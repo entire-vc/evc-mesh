@@ -79,14 +79,14 @@ func TestDBAuthorizer_UserIsWorkspaceMember(t *testing.T) {
 
 	wsID := uuid.New()
 	member := uuid.New()
-	mock.ExpectQuery(`SELECT wm\.role FROM workspace_members wm\s+JOIN workspaces w ON w\.id = wm\.workspace_id\s+WHERE wm\.workspace_id = \$1 AND wm\.user_id = \$2 AND w\.deleted_at IS NULL`).
+	mock.ExpectQuery(`SELECT m.role FROM workspaces w\s+CROSS JOIN LATERAL mesh_workspace_member_role\(w.id, \$2\) AS m\(role\)\s+WHERE w.id = \$1 AND w.deleted_at IS NULL AND m.role IS NOT NULL`).
 		WithArgs(wsID, member).
 		WillReturnRows(sqlmock.NewRows([]string{"role"}).AddRow("member"))
 	assert.True(t, authz.UserIsWorkspaceMember(context.Background(), wsID, member))
 
 	// A stranger: no membership row, and not the owner either.
 	stranger := uuid.New()
-	mock.ExpectQuery(`SELECT wm\.role FROM workspace_members wm\s+JOIN workspaces w ON w\.id = wm\.workspace_id\s+WHERE wm\.workspace_id = \$1 AND wm\.user_id = \$2 AND w\.deleted_at IS NULL`).
+	mock.ExpectQuery(`SELECT m.role FROM workspaces w\s+CROSS JOIN LATERAL mesh_workspace_member_role\(w.id, \$2\) AS m\(role\)\s+WHERE w.id = \$1 AND w.deleted_at IS NULL AND m.role IS NOT NULL`).
 		WithArgs(wsID, stranger).
 		WillReturnError(errors.New("no rows"))
 	mock.ExpectQuery("SELECT owner_id FROM workspaces").

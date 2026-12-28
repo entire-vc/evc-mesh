@@ -245,13 +245,11 @@ func (r *DeviceAuthRepo) ListUserWorkspaces(ctx context.Context, userID uuid.UUI
 		SELECT w.id, w.name, w.slug,
 		       CASE
 		           WHEN w.owner_id = $1 THEN 'owner'
-		           ELSE wm.role
+		           ELSE mesh_workspace_member_role(w.id, $1)
 		       END AS role
 		  FROM workspaces w
-		  LEFT JOIN workspace_members wm
-		    ON wm.workspace_id = w.id AND wm.user_id = $1
 		 WHERE w.deleted_at IS NULL
-		   AND (w.owner_id = $1 OR (wm.user_id IS NOT NULL AND wm.role IS NOT NULL))
+		   AND (w.owner_id = $1 OR mesh_workspace_member_role(w.id, $1) IS NOT NULL)
 		 ORDER BY w.created_at ASC, w.id ASC`,
 		userID,
 	)

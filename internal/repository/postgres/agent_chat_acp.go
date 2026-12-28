@@ -59,7 +59,7 @@ func (r *AgentChatRepo) ACPChatHistory(ctx context.Context, ws, project, user, t
 // is open. It doesn't retain the bearer or update last_used_at on every chunk.
 func (r *AgentChatRepo) CheckACPToken(ctx context.Context, ws, user, token uuid.UUID) error {
 	var active bool
-	err := r.db.GetContext(ctx, &active, `SELECT EXISTS (
+	err := workspaceGet(ctx, r.db, ws, &active, `SELECT EXISTS (
 		SELECT 1 FROM user_api_tokens pat
 		JOIN users u ON u.id = pat.user_id
 		JOIN workspaces w ON w.id = pat.workspace_id AND w.deleted_at IS NULL

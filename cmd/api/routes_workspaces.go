@@ -9,6 +9,7 @@ func registerWorkspaceRoutes(deps *apiDeps) {
 	workspaceMemberRepo := deps.workspaceMemberRepo
 	workspaceExportHandler := deps.workspaceExportHandler
 	workspaceHandler := deps.workspaceHandler
+	quotaHandler := deps.quotaHandler
 	runtimeHandler := deps.runtimeHandler
 	runnerPrivateAdmissionHandler := deps.runnerPrivateAdmissionHandler
 	workspaceMemberHandler := deps.workspaceMemberHandler
@@ -23,6 +24,10 @@ func registerWorkspaceRoutes(deps *apiDeps) {
 	api.GET("/workspaces", workspaceHandler.List)
 	api.POST("/workspaces", workspaceHandler.Create)
 	api.GET("/workspaces/:ws_id", workspaceHandler.GetByID)
+	api.GET("/workspaces/:ws_id/limits", quotaHandler.GetWorkspaceLimits)
+	adminGroup := deps.v1.Group("/admin", quotaHandler.AdminAuth())
+	adminGroup.GET("/workspaces", quotaHandler.ListAdminWorkspaces)
+	adminGroup.PUT("/workspaces/:ws_id/limits", quotaHandler.UpdateAdminWorkspaceLimits)
 	// Update carries the workspace slug, and changing a slug rewrites every
 	// /w/<slug>/... URL the team has bookmarked or pasted into a doc. Same bar as
 	// DELETE and icon upload: owner/admin, not any member who happens to be in.

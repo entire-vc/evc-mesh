@@ -230,7 +230,13 @@ type documentService struct {
 
 	// indexer feeds the recall index over documents. Nil, or a
 	// DOC_INDEX_WRITE-off indexer, makes every hook a no-op.
-	indexer *DocumentIndexer
+	indexer  *DocumentIndexer
+	quotaSvc QuotaService
+}
+
+// SetQuotaService wires optional quota enforcement into document creation.
+func (s *documentService) SetQuotaService(q QuotaService) {
+	s.quotaSvc = q
 }
 
 // DocumentServiceOption configures optional collaborators.
@@ -396,6 +402,12 @@ func (s *documentService) Create(ctx context.Context, input CreateDocumentInput)
 		slug = "doc-" + id.String()[:8]
 	}
 
+	if s.quotaSvc != nil {
+		if preErr := s.quotaSvc.CheckDocQuotaPrecheck(ctx, project.WorkspaceID); preErr != nil {
+			return nil, preErr
+		}
+	}
+
 	storageKey := documentStorageKey(input.ProjectID, id)
 	if err = s.storage.Upload(ctx, storageKey, strings.NewReader(input.Body), int64(len(input.Body)), documentContentType); err != nil {
 		return nil, apierror.InternalError("failed to upload document body to storage")
@@ -427,7 +439,14 @@ func (s *documentService) Create(ctx context.Context, input CreateDocumentInput)
 		Body:          input.Body,
 	}
 
-	if err = s.documentRepo.Create(ctx, doc); err != nil {
+	if s.quotaSvc != nil {
+		err = s.quotaSvc.WithCreateDocQuota(ctx, project.WorkspaceID, func(txCtx context.Context) error {
+			return s.documentRepo.Create(txCtx, doc)
+		})
+	} else {
+		err = s.documentRepo.Create(ctx, doc)
+	}
+	if err != nil {
 		// Best-effort cleanup: the row is what makes the object reachable, so an
 		// object with no row is unreferenced garbage.
 		_ = s.storage.Delete(ctx, storageKey)

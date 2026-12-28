@@ -252,13 +252,13 @@ func ResolveUsageStep(step string, from, to time.Time) string {
 func usageUserMemberPredicate(a *sqlArgs, q UsageQuery, wsCol string) string {
 	actor := a.add(q.Viewer.ActorID)
 	return fmt.Sprintf(`EXISTS (SELECT 1 FROM workspaces uow WHERE uow.id = %s AND uow.deleted_at IS NULL
-		AND (uow.owner_id = %s OR EXISTS (SELECT 1 FROM workspace_members uwm WHERE uwm.workspace_id = uow.id AND uwm.user_id = %s)))`, wsCol, actor, actor)
+		AND (uow.owner_id = %s OR mesh_workspace_member_role(uow.id, %s) IS NOT NULL))`, wsCol, actor, actor)
 }
 
 func usageUserAdminPredicate(a *sqlArgs, q UsageQuery, wsCol string) string {
 	actor := a.add(q.Viewer.ActorID)
 	return fmt.Sprintf(`EXISTS (SELECT 1 FROM workspaces uow WHERE uow.id = %s AND uow.deleted_at IS NULL
-		AND (uow.owner_id = %s OR EXISTS (SELECT 1 FROM workspace_members uwm WHERE uwm.workspace_id = uow.id AND uwm.user_id = %s AND uwm.role IN ('owner','admin'))))`, wsCol, actor, actor)
+		AND (uow.owner_id = %s OR mesh_workspace_member_role(uow.id, %s) IN ('owner','admin')))`, wsCol, actor, actor)
 }
 
 // usageUserAccess applies workspace membership and that workspace's own role;

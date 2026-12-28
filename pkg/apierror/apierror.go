@@ -39,6 +39,8 @@ func codeForStatus(status int) string {
 		return CodeBadRequest
 	case http.StatusUnauthorized:
 		return CodeUnauthorized
+	case http.StatusPaymentRequired:
+		return CodePaymentRequired
 	case http.StatusForbidden:
 		return CodeForbidden
 	case http.StatusNotFound:
@@ -107,6 +109,62 @@ func Forbidden(message string) *Error {
 // ForbiddenWithDetails creates a 403 error with details.
 func ForbiddenWithDetails(message, details string) *Error {
 	return &Error{Code: http.StatusForbidden, ErrorCode: CodeForbidden, Message: message, Details: details}
+}
+
+// PaymentRequired creates a 402 error.
+func PaymentRequired(message string) *Error {
+	if message == "" {
+		message = "Payment required"
+	}
+	return &Error{Code: http.StatusPaymentRequired, ErrorCode: CodePaymentRequired, Message: message}
+}
+
+// QuotaExceeded creates a 402 error with structured quota context.
+func QuotaExceeded(resource string, current, limit int64, planID, upgradeURL string) *Error {
+	return &Error{
+		Code:      http.StatusPaymentRequired,
+		ErrorCode: CodeQuotaExceeded,
+		Message:   fmt.Sprintf("quota exceeded for %s (%d/%d)", resource, current, limit),
+		Context: map[string]any{
+			"resource":    resource,
+			"current":     current,
+			"limit":       limit,
+			"plan_id":     planID,
+			"upgrade_url": upgradeURL,
+		},
+	}
+}
+
+// WorkspaceCreationDisabled creates a 403 error when self-service workspace creation is disabled.
+func WorkspaceCreationDisabled() *Error {
+	return &Error{
+		Code:      http.StatusForbidden,
+		ErrorCode: CodeWorkspaceCreationDisabled,
+		Message:   "workspace creation is disabled on this instance",
+	}
+}
+
+// WorkspaceDeletionDisabled creates a 403 error when self-service workspace deletion is disabled.
+func WorkspaceDeletionDisabled() *Error {
+	return &Error{
+		Code:      http.StatusForbidden,
+		ErrorCode: CodeWorkspaceDeletionDisabled,
+		Message:   "workspace deletion is disabled on this instance",
+	}
+}
+
+// WorkspaceReadOnly creates a 403 error when a workspace is in read-only mode.
+func WorkspaceReadOnly(reason string) *Error {
+	var ctx map[string]any
+	if reason != "" {
+		ctx = map[string]any{"reason": reason}
+	}
+	return &Error{
+		Code:      http.StatusForbidden,
+		ErrorCode: CodeWorkspaceReadOnly,
+		Message:   "workspace is in read-only mode",
+		Context:   ctx,
+	}
 }
 
 // NotFound creates a 404 error.

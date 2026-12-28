@@ -317,10 +317,17 @@ func (r *TaskDependencyRepo) Exists(ctx context.Context, taskID, dependsOnTaskID
 //
 // Both endpoints must sit in the same workspace and in live projects, the
 // scoping the dependency graph applies to legacy cross-tenant rows
-// (wsEdgesCTE); the blocker side (b, bp) is joined only for that check.
+// (wsEdgesCTE). Release is evaluated against the current blocker status.
 func (r *TaskDependencyRepo) HasOpenBlockedDependents(ctx context.Context, blockerID uuid.UUID) (bool, error) {
-	q := `
-		SELECT EXISTS (
+	var open bool
+	if err := r.db.GetContext(ctx, &open, `SELECT EXISTS (`+openBlockedDependentsSQL("bs.category")+`)`, blockerID); err != nil {
+		return false, err
+	}
+	return open, nil
+}
+
+func openBlockedDependentsSQL(blockerCategory string) string {
+	return `
 		    SELECT 1
 		    FROM task_dependencies d
 		    JOIN tasks dep          ON dep.id = d.task_id
@@ -331,18 +338,31 @@ func (r *TaskDependencyRepo) HasOpenBlockedDependents(ctx context.Context, block
 		    JOIN projects bp        ON bp.id = b.project_id
 		    WHERE d.depends_on_task_id = $1
 		      AND d.dependency_type = 'blocks'
-		      AND NOT ` + domain.DependencyReleasedSQL("d", "b", "bs.category") + `
+		      AND NOT ` + domain.DependencyReleasedSQL("d", "b", blockerCategory) + `
 		      AND dep.deleted_at IS NULL
 		      AND s.category NOT IN ('done', 'cancelled')
 		      AND dp.workspace_id = bp.workspace_id
 		      AND dp.deleted_at IS NULL
-		      AND bp.deleted_at IS NULL
+		      AND bp.deleted_at IS NULL`
+}
+
+func (r *TaskDependencyRepo) HasActiveAgentWaiters(ctx context.Context, targetID uuid.UUID, targetCategory domain.StatusCategory) (bool, error) {
+	q := `SELECT EXISTS (` + openBlockedDependentsSQL("$2::text") + `
+		    AND dep.assignee_type = 'agent'
+		) OR EXISTS (
+		    SELECT 1
+		    FROM task_waits tw
+		    JOIN tasks waiting ON waiting.id = tw.task_id
+		    JOIN task_statuses ws ON ws.id = waiting.status_id
+		    JOIN projects wp ON wp.id = waiting.project_id
+		    WHERE tw.target_task_id = $1 AND tw.resolved_at IS NULL
+		      AND waiting.assignee_type = 'agent' AND waiting.assignee_id = tw.agent_id
+		      AND waiting.deleted_at IS NULL AND wp.deleted_at IS NULL
+		      AND ws.category NOT IN ('done', 'cancelled')
 		)`
-	var open bool
-	if err := r.db.GetContext(ctx, &open, q, blockerID); err != nil {
-		return false, err
-	}
-	return open, nil
+	var active bool
+	err := r.db.GetContext(ctx, &active, q, targetID, targetCategory)
+	return active, err
 }
 
 // DeployedTasks implements repository.TaskDependencyRepository. It is the batch

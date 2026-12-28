@@ -240,9 +240,11 @@ func (h *ArtifactHandler) uploadMultipart(c echo.Context, taskID uuid.UUID) erro
 	}
 
 	uploadedBy, uploadedByType := uploaderFromContext(c)
+	wsID, _ := mw.GetWorkspaceID(c)
 
 	input := service.UploadArtifactInput{
 		TaskID:         taskID,
+		WorkspaceID:    wsID,
 		Name:           name,
 		ArtifactType:   normalizeArtifactType(artifactType),
 		MimeType:       inferMimeType(form.mimeType, form.filename),
@@ -328,9 +330,11 @@ func (h *ArtifactHandler) uploadJSON(c echo.Context, taskID uuid.UUID) error {
 	}
 
 	uploadedBy, uploadedByType := uploaderFromContext(c)
+	wsID, _ := mw.GetWorkspaceID(c)
 
 	input := service.UploadArtifactInput{
 		TaskID:         taskID,
+		WorkspaceID:    wsID,
 		Name:           body.Name,
 		ArtifactType:   normalizeArtifactType(body.ArtifactType),
 		MimeType:       inferMimeType(mimeType, body.Name),

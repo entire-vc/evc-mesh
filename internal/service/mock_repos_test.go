@@ -1277,6 +1277,10 @@ func (m *MockTaskDependencyRepository) ListByTask(_ context.Context, taskID uuid
 	return result, nil
 }
 
+func (m *MockTaskDependencyRepository) HasActiveAgentWaiters(_ context.Context, _ uuid.UUID, _ domain.StatusCategory) (bool, error) {
+	return false, nil
+}
+
 func (m *MockTaskDependencyRepository) ListDependents(_ context.Context, taskID uuid.UUID) ([]domain.TaskDependency, error) {
 	if m.errToReturn != nil {
 		return nil, m.errToReturn
@@ -3316,11 +3320,27 @@ func (m *MockProjectMemberRepository) List(_ context.Context, projectID uuid.UUI
 	return out, nil
 }
 
-func (m *MockProjectMemberRepository) UpdateRole(_ context.Context, _, _ uuid.UUID, _ string) error {
+func (m *MockProjectMemberRepository) UpdateRole(_ context.Context, projectID, userID uuid.UUID, role string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, pm := range m.members {
+		if pm.ProjectID == projectID && pm.UserID != nil && *pm.UserID == userID {
+			pm.Role = role
+			break
+		}
+	}
 	return nil
 }
 
-func (m *MockProjectMemberRepository) Delete(_ context.Context, _, _ uuid.UUID) error {
+func (m *MockProjectMemberRepository) Delete(_ context.Context, projectID, userID uuid.UUID) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, pm := range m.members {
+		if pm.ProjectID == projectID && pm.UserID != nil && *pm.UserID == userID {
+			m.members = append(m.members[:i], m.members[i+1:]...)
+			break
+		}
+	}
 	return nil
 }
 
@@ -3330,8 +3350,8 @@ func (m *MockProjectMemberRepository) DeleteAgent(_ context.Context, _, _ uuid.U
 	return m.deleteAgentErr
 }
 
-func (m *MockProjectMemberRepository) DeleteByWorkspaceAndUser(_ context.Context, _, _ uuid.UUID) error {
-	return nil
+func (m *MockProjectMemberRepository) DeleteByWorkspaceAndUser(_ context.Context, _, _ uuid.UUID) ([]domain.ProjectMember, error) {
+	return nil, nil
 }
 
 // ListByWorkspaceAndUser filters by userID only — this in-memory stand-in

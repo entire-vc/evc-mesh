@@ -62,7 +62,8 @@
               "task.created", "task.updated", "task.moved", "task.assigned", "task.completed", "task.gate.decided",
               "comment.created", "artifact.uploaded", "doc.updated",
               "project.created", "project.updated",
-              "workspace.member.added", "workspace.member.removed",
+              "project.member.added", "project.member.updated", "project.member.removed",
+              "workspace.member.added", "workspace.member.updated", "workspace.member.removed",
               "agent.key.issued", "agent.key.revoked",
               "extension.installed", "extension.connected", "extension.disabled", "extension.updated"
             ]

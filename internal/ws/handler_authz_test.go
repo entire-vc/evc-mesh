@@ -150,17 +150,8 @@ func TestReadPump_RefusesUnauthorisedSubscribe(t *testing.T) {
 
 	clientCh := make(chan *Client, 1)
 	hub := NewHub(nil)
-	// Drain hub registrations so ReadPump's unregister send cannot block.
-	go func() {
-		for {
-			select {
-			case <-hub.register:
-			case <-hub.unregister:
-			}
-		}
-	}()
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// The single ReadPump can unregister into the buffered channel on exit.
+	srv := newWSTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			return
@@ -173,7 +164,6 @@ func TestReadPump_RefusesUnauthorisedSubscribe(t *testing.T) {
 		clientCh <- client
 		client.ReadPump(r.Context())
 	}))
-	defer srv.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

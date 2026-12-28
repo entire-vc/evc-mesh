@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,7 +60,7 @@ func TestLoad_BaseURLOverrideIsNotFlagged(t *testing.T) {
 // The compose stack generates the metrics token into a file rather than
 // requiring it in .env, because a required-with-no-default variable breaks
 // `docker compose up` for every install that predates it (2026-07-29,
-// mesh.prototypes.ventures). These cover the precedence that makes that
+// an existing self-hosted instance). These cover the precedence that makes that
 // possible.
 
 func TestLoad_MetricsTokenFromFile(t *testing.T) {
@@ -182,7 +183,7 @@ func TestLoad_NATSMaxMsgSizeOutOfInt32RangeFallsBackToDefault(t *testing.T) {
 }
 
 // The Telegram channel's instance switch. The default is the whole
-// point of the flag: mesh.prototypes.ventures runs the channel and never sets
+// point of the flag: an existing self-hosted instance runs the channel and never sets
 // the variable, so a default of false would have turned OFF a working channel
 // on the instance this change was required not to touch. Disabling is opt-in.
 func TestLoad_TelegramEnabledDefaultsToTrue(t *testing.T) {
@@ -637,4 +638,22 @@ func TestLoad_DatabaseAppDSN(t *testing.T) {
 		assert.Equal(t, "mesh", parsed.Database)
 		assert.Equal(t, pq.SSLModeDisable, parsed.SSLMode)
 	})
+}
+
+func TestLoad_DefaultLocale(t *testing.T) {
+	t.Setenv("MESH_DEFAULT_LOCALE", "")
+	require.NoError(t, os.Unsetenv("MESH_DEFAULT_LOCALE"))
+	cfg := Load()
+	require.Equal(t, "en", cfg.DefaultLocale)
+	require.NoError(t, cfg.Validate())
+	for _, raw := range []string{"ru", " RU ", "en", " EN "} {
+		t.Setenv("MESH_DEFAULT_LOCALE", raw)
+		cfg = Load()
+		require.NoError(t, cfg.Validate())
+		require.Equal(t, strings.ToLower(strings.TrimSpace(raw)), cfg.DefaultLocale)
+	}
+	for _, raw := range []string{"", " ", "fr", "ru-RU"} {
+		t.Setenv("MESH_DEFAULT_LOCALE", raw)
+		require.ErrorContains(t, Load().Validate(), "MESH_DEFAULT_LOCALE")
+	}
 }

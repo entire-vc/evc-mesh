@@ -79,12 +79,17 @@ func (h *WorkspaceExportHandler) Hierarchy(c echo.Context) error {
 		}
 	}
 
-	snap, ok, err := h.reader.Hierarchy(c.Request().Context(), wsID)
+	snapshot, ok, err := h.reader.Hierarchy(c.Request().Context(), wsID)
 	if err != nil {
 		return handleError(c, err)
 	}
 	if !ok {
 		return c.JSON(http.StatusNotFound, apierror.NotFound("Workspace"))
+	}
+	// Keep the reader's snapshot intact when narrowing it for one caller.
+	snap := *snapshot
+	if snap.ProjectMembers == nil {
+		snap.ProjectMembers = []domain.HierarchyProjectMember{}
 	}
 	if p := middleware.GetExtensionPrincipal(c); p != nil && p.ProjectBound {
 		if h.scope == nil {
@@ -95,7 +100,7 @@ func (h *WorkspaceExportHandler) Hierarchy(c echo.Context) error {
 			return handleError(c, serr)
 		}
 		if !all {
-			snap.Projects = boundProjectsOnly(snap.Projects, ids)
+			restrictHierarchyProjects(&snap, ids)
 		}
 	}
 
@@ -118,14 +123,18 @@ func (h *WorkspaceExportHandler) Hierarchy(c echo.Context) error {
 		instance = scheme + "://" + host
 	}
 	return c.JSON(http.StatusOK, map[string]any{
-		"workspace":    snap.Workspace,
-		"projects":     snap.Projects,
-		"members":      snap.Members,
-		"agents":       snap.Agents,
-		"cursor":       cursor,
-		"instance_url": instance,
+		"workspace":       snap.Workspace,
+		"projects":        snap.Projects,
+		"members":         snap.Members,
+		"agents":          snap.Agents,
+		"project_members": snap.ProjectMembers,
+		"cursor":          cursor,
+		"instance_url":    instance,
 		"counts": map[string]int{
-			"projects": len(snap.Projects), "members": len(snap.Members), "agents": len(snap.Agents),
+			"projects":        len(snap.Projects),
+			"members":         len(snap.Members),
+			"agents":          len(snap.Agents),
+			"project_members": len(snap.ProjectMembers),
 		},
 	})
 }
@@ -143,17 +152,26 @@ func etagMatches(header, etag string) bool {
 	return false
 }
 
-// boundProjectsOnly keeps the projects whose id is in ids, in their order.
-func boundProjectsOnly(projects []domain.HierarchyProject, ids []uuid.UUID) []domain.HierarchyProject {
-	keep := make(map[uuid.UUID]bool, len(ids))
+// restrictHierarchyProjects preserves snapshot order for a stable cursor.
+func restrictHierarchyProjects(snap *domain.HierarchyExport, ids []uuid.UUID) {
+	bound := make(map[uuid.UUID]bool, len(ids))
 	for _, id := range ids {
-		keep[id] = true
+		bound[id] = true
 	}
-	out := make([]domain.HierarchyProject, 0, len(ids))
-	for _, pr := range projects {
-		if keep[pr.ID] {
-			out = append(out, pr)
+	projects := make([]domain.HierarchyProject, 0, len(ids))
+	visible := make(map[uuid.UUID]bool, len(ids))
+	for _, project := range snap.Projects {
+		if bound[project.ID] {
+			projects = append(projects, project)
+			visible[project.ID] = true
 		}
 	}
-	return out
+	members := []domain.HierarchyProjectMember{}
+	for _, member := range snap.ProjectMembers {
+		if visible[member.ProjectID] {
+			members = append(members, member)
+		}
+	}
+	snap.Projects = projects
+	snap.ProjectMembers = members
 }

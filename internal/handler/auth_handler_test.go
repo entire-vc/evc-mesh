@@ -204,9 +204,59 @@ func TestAuthHandler_Config_RegistrationOpen(t *testing.T) {
 	require.NoError(t, h.Config(c))
 	assert.Equal(t, http.StatusOK, rec.Code)
 
-	var body map[string]bool
+	var body AuthConfigResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
-	assert.True(t, body["registration_enabled"])
+	assert.Equal(t, "en", body.DefaultLocale)
+	assert.True(t, body.RegistrationEnabled)
+	assert.True(t, body.PasswordAuthEnabled)
+	assert.True(t, body.AllowWorkspaceCreate)
+	assert.True(t, body.AllowWorkspaceDelete)
+	assert.NotNil(t, body.SSOProviders)
+	assert.Empty(t, body.SSOProviders)
+}
+
+func TestAuthHandler_Config_AllowWorkspaceDelete(t *testing.T) {
+	h, e := newAuthHandlerTest(newAuthTestUserRepo())
+	for _, allow := range []bool{false, true} {
+		h.WithAllowWorkspaceDelete(allow)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(httptest.NewRequest(http.MethodGet, "/api/v1/auth/config", http.NoBody), rec)
+		require.NoError(t, h.Config(c))
+		require.Equal(t, http.StatusOK, rec.Code)
+		var body map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		assert.Equal(t, allow, body["allow_workspace_delete"])
+		assert.Equal(t, true, body["allow_workspace_create"])
+	}
+}
+
+func TestAuthHandler_MeInstanceAdmin(t *testing.T) {
+	repo := newAuthTestUserRepo()
+	h, e := newAuthHandlerTest(repo)
+	adminID := uuid.New()
+	h.WithInstanceAdminChecker(fakeAdminChecker{allow: map[uuid.UUID]bool{adminID: true}})
+	for _, id := range []uuid.UUID{adminID, uuid.New()} {
+		require.NoError(t, repo.Create(context.Background(), &domain.User{ID: id, Name: "Alice", PasswordHash: "hidden"}))
+		rec := httptest.NewRecorder()
+		c := e.NewContext(httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", http.NoBody), rec)
+		c.Set(mw.ContextKeyUserID, id)
+		require.NoError(t, h.Me(c))
+		require.Equal(t, http.StatusOK, rec.Code)
+		var body map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		assert.Equal(t, id.String(), body["id"])
+		assert.Equal(t, "Alice", body["name"])
+		assert.NotContains(t, body, "password_hash")
+		assert.Equal(t, id == adminID, body["is_instance_admin"])
+	}
+
+	h.WithInstanceAdminChecker(fakeAdminChecker{err: errors.New("checker down")})
+	rec := httptest.NewRecorder()
+	c := e.NewContext(httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", http.NoBody), rec)
+	c.Set(mw.ContextKeyUserID, adminID)
+	require.NoError(t, h.Me(c))
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.NotContains(t, rec.Body.String(), "is_instance_admin")
 }
 
 func TestAuthHandler_Config_RegistrationClosed(t *testing.T) {
@@ -221,9 +271,9 @@ func TestAuthHandler_Config_RegistrationClosed(t *testing.T) {
 	require.NoError(t, h.Config(c))
 	assert.Equal(t, http.StatusOK, rec.Code)
 
-	var body map[string]bool
+	var body AuthConfigResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
-	assert.False(t, body["registration_enabled"])
+	assert.False(t, body.RegistrationEnabled)
 }
 
 func TestAuthHandler_Config_RegistrationClosedButBootstrapOpen(t *testing.T) {
@@ -237,9 +287,43 @@ func TestAuthHandler_Config_RegistrationClosedButBootstrapOpen(t *testing.T) {
 
 	require.NoError(t, h.Config(c))
 
-	var body map[string]bool
+	var body AuthConfigResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
-	assert.True(t, body["registration_enabled"], "zero users must report open even with the flag off")
+	assert.True(t, body.RegistrationEnabled, "zero users must report open even with the flag off")
+}
+
+func TestAuthHandler_SSOOnlyAndConfigProviders(t *testing.T) {
+	h, e := newAuthHandlerTest(newAuthTestUserRepo(), auth.WithDefaultLocale("ru"))
+	h.WithSSOOnly(true).
+		WithAllowWorkspaceCreate(false).
+		WithSSOProviders([]SSOProvider{{ID: "oidc", Name: "Corp SSO", LoginURL: "/api/v1/auth/oidc/login"}})
+
+	cfgReq := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+	cfgRec := httptest.NewRecorder()
+	require.NoError(t, h.Config(e.NewContext(cfgReq, cfgRec)))
+	assert.Equal(t, http.StatusOK, cfgRec.Code)
+	var cfg AuthConfigResponse
+	require.NoError(t, json.Unmarshal(cfgRec.Body.Bytes(), &cfg))
+	assert.Equal(t, "ru", cfg.DefaultLocale)
+	assert.False(t, cfg.RegistrationEnabled)
+	assert.False(t, cfg.PasswordAuthEnabled)
+	assert.False(t, cfg.AllowWorkspaceCreate)
+	require.Len(t, cfg.SSOProviders, 1)
+	assert.Equal(t, "oidc", cfg.SSOProviders[0].ID)
+
+	loginReq := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"email":"a@example.com","password":"StrongP4ss"}`))
+	loginReq.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	loginRec := httptest.NewRecorder()
+	require.NoError(t, h.Login(e.NewContext(loginReq, loginRec)))
+	assert.Equal(t, http.StatusForbidden, loginRec.Code)
+	assert.Contains(t, loginRec.Body.String(), "sso_only")
+
+	regReq := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"email":"a@example.com","password":"StrongP4ss","name":"A"}`))
+	regReq.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	regRec := httptest.NewRecorder()
+	require.NoError(t, h.Register(e.NewContext(regReq, regRec)))
+	assert.Equal(t, http.StatusForbidden, regRec.Code)
+	assert.Contains(t, regRec.Body.String(), "sso_only")
 }
 
 func TestAuthHandler_Config_PropagatesRegistrationOpenError(t *testing.T) {

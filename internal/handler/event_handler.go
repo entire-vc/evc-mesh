@@ -134,8 +134,10 @@ func (h *EventHandler) Create(c echo.Context) error {
 		}))
 	}
 	// The route guard checked the project in the path, not a task in the body.
-	if req.TaskID != nil && !mw.MayAccessTask(c, *req.TaskID) {
-		return c.JSON(http.StatusNotFound, apierror.NotFound("Task"))
+	if req.TaskID != nil {
+		if denied := mw.CheckTaskWrite(c, *req.TaskID, apierror.NotFound("Task")); denied != nil {
+			return c.JSON(denied.Code, denied)
+		}
 	}
 
 	// Determine the agent ID from context if available.

@@ -652,7 +652,7 @@ const operatorAgentsSQL = `SELECT a.id AS agent_id, a.name, a.operator_user_id, 
 // owner whose row says "member" keeps the owner's view.
 func (r *UserRuntimeRepo) WorkspaceAdmin(ctx context.Context, ws, user uuid.UUID) (bool, error) {
 	var role sql.NullString
-	err := r.db.GetContext(ctx, &role, `SELECT CASE WHEN w.owner_id=$2 THEN 'owner'
+	err := workspaceGet(ctx, r.db, ws, &role, `SELECT CASE WHEN w.owner_id=$2 THEN 'owner'
 			ELSE (SELECT wm.role::text FROM workspace_members wm WHERE wm.workspace_id=w.id AND wm.user_id=$2) END
 		FROM workspaces w WHERE w.id=$1 AND w.deleted_at IS NULL`, ws, user)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !role.Valid) {

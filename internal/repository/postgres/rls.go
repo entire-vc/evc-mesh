@@ -66,8 +66,8 @@ func WithExplicitWorkspaceTx(ctx context.Context, db *sqlx.DB, workspaceID uuid.
 		}
 	}()
 
-	if _, setErr := tx.ExecContext(ctx, `SELECT set_config('app.current_workspace_id', $1, true)`, workspaceID.String()); setErr != nil {
-		return fmt.Errorf("set workspace RLS context: %w", setErr)
+	if setErr := setWorkspaceScope(ctx, tx, workspaceID); setErr != nil {
+		return setErr
 	}
 
 	txCtx := repository.WithWorkspaceID(ctx, workspaceID)
@@ -79,5 +79,15 @@ func WithExplicitWorkspaceTx(ctx context.Context, db *sqlx.DB, workspaceID uuid.
 		return fmt.Errorf("commit workspace transaction: %w", commitErr)
 	}
 	committed = true
+	return nil
+}
+
+func setWorkspaceScope(ctx context.Context, tx *sqlx.Tx, workspaceID uuid.UUID) error {
+	if workspaceID == uuid.Nil {
+		return ErrMissingWorkspaceContext
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT set_config('app.current_workspace_id', $1, true)`, workspaceID.String()); err != nil {
+		return fmt.Errorf("set workspace RLS context: %w", err)
+	}
 	return nil
 }

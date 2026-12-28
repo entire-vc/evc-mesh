@@ -10,42 +10,50 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
+
+	"github.com/entire-vc/evc-mesh/internal/domain"
 )
 
 // Config holds all application configuration, loaded from environment variables.
 type Config struct {
-	Server    ServerConfig
-	Database  DatabaseConfig
-	Redis     RedisConfig
-	NATS      NATSConfig
-	S3        S3Config
-	Auth      AuthConfig
-	CORS      CORSConfig
-	RateLimit RateLimitConfig
-	Spark     SparkConfig
+	DefaultLocale string
+	Server        ServerConfig
+	Database      DatabaseConfig
+	Redis         RedisConfig
+	NATS          NATSConfig
+	S3            S3Config
+	Auth          AuthConfig
+	CORS          CORSConfig
+	RateLimit     RateLimitConfig
+	Spark         SparkConfig
 	// ExtensionRetention configures purging of removed extensions' ext_<id>_* data.
-	ExtensionRetention     ExtensionRetentionConfig
-	Webhook                WebhookConfig
-	Embedding              EmbeddingConfig
-	VAPID                  VAPIDConfig
-	Email                  EmailConfig
-	TeamRelay              TeamRelayConfig
-	HumanGate              HumanGateConfig
-	Telegram               TelegramConfig
-	Runtime                RuntimeConfig
-	Memory                 MemoryPolicyConfig
-	BacklogPromotion       BacklogPromotionConfig
-	Prechange              PrechangeConfig
-	LeadAccept             LeadAcceptConfig
-	GateIntake             GateIntakeConfig
-	Extensions             ExtensionsConfig
-	RunnerPrivateAdmission RunnerPrivateAdmissionConfig
-	SharedResult           SharedResultConfig
-	Checkout               CheckoutConfig
-	OIDC                   OIDCConfig
-	OTel                   OTelConfig
+	ExtensionRetention          ExtensionRetentionConfig
+	Webhook                     WebhookConfig
+	Embedding                   EmbeddingConfig
+	VAPID                       VAPIDConfig
+	Email                       EmailConfig
+	TeamRelay                   TeamRelayConfig
+	HumanGate                   HumanGateConfig
+	Telegram                    TelegramConfig
+	Runtime                     RuntimeConfig
+	Memory                      MemoryPolicyConfig
+	BacklogPromotion            BacklogPromotionConfig
+	Prechange                   PrechangeConfig
+	LeadAccept                  LeadAcceptConfig
+	GateIntake                  GateIntakeConfig
+	Extensions                  ExtensionsConfig
+	RunnerPrivateAdmission      RunnerPrivateAdmissionConfig
+	SharedResult                SharedResultConfig
+	Checkout                    CheckoutConfig
+	OIDC                        OIDCConfig
+	SSOOIDC                     SSOOIDCConfig
+	OTel                        OTelConfig
+	InstanceAdminWorkspaceID    uuid.UUID
+	instanceAdminWorkspaceIDErr error
+	Quota                       QuotaConfig
 
 	// DocBodySoftLimit / DocBodyHardLimit are Mesh Doc body size limits in bytes:
 	// over soft a write succeeds with a warning, over hard it is refused.
@@ -147,6 +155,74 @@ type OIDCConfig struct {
 	// {"client_id","client_name","redirect_uris"}, the static clients allowed
 	// to use the identity flow, upserted into oauth_clients at start.
 	ClientsJSON string
+}
+
+// QuotaConfig configures instance-level workspace/user quotas and admin API
+// access. All numeric limits default to 0 (unlimited) and create/delete default
+// to true so self-hosted deployments keep their existing unbounded behavior.
+type QuotaConfig struct {
+	AllowWorkspaceCreate                bool
+	AllowWorkspaceDelete                bool
+	MaxOwnedWorkspacesPerUser           int
+	DefaultMaxUsersPerWorkspace         int
+	DefaultMaxAgentsPerWorkspace        int
+	DefaultMaxProjectsPerWorkspace      int
+	DefaultMaxTotalProjectsPerWorkspace int
+	DefaultMaxStorageBytes              int64
+	DefaultMaxTasksPerWorkspace         int
+	DefaultMaxDocsPerWorkspace          int
+	DefaultMaxMemoriesPerWorkspace      int
+	UpgradeURL                          string
+	AdminAPIToken                       string
+}
+
+// SSOOIDCConfig configures generic inbound OpenID Connect SSO (authorization
+// code + PKCE S256). Off by default unless Issuer, ClientID, and RedirectURL
+// are all configured.
+type SSOOIDCConfig struct {
+	Issuer       string
+	ClientID     string
+	ClientSecret string
+	RedirectURL  string
+	Scopes       string
+	DisplayName  string
+	SSOOnly      bool
+	AllowedOwner string
+}
+
+// Enabled reports whether inbound OIDC SSO is configured and active.
+func (c SSOOIDCConfig) Enabled() bool {
+	return strings.TrimSpace(c.Issuer) != "" &&
+		strings.TrimSpace(c.ClientID) != "" &&
+		strings.TrimSpace(c.RedirectURL) != ""
+}
+
+// ScopeList returns the configured OIDC scopes split on whitespace.
+func (c SSOOIDCConfig) ScopeList() []string {
+	fields := strings.Fields(c.Scopes)
+	if len(fields) == 0 {
+		return []string{"openid", "profile", "email"}
+	}
+	return fields
+}
+
+func validateSSOEndpointURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return fmt.Errorf("must be a valid absolute URL")
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return nil
+	case "http":
+		host := strings.ToLower(u.Hostname())
+		if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+			return nil
+		}
+		return fmt.Errorf("plain http is only allowed for loopback hosts")
+	default:
+		return fmt.Errorf("scheme must be https (or http for loopback)")
+	}
 }
 
 // OTelConfig holds opt-in OpenTelemetry distributed tracing settings.
@@ -561,6 +637,10 @@ type AuthConfig struct {
 	// unchanged. The first user on a fresh install can always register
 	// regardless of this setting (see auth.Service.RegistrationOpen).
 	AllowRegistration bool
+	// AllowWorkspaceCreate controls whether non-admin users may create new
+	// workspaces (MESH_ALLOW_WORKSPACE_CREATE, default true). Surfaced in
+	// GET /api/v1/auth/config; enforcement lives in the workspace service.
+	AllowWorkspaceCreate bool
 	// RefreshReuseGraceWindow is how long after an ordinary refresh-token
 	// rotation a replay of the token that rotation just retired is treated
 	// as a client that never saw the rotation response (dropped mobile
@@ -639,6 +719,14 @@ func Load() *Config {
 	if raw := strings.TrimSpace(os.Getenv("MESH_LEAD_ACCEPT_EVIDENCE_PROJECT_ID")); raw != "" {
 		cfg.LeadAccept.EvidenceProjectID, cfg.LeadAccept.evidenceProjectIDErr = uuid.Parse(raw)
 	}
+	if raw := strings.TrimSpace(os.Getenv("MESH_INSTANCE_ADMIN_WORKSPACE_ID")); raw != "" {
+		parsed, err := uuid.Parse(raw)
+		if err != nil || parsed == uuid.Nil {
+			cfg.instanceAdminWorkspaceIDErr = fmt.Errorf("must be a single non-nil UUID")
+		} else {
+			cfg.InstanceAdminWorkspaceID = parsed
+		}
+	}
 	if raw := strings.TrimSpace(os.Getenv("MESH_GATE_INTAKE_PROJECT_ID")); raw != "" {
 		id, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || id <= 0 {
@@ -652,6 +740,9 @@ func Load() *Config {
 
 // Validate reports configuration that Load read but could not accept.
 func (c *Config) Validate() error {
+	if !domain.IsSupportedLocale(c.DefaultLocale) {
+		return fmt.Errorf("MESH_DEFAULT_LOCALE must be en or ru")
+	}
 	if c.RateLimit.APIRPMOverridesErr != nil {
 		return fmt.Errorf("MESH_RATE_LIMIT_API_RPM_OVERRIDES: %w", c.RateLimit.APIRPMOverridesErr)
 	}
@@ -670,8 +761,71 @@ func (c *Config) Validate() error {
 	if c.LeadAccept.evidenceProjectIDErr != nil {
 		return fmt.Errorf("MESH_LEAD_ACCEPT_EVIDENCE_PROJECT_ID must be a single UUID")
 	}
+	if c.instanceAdminWorkspaceIDErr != nil {
+		return fmt.Errorf("MESH_INSTANCE_ADMIN_WORKSPACE_ID must be a single non-nil UUID")
+	}
+	issuer := strings.TrimSpace(c.SSOOIDC.Issuer)
+	clientID := strings.TrimSpace(c.SSOOIDC.ClientID)
+	clientSecret := strings.TrimSpace(c.SSOOIDC.ClientSecret)
+	redirectURL := strings.TrimSpace(c.SSOOIDC.RedirectURL)
+	if issuer != "" || clientID != "" || clientSecret != "" || redirectURL != "" {
+		if issuer == "" {
+			return fmt.Errorf("MESH_SSO_OIDC_ISSUER is required when OIDC SSO settings are configured")
+		}
+		if len(issuer) > 500 {
+			return fmt.Errorf("MESH_SSO_OIDC_ISSUER must be at most 500 characters")
+		}
+		if err := validateSSOEndpointURL(issuer); err != nil {
+			return fmt.Errorf("MESH_SSO_OIDC_ISSUER: %w", err)
+		}
+		if clientID == "" {
+			return fmt.Errorf("MESH_SSO_OIDC_CLIENT_ID is required when MESH_SSO_OIDC_ISSUER is set")
+		}
+		if redirectURL == "" {
+			return fmt.Errorf("MESH_SSO_OIDC_REDIRECT_URL is required when MESH_SSO_OIDC_ISSUER is set")
+		}
+		if err := validateSSOEndpointURL(redirectURL); err != nil {
+			return fmt.Errorf("MESH_SSO_OIDC_REDIRECT_URL: %w", err)
+		}
+	}
+	if c.SSOOIDC.SSOOnly && !c.SSOOIDC.Enabled() {
+		return fmt.Errorf("MESH_SSO_ONLY requires MESH_SSO_OIDC_ISSUER, MESH_SSO_OIDC_CLIENT_ID, and MESH_SSO_OIDC_REDIRECT_URL")
+	}
+	for _, r := range c.SSOOIDC.AllowedOwner {
+		if unicode.IsControl(r) {
+			return fmt.Errorf("MESH_SSO_OIDC_ALLOWED_OWNER must not contain control characters")
+		}
+	}
+	c.SSOOIDC.AllowedOwner = strings.TrimSpace(c.SSOOIDC.AllowedOwner)
 	if c.GateIntake.projectIDErr != nil {
 		return fmt.Errorf("MESH_GATE_INTAKE_PROJECT_ID: %w", c.GateIntake.projectIDErr)
+	}
+	if c.Quota.MaxOwnedWorkspacesPerUser < 0 {
+		return fmt.Errorf("MESH_MAX_OWNED_WORKSPACES_PER_USER must be non-negative")
+	}
+	if c.Quota.DefaultMaxUsersPerWorkspace < 0 {
+		return fmt.Errorf("MESH_DEFAULT_MAX_USERS_PER_WORKSPACE must be non-negative")
+	}
+	if c.Quota.DefaultMaxAgentsPerWorkspace < 0 {
+		return fmt.Errorf("MESH_DEFAULT_MAX_AGENTS_PER_WORKSPACE must be non-negative")
+	}
+	if c.Quota.DefaultMaxProjectsPerWorkspace < 0 {
+		return fmt.Errorf("MESH_DEFAULT_MAX_PROJECTS_PER_WORKSPACE must be non-negative")
+	}
+	if c.Quota.DefaultMaxTotalProjectsPerWorkspace < 0 {
+		return fmt.Errorf("MESH_DEFAULT_MAX_TOTAL_PROJECTS_PER_WORKSPACE must be non-negative")
+	}
+	if c.Quota.DefaultMaxStorageBytes < 0 {
+		return fmt.Errorf("MESH_DEFAULT_MAX_STORAGE_BYTES must be non-negative")
+	}
+	if c.Quota.DefaultMaxTasksPerWorkspace < 0 {
+		return fmt.Errorf("MESH_DEFAULT_MAX_TASKS_PER_WORKSPACE must be non-negative")
+	}
+	if c.Quota.DefaultMaxDocsPerWorkspace < 0 {
+		return fmt.Errorf("MESH_DEFAULT_MAX_DOCS_PER_WORKSPACE must be non-negative")
+	}
+	if c.Quota.DefaultMaxMemoriesPerWorkspace < 0 {
+		return fmt.Errorf("MESH_DEFAULT_MAX_MEMORIES_PER_WORKSPACE must be non-negative")
 	}
 	return nil
 }
@@ -762,6 +916,7 @@ func ParseRPMOverrides(raw string) (map[string]int, error) {
 
 func load() *Config {
 	return &Config{
+		DefaultLocale: strings.ToLower(strings.TrimSpace(getEnv("MESH_DEFAULT_LOCALE", domain.DefaultLocale))),
 		Server: ServerConfig{
 			Host:              getEnv("SERVER_HOST", "0.0.0.0"),
 			Port:              getEnvInt("SERVER_PORT", 8005),
@@ -817,6 +972,7 @@ func load() *Config {
 			CasdoorClientID:         getEnv("CASDOOR_CLIENT_ID", ""),
 			AgentKeyPrefix:          getEnv("AGENT_KEY_PREFIX", "agk"),
 			AllowRegistration:       getEnvBool("MESH_ALLOW_REGISTRATION", true),
+			AllowWorkspaceCreate:    getEnvBool("MESH_ALLOW_WORKSPACE_CREATE", true),
 			RefreshReuseGraceWindow: getEnvDuration("MESH_AUTH_REFRESH_REUSE_GRACE_WINDOW", 10*time.Second),
 		},
 		CORS: CORSConfig{
@@ -933,11 +1089,36 @@ func load() *Config {
 			PublishedKeyFiles: splitCommaList(getEnv("MESH_OIDC_PUBLISHED_KEY_FILES", "")),
 			ClientsJSON:       getEnv("MESH_OIDC_CLIENTS", ""),
 		},
+		SSOOIDC: SSOOIDCConfig{
+			Issuer:       strings.TrimSpace(getEnv("MESH_SSO_OIDC_ISSUER", "")),
+			ClientID:     strings.TrimSpace(getEnv("MESH_SSO_OIDC_CLIENT_ID", "")),
+			ClientSecret: strings.TrimSpace(getEnv("MESH_SSO_OIDC_CLIENT_SECRET", "")),
+			RedirectURL:  strings.TrimSpace(getEnv("MESH_SSO_OIDC_REDIRECT_URL", "")),
+			Scopes:       getEnvNonEmpty("MESH_SSO_OIDC_SCOPES", "openid profile email"),
+			DisplayName:  getEnvNonEmpty("MESH_SSO_OIDC_DISPLAY_NAME", "SSO"),
+			SSOOnly:      getEnvBool("MESH_SSO_ONLY", false),
+			AllowedOwner: strings.Trim(getEnv("MESH_SSO_OIDC_ALLOWED_OWNER", ""), " "),
+		},
 		OTel: OTelConfig{
 			Endpoint:    strings.TrimSpace(getEnv("OTEL_EXPORTER_OTLP_ENDPOINT", "")),
 			ServiceName: getEnvNonEmpty("OTEL_SERVICE_NAME", "evc-mesh-api"),
 			Insecure:    getEnvBool("OTEL_EXPORTER_OTLP_INSECURE", false),
 			SampleRatio: getEnvFloat64Clamped("OTEL_TRACES_SAMPLER_ARG", 1.0, 0.0, 1.0),
+		},
+		Quota: QuotaConfig{
+			AllowWorkspaceCreate:                getEnvBool("MESH_ALLOW_WORKSPACE_CREATE", true),
+			AllowWorkspaceDelete:                getEnvBool("MESH_ALLOW_WORKSPACE_DELETE", true),
+			MaxOwnedWorkspacesPerUser:           getEnvInt("MESH_MAX_OWNED_WORKSPACES_PER_USER", 0),
+			DefaultMaxUsersPerWorkspace:         getEnvInt("MESH_DEFAULT_MAX_USERS_PER_WORKSPACE", 0),
+			DefaultMaxAgentsPerWorkspace:        getEnvInt("MESH_DEFAULT_MAX_AGENTS_PER_WORKSPACE", 0),
+			DefaultMaxProjectsPerWorkspace:      getEnvInt("MESH_DEFAULT_MAX_PROJECTS_PER_WORKSPACE", 0),
+			DefaultMaxTotalProjectsPerWorkspace: getEnvInt("MESH_DEFAULT_MAX_TOTAL_PROJECTS_PER_WORKSPACE", 0),
+			DefaultMaxStorageBytes:              getEnvInt64("MESH_DEFAULT_MAX_STORAGE_BYTES", 0),
+			DefaultMaxTasksPerWorkspace:         getEnvInt("MESH_DEFAULT_MAX_TASKS_PER_WORKSPACE", 0),
+			DefaultMaxDocsPerWorkspace:          getEnvInt("MESH_DEFAULT_MAX_DOCS_PER_WORKSPACE", 0),
+			DefaultMaxMemoriesPerWorkspace:      getEnvInt("MESH_DEFAULT_MAX_MEMORIES_PER_WORKSPACE", 0),
+			UpgradeURL:                          strings.TrimSpace(getEnv("MESH_QUOTA_UPGRADE_URL", "")),
+			AdminAPIToken:                       strings.TrimSpace(getEnv("MESH_ADMIN_API_TOKEN", "")),
 		},
 	}
 }

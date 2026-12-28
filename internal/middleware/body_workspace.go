@@ -100,9 +100,7 @@ func RequireBodyWorkspace(db *sqlx.DB) echo.MiddlewareFunc {
 				if userID, uerr := GetUserID(c); uerr == nil {
 					var role string
 					if rerr := db.QueryRowContext(req.Context(),
-						`SELECT wm.role FROM workspace_members wm
-						 JOIN workspaces w ON w.id = wm.workspace_id
-						 WHERE wm.workspace_id = $1 AND wm.user_id = $2 AND w.deleted_at IS NULL`,
+						liveWorkspaceRoleSQL,
 						wsID, userID).Scan(&role); rerr == nil {
 						c.Set(ContextKeyWorkspaceRole, role)
 					}

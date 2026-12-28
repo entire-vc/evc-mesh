@@ -12,11 +12,16 @@ import (
 
 	"github.com/entire-vc/evc-mesh/internal/domain"
 	"github.com/entire-vc/evc-mesh/internal/repository"
+	"github.com/entire-vc/evc-mesh/pkg/actorctx"
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
 // ContextKeyWorkspaceRole stores the workspace-level role of the current actor.
 const ContextKeyWorkspaceRole = "workspace_role"
+
+const liveWorkspaceRoleSQL = `SELECT m.role FROM workspaces w
+ CROSS JOIN LATERAL mesh_workspace_member_role(w.id, $2) AS m(role)
+ WHERE w.id = $1 AND w.deleted_at IS NULL AND m.role IS NOT NULL`
 
 // ContextKeyWorkspaceOwnerWithoutMembership is set (true) by RequireWorkspaceMember
 // when it admits a user through the owner fallback: the user owns the workspace
@@ -368,7 +373,7 @@ var workspaceParamResolvers = []workspaceParamResolver{
 	                           JOIN tasks t ON d.task_id = t.id AND t.deleted_at IS NULL
 	                           JOIN projects p ON t.project_id = p.id
 	                          WHERE bp.id = $1`)},
-	{param: "invite_id", resolve: uuidResolver(`SELECT workspace_id FROM user_invites WHERE id = $1`)},
+	{param: "invite_id", resolve: uuidResolver(`SELECT ws FROM mesh_invite_workspace($1, NULL) AS i(ws) WHERE ws IS NOT NULL`)},
 	// A project's agent members are always agents of the project's own workspace —
 	// projectMemberService.AddAgentMember refuses anything else — so the agent's
 	// own workspace is the right thing to compare the path's :proj_id against.
@@ -399,7 +404,7 @@ var workspaceParamResolvers = []workspaceParamResolver{
 // foreign :user_id changes nothing. This runs anyway, because "safe because the
 // handler remembered" is the property that failed on the four routes above.
 var workspaceScopedPairParams = []struct{ param, query string }{
-	{"user_id", `SELECT 1 FROM workspace_members WHERE workspace_id = $1 AND user_id = $2
+	{"user_id", `SELECT 1 WHERE mesh_workspace_member_role($1, $2) IS NOT NULL
 	              UNION ALL
 	             SELECT 1 FROM workspaces WHERE id = $1 AND owner_id = $2
 	              UNION ALL
@@ -448,10 +453,27 @@ func resolveProjectWorkspace(ctx context.Context, _ *sqlx.DB, projectRepo reposi
 		return uuid.Nil, false
 	}
 	proj, err := projectRepo.GetByID(ctx, projID)
-	if err != nil || proj == nil {
+	if err != nil {
 		return uuid.Nil, false
 	}
-	return proj.WorkspaceID, true
+	if proj != nil {
+		return proj.WorkspaceID, true
+	}
+
+	// A user request to a project-ID route starts without a workspace. When
+	// FORCE RLS hides the project, resolve only within that user's workspaces.
+	if _, scoped := repository.WorkspaceIDFromContext(ctx); scoped {
+		return uuid.Nil, false
+	}
+	actorID, actorType := actorctx.FromContext(ctx)
+	resolver, ok := projectRepo.(interface {
+		ResolveProjectWorkspaceForUser(context.Context, uuid.UUID, uuid.UUID) (uuid.UUID, error)
+	})
+	if !ok || actorID == uuid.Nil || actorType != domain.ActorTypeUser {
+		return uuid.Nil, false
+	}
+	workspaceID, err := resolver.ResolveProjectWorkspaceForUser(ctx, projID, actorID)
+	return workspaceID, err == nil && workspaceID != uuid.Nil
 }
 
 // workspaceScopeHandlerCheckedRoutes lists routes that name a tenant-owned object
@@ -765,9 +787,7 @@ func WorkspaceRLS(db *sqlx.DB, projectRepo repository.ProjectRepository) echo.Mi
 						// WorkspaceMemberRepo.GetRole for why this check lives
 						// wherever a role is read, not just there.
 						err := db.QueryRowContext(c.Request().Context(),
-							`SELECT wm.role FROM workspace_members wm
-							 JOIN workspaces w ON w.id = wm.workspace_id
-							 WHERE wm.workspace_id = $1 AND wm.user_id = $2 AND w.deleted_at IS NULL`,
+							liveWorkspaceRoleSQL,
 							wsID, userID,
 						).Scan(&role)
 						if err == nil {
@@ -945,9 +965,7 @@ func UserWorkspaceRole(ctx context.Context, db *sqlx.DB, wsID, userID uuid.UUID)
 	}
 	var role string
 	if err := db.QueryRowContext(ctx,
-		`SELECT wm.role FROM workspace_members wm
-		 JOIN workspaces w ON w.id = wm.workspace_id
-		 WHERE wm.workspace_id = $1 AND wm.user_id = $2 AND w.deleted_at IS NULL`,
+		liveWorkspaceRoleSQL,
 		wsID, userID,
 	).Scan(&role); err == nil && role != "" {
 		return role

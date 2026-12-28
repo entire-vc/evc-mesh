@@ -18,6 +18,24 @@ import (
 	"github.com/entire-vc/evc-mesh/pkg/apierror"
 )
 
+// SSOProvider describes an enabled inbound SSO login option exposed by
+// GET /api/v1/auth/config.
+type SSOProvider struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	LoginURL string `json:"login_url"`
+}
+
+// AuthConfigResponse is the JSON payload returned by GET /api/v1/auth/config.
+type AuthConfigResponse struct {
+	DefaultLocale        string        `json:"default_locale"`
+	RegistrationEnabled  bool          `json:"registration_enabled"`
+	PasswordAuthEnabled  bool          `json:"password_auth_enabled"`
+	AllowWorkspaceCreate bool          `json:"allow_workspace_create"`
+	AllowWorkspaceDelete bool          `json:"allow_workspace_delete"`
+	SSOProviders         []SSOProvider `json:"sso_providers"`
+}
+
 // AuthHandler handles HTTP requests for authentication endpoints.
 type AuthHandler struct {
 	authService *auth.Service
@@ -27,12 +45,53 @@ type AuthHandler struct {
 	// surrounding per-IP RateLimit middleware provides, which per
 	// RateLimitKeyByIP's doc comment may be none at all on an untrustworthy
 	// reverse-proxy topology.
-	loginLockout *mw.LoginLockout
+	loginLockout         *mw.LoginLockout
+	ssoOnly              bool
+	allowWorkspaceCreate bool
+	allowWorkspaceDelete bool
+	admins               InstanceAdminChecker
+	ssoProviders         []SSOProvider
 }
 
 // NewAuthHandler creates a new AuthHandler with the given auth service.
 func NewAuthHandler(as *auth.Service) *AuthHandler {
-	return &AuthHandler{authService: as}
+	return &AuthHandler{
+		authService:          as,
+		allowWorkspaceCreate: true,
+		allowWorkspaceDelete: true,
+	}
+}
+
+// WithSSOOnly disables ordinary password login/registration when true.
+func (h *AuthHandler) WithSSOOnly(ssoOnly bool) *AuthHandler {
+	h.ssoOnly = ssoOnly
+	return h
+}
+
+// WithAllowWorkspaceCreate configures the allow_workspace_create flag surfaced
+// by GET /api/v1/auth/config.
+func (h *AuthHandler) WithAllowWorkspaceCreate(allow bool) *AuthHandler {
+	h.allowWorkspaceCreate = allow
+	return h
+}
+
+// WithAllowWorkspaceDelete configures the allow_workspace_delete flag in GET /auth/config.
+func (h *AuthHandler) WithAllowWorkspaceDelete(allow bool) *AuthHandler {
+	h.allowWorkspaceDelete = allow
+	return h
+}
+
+// WithInstanceAdminChecker supplies the instance role check for GET /auth/me.
+func (h *AuthHandler) WithInstanceAdminChecker(admins InstanceAdminChecker) *AuthHandler {
+	h.admins = admins
+	return h
+}
+
+// WithSSOProviders configures the SSO providers surfaced by
+// GET /api/v1/auth/config.
+func (h *AuthHandler) WithSSOProviders(providers []SSOProvider) *AuthHandler {
+	h.ssoProviders = providers
+	return h
 }
 
 // WithLoginLockout wires the Redis-backed per-account failed-login counter
@@ -164,6 +223,13 @@ type loginRequest struct {
 
 // Register handles POST /api/v1/auth/register
 func (h *AuthHandler) Register(c echo.Context) error {
+	if h.ssoOnly {
+		return c.JSON(http.StatusForbidden, &apierror.Error{
+			Code:      http.StatusForbidden,
+			ErrorCode: "sso_only",
+			Message:   "password registration is disabled; sign in with SSO",
+		})
+	}
 	var req registerRequest
 	if err := c.Bind(&req); err != nil {
 		return c.JSON(http.StatusBadRequest, apierror.BadRequest("invalid request body"))
@@ -199,19 +265,37 @@ func (h *AuthHandler) Register(c echo.Context) error {
 }
 
 // Config handles GET /api/v1/auth/config (public, unauthenticated).
-// Returns instance-level auth settings the frontend needs before login —
-// currently just whether self-registration is open.
+// Returns instance-level auth settings the frontend needs before login.
 func (h *AuthHandler) Config(c echo.Context) error {
 	open, err := h.authService.RegistrationOpen(c.Request().Context())
 	if err != nil {
 		return handleError(c, err)
 	}
 
-	return c.JSON(http.StatusOK, map[string]bool{"registration_enabled": open})
+	providers := h.ssoProviders
+	if providers == nil {
+		providers = []SSOProvider{}
+	}
+
+	return c.JSON(http.StatusOK, AuthConfigResponse{
+		DefaultLocale:        h.authService.DefaultLocale(),
+		RegistrationEnabled:  open && !h.ssoOnly,
+		PasswordAuthEnabled:  !h.ssoOnly,
+		AllowWorkspaceCreate: h.allowWorkspaceCreate,
+		AllowWorkspaceDelete: h.allowWorkspaceDelete,
+		SSOProviders:         providers,
+	})
 }
 
 // Login handles POST /api/v1/auth/login
 func (h *AuthHandler) Login(c echo.Context) error {
+	if h.ssoOnly {
+		return c.JSON(http.StatusForbidden, &apierror.Error{
+			Code:      http.StatusForbidden,
+			ErrorCode: "sso_only",
+			Message:   "password login is disabled; sign in with SSO",
+		})
+	}
 	var req loginRequest
 	if err := c.Bind(&req); err != nil {
 		return c.JSON(http.StatusBadRequest, apierror.BadRequest("invalid request body"))
@@ -350,12 +434,23 @@ func (h *AuthHandler) Me(c echo.Context) error {
 		return c.JSON(http.StatusUnauthorized, apierror.Unauthorized(""))
 	}
 
-	user, err := h.authService.GetUserByID(c.Request().Context(), userID)
+	ctx := c.Request().Context()
+	user, err := h.authService.GetUserByID(ctx, userID)
 	if err != nil {
 		return handleError(c, err)
 	}
 
-	return c.JSON(http.StatusOK, user)
+	var isAdmin bool
+	if h.admins != nil {
+		isAdmin, err = h.admins.IsInstanceAdmin(ctx, userID)
+		if err != nil {
+			return handleError(c, err)
+		}
+	}
+	return c.JSON(http.StatusOK, struct {
+		*domain.User
+		IsInstanceAdmin bool `json:"is_instance_admin"`
+	}{User: user, IsInstanceAdmin: isAdmin})
 }
 
 // updateUserProfileRequest represents the JSON body for updating the current user's profile.

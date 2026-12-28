@@ -28,11 +28,15 @@ describe("language switch", () => {
 });
 
 describe("resolveLanguage", () => {
-  it("prefers the account locale, then the browser, then en", () => {
+  it("prefers the account locale, then instance default, then the browser, then en", () => {
     expect(resolveLanguage("ru", ["en-US"])).toBe("ru");
+    expect(resolveLanguage("en", ["ru-RU"], "ru")).toBe("en");
+    expect(resolveLanguage(undefined, ["en-US"], "ru")).toBe("ru");
+    expect(resolveLanguage(null, ["en-US"], "ru")).toBe("ru");
     expect(resolveLanguage(undefined, ["de-DE", "ru-RU"])).toBe("ru");
     expect(resolveLanguage("fr", ["de"])).toBe("en");
     expect(resolveLanguage("fr", ["de", "ru-RU"])).toBe("ru");
+    expect(resolveLanguage("fr", ["en-US"], "ru")).toBe("ru");
     expect(normalizeLanguage("RU_ru")).toBe("ru");
   });
 });

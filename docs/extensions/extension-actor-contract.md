@@ -71,9 +71,18 @@ pinned by `internal/extensions/uictx/refext_contract_test.go`.
 | `task.moved` | `task_id`, `project_id`, `old_status_id`, `new_status_id` |
 | `task.assigned` | `task_id`, `project_id`, `assignee_id`, `assignee_type` |
 | `project.created`, `project.updated` | `workspace_id`, `project_id`, `slug`, `name`, `is_archived` |
-| `workspace.member.added`, `workspace.member.removed` | `workspace_id`, `user_id`, `role` |
+| `project.member.added`, `project.member.updated`, `project.member.removed` | `workspace_id`, `project_id`, `user_id`, `role` |
+| `workspace.member.added`, `workspace.member.updated`, `workspace.member.removed` | `workspace_id`, `user_id`, `role` |
 
-Pinned by `internal/service/public_event_payload_contract_test.go`. The full
+Membership events identify a user. An update carries the saved role, and a
+removal carries the role of the deleted membership. Project-bound connections
+receive project membership events for their bound projects. Workspace
+membership events go to workspace-scoped connections. Deliveries follow the
+signing contract in [webhooks.md](../webhooks.md). Consumers can reconcile
+their membership state with [the hierarchy export](./api.md#hierarchy-export).
+
+Pinned by `internal/service/public_event_payload_contract_test.go` and
+`internal/service/webhook_extension_delivery_test.go`. The full
 list of public event names is `internal/extensions/events.go`.
 
 ## Extension actor routes

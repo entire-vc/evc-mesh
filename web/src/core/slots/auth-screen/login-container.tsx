@@ -17,11 +17,11 @@ export function LoginContainer() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { isAuthenticated, login } = useAuthStore();
-  const { registrationEnabled } = useAuthConfig();
   // Seeded from the static shell in index.html, so input typed before the
   // bundle loaded survives the hand-off to React.
   const [email, setEmail] = useState(() => peekStaticShellDraft()?.email ?? "");
   const [password, setPassword] = useState(() => peekStaticShellDraft()?.password ?? "");
+  const ssoErrorCode = searchParams.get("error");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -48,6 +48,10 @@ export function LoginContainer() {
       ? redirectParam
       : "/";
 
+  const { registrationEnabled, passwordAuthEnabled, ssoProviders } = useAuthConfig(
+    "next", safeRedirect === "/" ? "" : safeRedirect,
+  );
+
   const submit = useCallback(async () => {
     setError(null);
     setLoading(true);
@@ -72,6 +76,8 @@ export function LoginContainer() {
     return <Navigate to={safeRedirect} replace />;
   }
 
+  const effectivePasswordAuth = passwordAuthEnabled || ssoProviders.length === 0;
+
   const data: AuthScreenData = {
     mode: "login",
     status: "form",
@@ -79,32 +85,38 @@ export function LoginContainer() {
       title: t("auth.login.title", "Welcome back"),
       subtitle: t("auth.login.subtitle", "Sign in to your EVC Mesh account"),
     },
-    fields: [
-      {
-        name: "email",
-        type: "email",
-        label: t("auth.email", "Email"),
-        placeholder: t("auth.emailPlaceholder", "you@example.com"),
-        required: true,
-        autoComplete: "email",
-        value: email,
-      },
-      {
-        name: "password",
-        type: "password",
-        label: t("auth.password", "Password"),
-        placeholder: t("auth.login.passwordPlaceholder", "Your password"),
-        required: true,
-        autoComplete: "current-password",
-        value: password,
-      },
-    ],
+    fields: effectivePasswordAuth
+      ? [
+          {
+            name: "email",
+            type: "email",
+            label: t("auth.email", "Email"),
+            placeholder: t("auth.emailPlaceholder", "you@example.com"),
+            required: true,
+            autoComplete: "email",
+            value: email,
+          },
+          {
+            name: "password",
+            type: "password",
+            label: t("auth.password", "Password"),
+            placeholder: t("auth.login.passwordPlaceholder", "Your password"),
+            required: true,
+            autoComplete: "current-password",
+            value: password,
+          },
+        ]
+      : [],
     submitLabel: loading
       ? t("auth.login.submitting", "Signing in...")
       : t("auth.login.submit", "Sign in"),
     submitting: loading,
-    formError: error,
+    formError: error ?? (ssoErrorCode && !loading
+      ? t([`auth.ssoErrors.${ssoErrorCode}`, `auth.login.errors.${ssoErrorCode}`, "auth.login.errors.sso_failed"], "Single sign-on failed. Please try again.")
+      : null),
     registrationEnabled,
+    passwordAuthEnabled: effectivePasswordAuth,
+    ssoProviders,
     links: { login: "/login", register: registrationEnabled ? "/register" : null, forgot: null },
     footer: registrationEnabled
       ? {

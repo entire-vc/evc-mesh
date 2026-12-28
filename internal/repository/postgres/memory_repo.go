@@ -182,15 +182,20 @@ func (r *MemoryRepo) Upsert(ctx context.Context, m *domain.Memory, intent domain
 			    content_simhash  = EXCLUDED.content_simhash,
 			    version          = EXCLUDED.version
 	`
-	tx, err := r.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			_ = tx.Rollback()
+	tx := ambientTxFromContext(ctx)
+	ownsTx := tx == nil
+	if ownsTx {
+		var beginErr error
+		tx, beginErr = r.db.BeginTxx(ctx, nil)
+		if beginErr != nil {
+			return beginErr
 		}
-	}()
+		defer func() {
+			if err != nil {
+				_ = tx.Rollback()
+			}
+		}()
+	}
 
 	// Lock the existing row (if any) for the duration of the transaction, so a
 	// concurrent writer cannot read the same version, decide it matches, and
@@ -275,7 +280,9 @@ func (r *MemoryRepo) Upsert(ctx context.Context, m *domain.Memory, intent domain
 		return err
 	}
 
-	err = tx.Commit()
+	if ownsTx {
+		err = tx.Commit()
+	}
 	return err
 }
 
@@ -405,7 +412,7 @@ func (r *MemoryRepo) getByKeyWhere(ctx context.Context, workspaceID uuid.UUID, p
 	}
 
 	var row memoryRow
-	err := r.db.GetContext(ctx, &row, query, args...)
+	err := dbOrAmbientTx(ctx, r.db).GetContext(ctx, &row, query, args...)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil

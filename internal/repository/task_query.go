@@ -53,13 +53,13 @@ type TaskQuery struct {
 	// DueBefore keeps tasks with a due date strictly before it.
 	DueBefore *time.Time
 	// Gated keeps the human-attention queue: triage-category tasks and tasks
-	// with a live human gate that are not done or cancelled.
+	// with a live human gate that are not done or cancelled, plus active
+	// ungated user assignments outside CRM projects.
 	Gated bool
 	// HardGatesOnly keeps tasks with a live hard human gate, not done or cancelled.
 	HardGatesOnly bool
 	// GatesOnly keeps tasks with a live human gate (any class), not done or
-	// cancelled: the triage queue without plain triage-category cards. It
-	// overrides Gated; HardGatesOnly overrides it.
+	// cancelled. It overrides Gated; HardGatesOnly overrides it.
 	GatesOnly bool
 	// RuntimeKinds keeps tasks whose effective runtime_state kind is any of
 	// these. As in TaskFilter.RuntimeKind, `working` also matches a card with no

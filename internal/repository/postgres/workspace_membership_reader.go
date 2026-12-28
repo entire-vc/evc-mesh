@@ -42,7 +42,7 @@ func (r *WorkspaceMembershipReader) IsWorkspaceMember(ctx context.Context, works
 			WHERE id = $1 AND owner_id = $2 AND deleted_at IS NULL
 		)`
 	var ok bool
-	if err := r.db.QueryRowContext(ctx, q, workspaceID, userID).Scan(&ok); err != nil {
+	if err := workspaceGet(ctx, r.db, workspaceID, &ok, q, workspaceID, userID); err != nil {
 		return false, err
 	}
 	return ok, nil

@@ -144,7 +144,7 @@ func (a Actor) isAdmin() bool { return a.Role == roleOwner || a.Role == roleAdmi
 func (s *Service) ResolveActor(ctx context.Context, workspaceID, userID uuid.UUID) (Actor, error) {
 	var role string
 	err := s.db.GetContext(ctx, &role, `
-		SELECT role FROM workspace_members WHERE workspace_id = $1 AND user_id = $2
+		SELECT role FROM mesh_workspace_member_role($1, $2) AS m(role) WHERE role IS NOT NULL
 		UNION ALL
 		SELECT 'owner' FROM workspaces WHERE id = $1 AND owner_id = $2
 		LIMIT 1`, workspaceID, userID)

@@ -8,6 +8,7 @@ import { cn } from "@/lib/cn";
 import { useMemberStore } from "@/stores/member";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { useExtensionCatalog } from "@/hooks/useExtensionCatalog";
+import { useIsInstanceAdmin } from "@/lib/extension-admin";
 import { getInstanceOverview } from "@/lib/extension-instance";
 import { ExtensionsCatalog } from "@/components/extensions/catalog";
 import { InstalledExtensions } from "@/components/extensions/installed";
@@ -39,27 +40,35 @@ export function ExtensionsPage() {
     if (workspaceId) void fetchMyRole(workspaceId);
   }, [workspaceId, fetchMyRole]);
 
-  // The instance administrator is not the same person as the admin of the current
-  // workspace: only the instance API can say who may open the settings page.
-  const [instanceAdmin, setInstanceAdmin] = useState<boolean | null>(null);
+  const isInstanceAdmin = useIsInstanceAdmin();
   const [autoUpdate, setAutoUpdate] = useState(false);
   const [installOpen, setInstallOpen] = useState(false);
-  const isInstanceAdmin = instanceAdmin === true;
-  const repoUpdates = useRepoUpdates(instanceAdmin);
+  const repoUpdates = useRepoUpdates(isInstanceAdmin);
   useEffect(() => {
+    if (!isInstanceAdmin) {
+      setAutoUpdate(false);
+      return;
+    }
     let live = true;
     getInstanceOverview().then(
       (ov) => {
-        if (!live) return;
-        setInstanceAdmin(true);
-        setAutoUpdate(ov.auto_update);
+        if (live) setAutoUpdate(ov.auto_update);
       },
-      () => live && setInstanceAdmin(false),
+      () => {},
     );
     return () => {
       live = false;
     };
-  }, []);
+  }, [isInstanceAdmin]);
+
+  if (!isInstanceAdmin && tab === "updates") {
+    const next = new URLSearchParams(search);
+    next.delete("tab");
+    const qs = next.toString();
+    return <Navigate to={{ search: qs ? `?${qs}` : "" }} replace />;
+  }
+
+  const visibleTabs = isInstanceAdmin ? TABS : TABS.filter((id) => id !== "updates");
 
   const select = (next: ExtensionsTab) => {
     const params = new URLSearchParams(search);
@@ -90,7 +99,7 @@ export function ExtensionsPage() {
         aria-label={t("extensionsPage.tabs.label")}
         className="mb-4 flex gap-1 border-b border-border"
       >
-        {TABS.map((id) => {
+        {visibleTabs.map((id) => {
           const active = tab === id;
           return (
             <button

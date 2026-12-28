@@ -93,6 +93,19 @@ func registerPublicRoutes(deps *apiDeps) {
 	// link. No rate limit needed (read-only, no brute-force surface).
 	v1.GET("/auth/config", authHandler.Config)
 
+	// Inbound OIDC SSO login and callback (PKCE + signed tx cookie).
+	// Registered unconditionally so disabled deployments return 404/sso_unavailable.
+	oidcSSOGroup := v1.Group("/auth/oidc")
+	oidcSSOGroup.Use(mw.RateLimit(mw.RateLimitConfig{
+		Enabled:     cfg.RateLimit.Enabled && ipTrusted,
+		RPM:         cfg.RateLimit.RefreshRPM,
+		KeyFunc:     mw.RateLimitKeyByIP,
+		RedisClient: sharedRedis,
+		Name:        "auth-oidc-sso",
+	}))
+	oidcSSOGroup.GET("/login", deps.oidcSSOHandler.Login)
+	oidcSSOGroup.GET("/callback", deps.oidcSSOHandler.Callback)
+
 	// /auth/refresh: separate, fleet-safe per-IP limit (60 RPM default).
 	// Refresh requires a valid refresh token — credential brute-force is not
 	// a concern. A fleet of agents on a shared egress IP must all be able to
@@ -117,7 +130,7 @@ func registerPublicRoutes(deps *apiDeps) {
 		Name:        "invite-accept",
 	}))
 	invitePublicGroup.GET("/:token", inviteHandler.GetByToken)
-	invitePublicGroup.POST("/:token/accept", inviteHandler.Accept)
+	invitePublicGroup.POST("/:token/accept", inviteHandler.Accept, mw.OptionalAuth(authService, agentService, oauthService))
 
 	// Workspace icon (read). Unauthenticated on purpose, and it has to be: the
 	// UI renders it as <img src="/api/v1/workspaces/{id}/icon"> and hands the

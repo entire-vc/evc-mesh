@@ -20,6 +20,7 @@ vi.mock("@/lib/extension-instance", async (orig) => ({
 
 import { setLanguage } from "@/i18n";
 import { ExtensionConnectPage } from "@/pages/extension-connect";
+import { useAuthStore } from "@/stores/auth";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { useMemberStore } from "@/stores/member";
 import { ThemeSettingsPanel } from "@/components/themes/theme-settings-panel";
@@ -56,6 +57,7 @@ beforeEach(async () => {
   overview.mockReset();
   overview.mockRejectedValue(Object.assign(new Error("forbidden"), { status: 403 }));
   await setLanguage("en");
+  useAuthStore.setState({ user: { id: "u1", email: "u@e.com", name: "U", avatar_url: "", is_active: true, is_instance_admin: false, created_at: "", updated_at: "" } });
   useWorkspaceStore.setState({ currentWorkspace: { id: "ws-1" } } as never);
   useMemberStore.setState({ myRole: "owner" } as never);
 });
@@ -198,20 +200,27 @@ describe("connect wizard", () => {
     expect(api).not.toHaveBeenCalled();
   });
 
-  it("instance admin sees the instance-settings link on the settings step", async () => {
-    overview.mockResolvedValue({});
+  it("instance admin sees the instance-settings link on the settings step without probing overview", async () => {
+    useAuthStore.setState({ user: { id: "u1", email: "u@e.com", name: "U", avatar_url: "", is_active: true, is_instance_admin: true, created_at: "", updated_at: "" } });
     mount(mergeCatalog([sum("gitlab")], [ws("gitlab", { enabled: true, source: "instance" })]));
     fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(next());
     expect(await screen.findByRole("button", { name: "Change instance settings" })).toBeTruthy();
+    expect(overview).not.toHaveBeenCalled();
   });
 
-  it("non-admin (instance API forbids) gets no instance-settings link", async () => {
+  it("non-admin gets no instance-settings link and never calls instance/overview", async () => {
     mount(mergeCatalog([sum("gitlab")], [ws("gitlab", { enabled: true, source: "instance" })]));
     fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(next());
-    await waitFor(() => expect(overview).toHaveBeenCalled());
     expect(screen.queryByRole("button", { name: "Change instance settings" })).toBeNull();
+    expect(overview).not.toHaveBeenCalled();
+  });
+
+  it("refuses connect wizard for instance-only extensions (levels.workspace === false)", () => {
+    mount(mergeCatalog([sum("gitlab", { manifest: { ...manifest, levels: { instance: true, workspace: false } } })], [ws("gitlab")]));
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(screen.queryByRole("checkbox")).toBeNull();
   });
 
   it("instance-configured extension without workspace fields still never calls connect", async () => {

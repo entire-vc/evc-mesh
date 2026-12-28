@@ -51,7 +51,7 @@ func putTelegramPreferences(t *testing.T, db *sqlx.DB, userID uuid.UUID, existin
 func TestUpdatePreferences_TelegramEnableWithoutUsernameIsRejected(t *testing.T) {
 	db, mock := newSQLMock(t)
 	wsID, member := uuid.New(), uuid.New()
-	mock.ExpectQuery(`SELECT wm\.role FROM workspace_members wm\s+JOIN workspaces w ON w\.id = wm\.workspace_id\s+WHERE wm\.workspace_id = \$1 AND wm\.user_id = \$2 AND w\.deleted_at IS NULL`).
+	mock.ExpectQuery(`SELECT m.role FROM workspaces w\s+CROSS JOIN LATERAL mesh_workspace_member_role\(w.id, \$2\) AS m\(role\)\s+WHERE w.id = \$1 AND w.deleted_at IS NULL AND m.role IS NOT NULL`).
 		WithArgs(wsID, member).
 		WillReturnRows(sqlmock.NewRows([]string{"role"}).AddRow("member"))
 
@@ -67,7 +67,7 @@ func TestUpdatePreferences_TelegramEnableWithoutUsernameIsRejected(t *testing.T)
 func TestUpdatePreferences_TelegramFirstEnableIssuesABindToken(t *testing.T) {
 	db, mock := newSQLMock(t)
 	wsID, member := uuid.New(), uuid.New()
-	mock.ExpectQuery(`SELECT wm\.role FROM workspace_members wm\s+JOIN workspaces w ON w\.id = wm\.workspace_id\s+WHERE wm\.workspace_id = \$1 AND wm\.user_id = \$2 AND w\.deleted_at IS NULL`).
+	mock.ExpectQuery(`SELECT m.role FROM workspaces w\s+CROSS JOIN LATERAL mesh_workspace_member_role\(w.id, \$2\) AS m\(role\)\s+WHERE w.id = \$1 AND w.deleted_at IS NULL AND m.role IS NOT NULL`).
 		WithArgs(wsID, member).
 		WillReturnRows(sqlmock.NewRows([]string{"role"}).AddRow("member"))
 
@@ -93,7 +93,7 @@ func TestUpdatePreferences_TelegramFirstEnableIssuesABindToken(t *testing.T) {
 func TestUpdatePreferences_TelegramAlreadyBoundDoesNotReissueToken(t *testing.T) {
 	db, mock := newSQLMock(t)
 	wsID, member := uuid.New(), uuid.New()
-	mock.ExpectQuery(`SELECT wm\.role FROM workspace_members wm\s+JOIN workspaces w ON w\.id = wm\.workspace_id\s+WHERE wm\.workspace_id = \$1 AND wm\.user_id = \$2 AND w\.deleted_at IS NULL`).
+	mock.ExpectQuery(`SELECT m.role FROM workspaces w\s+CROSS JOIN LATERAL mesh_workspace_member_role\(w.id, \$2\) AS m\(role\)\s+WHERE w.id = \$1 AND w.deleted_at IS NULL AND m.role IS NOT NULL`).
 		WithArgs(wsID, member).
 		WillReturnRows(sqlmock.NewRows([]string{"role"}).AddRow("member"))
 
@@ -119,7 +119,7 @@ func TestUpdatePreferences_TelegramAlreadyBoundDoesNotReissueToken(t *testing.T)
 func TestUpdatePreferences_TelegramDisableDoesNotRequireUsername(t *testing.T) {
 	db, mock := newSQLMock(t)
 	wsID, member := uuid.New(), uuid.New()
-	mock.ExpectQuery(`SELECT wm\.role FROM workspace_members wm\s+JOIN workspaces w ON w\.id = wm\.workspace_id\s+WHERE wm\.workspace_id = \$1 AND wm\.user_id = \$2 AND w\.deleted_at IS NULL`).
+	mock.ExpectQuery(`SELECT m.role FROM workspaces w\s+CROSS JOIN LATERAL mesh_workspace_member_role\(w.id, \$2\) AS m\(role\)\s+WHERE w.id = \$1 AND w.deleted_at IS NULL AND m.role IS NOT NULL`).
 		WithArgs(wsID, member).
 		WillReturnRows(sqlmock.NewRows([]string{"role"}).AddRow("member"))
 
@@ -137,7 +137,7 @@ func TestUpdatePreferences_TelegramDisableDoesNotRequireUsername(t *testing.T) {
 func TestUpdatePreferences_TelegramDisableClearsChatID(t *testing.T) {
 	db, mock := newSQLMock(t)
 	wsID, member := uuid.New(), uuid.New()
-	mock.ExpectQuery(`SELECT wm\.role FROM workspace_members wm\s+JOIN workspaces w ON w\.id = wm\.workspace_id\s+WHERE wm\.workspace_id = \$1 AND wm\.user_id = \$2 AND w\.deleted_at IS NULL`).
+	mock.ExpectQuery(`SELECT m.role FROM workspaces w\s+CROSS JOIN LATERAL mesh_workspace_member_role\(w.id, \$2\) AS m\(role\)\s+WHERE w.id = \$1 AND w.deleted_at IS NULL AND m.role IS NOT NULL`).
 		WithArgs(wsID, member).
 		WillReturnRows(sqlmock.NewRows([]string{"role"}).AddRow("member"))
 
@@ -164,7 +164,7 @@ func TestUpdatePreferences_TelegramDisableClearsChatID(t *testing.T) {
 func TestUpdatePreferences_TelegramReenableAfterDisableIssuesFreshToken(t *testing.T) {
 	db, mock := newSQLMock(t)
 	wsID, member := uuid.New(), uuid.New()
-	mock.ExpectQuery(`SELECT wm\.role FROM workspace_members wm\s+JOIN workspaces w ON w\.id = wm\.workspace_id\s+WHERE wm\.workspace_id = \$1 AND wm\.user_id = \$2 AND w\.deleted_at IS NULL`).
+	mock.ExpectQuery(`SELECT m.role FROM workspaces w\s+CROSS JOIN LATERAL mesh_workspace_member_role\(w.id, \$2\) AS m\(role\)\s+WHERE w.id = \$1 AND w.deleted_at IS NULL AND m.role IS NOT NULL`).
 		WithArgs(wsID, member).
 		WillReturnRows(sqlmock.NewRows([]string{"role"}).AddRow("member"))
 
@@ -336,7 +336,7 @@ func TestGetTelegramBotInfo_InvalidWorkspaceID(t *testing.T) {
 func TestUpdatePreferences_TelegramUnknownScopeIsRejected(t *testing.T) {
 	db, mock := newSQLMock(t)
 	wsID, member := uuid.New(), uuid.New()
-	mock.ExpectQuery(`SELECT wm\.role FROM workspace_members wm\s+JOIN workspaces w ON w\.id = wm\.workspace_id\s+WHERE wm\.workspace_id = \$1 AND wm\.user_id = \$2 AND w\.deleted_at IS NULL`).
+	mock.ExpectQuery(`SELECT m.role FROM workspaces w\s+CROSS JOIN LATERAL mesh_workspace_member_role\(w.id, \$2\) AS m\(role\)\s+WHERE w.id = \$1 AND w.deleted_at IS NULL AND m.role IS NOT NULL`).
 		WithArgs(wsID, member).
 		WillReturnRows(sqlmock.NewRows([]string{"role"}).AddRow("member"))
 
@@ -352,7 +352,7 @@ func TestUpdatePreferences_TelegramUnknownScopeIsRejected(t *testing.T) {
 func TestUpdatePreferences_TelegramScopeIsStored(t *testing.T) {
 	db, mock := newSQLMock(t)
 	wsID, member := uuid.New(), uuid.New()
-	mock.ExpectQuery(`SELECT wm\.role FROM workspace_members wm\s+JOIN workspaces w ON w\.id = wm\.workspace_id\s+WHERE wm\.workspace_id = \$1 AND wm\.user_id = \$2 AND w\.deleted_at IS NULL`).
+	mock.ExpectQuery(`SELECT m.role FROM workspaces w\s+CROSS JOIN LATERAL mesh_workspace_member_role\(w.id, \$2\) AS m\(role\)\s+WHERE w.id = \$1 AND w.deleted_at IS NULL AND m.role IS NOT NULL`).
 		WithArgs(wsID, member).
 		WillReturnRows(sqlmock.NewRows([]string{"role"}).AddRow("member"))
 

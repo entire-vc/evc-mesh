@@ -1,6 +1,13 @@
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
-import { DEFAULT_LANGUAGE, LANGUAGES, normalizeLanguage, resolveLanguage, type LanguageCode } from "./config";
+import {
+  DEFAULT_LANGUAGE,
+  LANGUAGES,
+  normalizeLanguage,
+  readCachedDefaultLocale,
+  resolveLanguage,
+  type LanguageCode,
+} from "./config";
 
 // src/locales/<lang>/<namespace>.json - one namespace per section of the app.
 // `common` is bundled (login and the language switch need it before anything
@@ -73,7 +80,7 @@ const useBackend = import.meta.env.MODE !== "test";
 void (useBackend ? i18n.use(chunkBackend) : i18n).use(initReactI18next).init({
   resources,
   partialBundledLanguages: true,
-  lng: resolveLanguage(undefined, browserLanguages()),
+  lng: resolveLanguage(undefined, browserLanguages(), readCachedDefaultLocale()),
   fallbackLng: DEFAULT_LANGUAGE,
   supportedLngs: LANGUAGES.map((l) => l.code),
   ns: ["common"], // the rest are added by loadNamespaces() (useTranslation)

@@ -350,15 +350,16 @@ func TestAssigneeEnrolment_SubtaskToUserWithMistypedAssigneeType(t *testing.T) {
 	userRepo.AddUser(wsID, &domain.User{ID: humanID, Username: "owner"})
 	svc.userRepo = userRepo
 
-	todoID := uuid.New()
+	todoID, backlogID := uuid.New(), uuid.New()
 	statusRepo.items[todoID] = &domain.TaskStatus{ID: todoID, ProjectID: projectID, Category: domain.StatusCategoryTodo, Name: "todo"}
+	statusRepo.items[backlogID] = &domain.TaskStatus{ID: backlogID, ProjectID: projectID, Category: domain.StatusCategoryBacklog, Name: "backlog"}
 	projRepo.items[projectID] = &domain.Project{ID: projectID, WorkspaceID: wsID}
 	taskRepo.items[parentID] = &domain.Task{ID: parentID, ProjectID: projectID, StatusID: todoID, Title: "epic"}
 
 	ctx = actorctx.WithActor(ctx, captainID, domain.ActorTypeAgent)
 	child, err := svc.CreateSubtask(ctx, parentID, CreateSubtaskInput{
 		Title:      "human review step",
-		StatusID:   &todoID,
+		StatusID:   &backlogID,
 		AssigneeID: &humanID,
 		// The lie the handler tells when assignee_type is omitted:
 		AssigneeType: domain.AssigneeTypeAgent,

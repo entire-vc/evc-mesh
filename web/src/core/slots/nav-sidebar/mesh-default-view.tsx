@@ -1,7 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useLocation } from "react-router";
 import { AlertTriangle, ArchiveRestore, ChevronDown, ChevronRight, FolderKanban, Plus } from "lucide-react";
+
+const SidebarQuotaIndicator = lazy(() =>
+  import("@/components/quota-exceeded-dialog").then((m) => ({ default: m.SidebarQuotaIndicator })),
+);
 import { cn } from "@/lib/cn";
 import {
   PROJECT_RAIL_ICON_LABEL,
@@ -264,8 +268,8 @@ export const MeshDefaultNavSidebar: NavSidebarView & { supportsDashboardGroups?:
       {toggle}
       {/* Workspace switcher */}
       <div className="flex h-14 items-center border-b border-sidebar-border px-3">
-        <DropdownMenu>
-          <DropdownMenuTrigger className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-sm font-semibold text-sidebar-foreground hover:bg-sidebar-accent">
+        <DropdownMenu className="w-full min-w-0">
+          <DropdownMenuTrigger className="flex w-full min-w-0 overflow-hidden items-center gap-2 rounded-lg px-2 py-1.5 text-sm font-semibold text-sidebar-foreground hover:bg-sidebar-accent">
             <WorkspaceLogo iconUrl={workspace.logoUrl} name={workspace.name} variant="expanded" />
             <span className="flex-1 truncate text-left">
               {workspace.name || t("sidebar.workspaceSwitcher.select")}
@@ -465,6 +469,11 @@ export const MeshDefaultNavSidebar: NavSidebarView & { supportsDashboardGroups?:
         {footer.map((item) => (
           <RowItem key={item.id} item={item} />
         ))}
+        {data.quotaWarning && (
+          <Suspense fallback={null}>
+            <SidebarQuotaIndicator warning={data.quotaWarning} />
+          </Suspense>
+        )}
       </div>
     </aside>
   );

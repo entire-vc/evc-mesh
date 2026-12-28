@@ -37,10 +37,12 @@ var memberRowColumns = []string{
 func TestWorkspaceMemberRepo_Create_ReturnsProfileDefaults(t *testing.T) {
 	repo, mock := newMemberProfileRepo(t)
 	m := &domain.WorkspaceMember{ID: uuid.New(), WorkspaceID: uuid.New(), UserID: uuid.New(), Role: domain.RoleMember}
+	expectWorkspaceTx(mock, m.WorkspaceID)
 	mock.ExpectQuery(regexp.QuoteMeta("RETURNING capabilities, responsibility_zone, availability")).
 		WillReturnRows(sqlmock.NewRows([]string{"capabilities", "responsibility_zone", "availability"}).
 			AddRow([]byte(`[]`), "", "business-hours"))
 
+	mock.ExpectCommit()
 	require.NoError(t, repo.Create(context.Background(), m))
 	assert.JSONEq(t, `[]`, string(m.Capabilities))
 	assert.Equal(t, "business-hours", m.Availability)
@@ -50,11 +52,13 @@ func TestWorkspaceMemberRepo_Create_ReturnsProfileDefaults(t *testing.T) {
 func TestWorkspaceMemberRepo_GetByWorkspaceAndUser_ReadsProfile(t *testing.T) {
 	repo, mock := newMemberProfileRepo(t)
 	wsID, userID := uuid.New(), uuid.New()
+	expectWorkspaceTx(mock, wsID)
 	mock.ExpectQuery(regexp.QuoteMeta("capabilities, responsibility_zone, availability")).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "workspace_id", "user_id", "role", "invited_by",
 			"capabilities", "responsibility_zone", "availability", "created_at", "updated_at"}).
 			AddRow(uuid.New(), wsID, userID, "member", nil, []byte(`["go"]`), "X", "async", time.Now(), time.Now()))
 
+	mock.ExpectCommit()
 	got, err := repo.GetByWorkspaceAndUser(context.Background(), wsID, userID)
 	require.NoError(t, err)
 	require.NotNil(t, got)
@@ -71,8 +75,10 @@ func TestWorkspaceMemberRepo_ListQueries_ReadProfile(t *testing.T) {
 
 	t.Run("List", func(t *testing.T) {
 		repo, mock := newMemberProfileRepo(t)
+		expectWorkspaceTx(mock, wsID)
 		mock.ExpectQuery(regexp.QuoteMeta("wm.capabilities, wm.responsibility_zone, wm.availability")).
 			WillReturnRows(sqlmock.NewRows(memberRowColumns).AddRow(row...))
+		mock.ExpectCommit()
 		got, err := repo.List(ctx, wsID)
 		require.NoError(t, err)
 		require.Len(t, got, 1)
@@ -83,9 +89,11 @@ func TestWorkspaceMemberRepo_ListQueries_ReadProfile(t *testing.T) {
 
 	t.Run("ListWithProjects", func(t *testing.T) {
 		repo, mock := newMemberProfileRepo(t)
+		expectWorkspaceTx(mock, wsID)
 		mock.ExpectQuery(regexp.QuoteMeta("wm.capabilities, wm.responsibility_zone, wm.availability")).
 			WillReturnRows(sqlmock.NewRows(append(append([]string{}, memberRowColumns...), "project_names")).
 				AddRow(append(append([]driver.Value{}, row...), []byte(`["P"]`))...))
+		mock.ExpectCommit()
 		got, err := repo.ListWithProjects(ctx, wsID)
 		require.NoError(t, err)
 		require.Len(t, got, 1)
@@ -104,9 +112,11 @@ func TestWorkspaceMemberRepo_UpdateProfile(t *testing.T) {
 
 	t.Run("nil fields go as NULL so COALESCE keeps them", func(t *testing.T) {
 		repo, mock := newMemberProfileRepo(t)
+		expectWorkspaceTx(mock, wsID)
 		mock.ExpectExec(update).
 			WithArgs(wsID, userID, `["go"]`, &zone, nil, sqlmock.AnyArg()).
 			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
 		found, err := repo.UpdateProfile(ctx, wsID, userID, domain.MemberProfileUpdate{
 			Capabilities: []byte(`["go"]`), ResponsibilityZone: &zone,
 		})
@@ -117,7 +127,9 @@ func TestWorkspaceMemberRepo_UpdateProfile(t *testing.T) {
 
 	t.Run("no row means not a member", func(t *testing.T) {
 		repo, mock := newMemberProfileRepo(t)
+		expectWorkspaceTx(mock, wsID)
 		mock.ExpectExec(update).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectCommit()
 		found, err := repo.UpdateProfile(ctx, wsID, userID, domain.MemberProfileUpdate{ResponsibilityZone: &zone})
 		require.NoError(t, err)
 		assert.False(t, found)
@@ -125,14 +137,18 @@ func TestWorkspaceMemberRepo_UpdateProfile(t *testing.T) {
 
 	t.Run("exec error", func(t *testing.T) {
 		repo, mock := newMemberProfileRepo(t)
+		expectWorkspaceTx(mock, wsID)
 		mock.ExpectExec(update).WillReturnError(errors.New("db down"))
+		mock.ExpectRollback()
 		_, err := repo.UpdateProfile(ctx, wsID, userID, domain.MemberProfileUpdate{ResponsibilityZone: &zone})
 		require.ErrorContains(t, err, "db down")
 	})
 
 	t.Run("rows affected error", func(t *testing.T) {
 		repo, mock := newMemberProfileRepo(t)
+		expectWorkspaceTx(mock, wsID)
 		mock.ExpectExec(update).WillReturnResult(sqlmock.NewErrorResult(errors.New("no count")))
+		mock.ExpectCommit()
 		_, err := repo.UpdateProfile(ctx, wsID, userID, domain.MemberProfileUpdate{ResponsibilityZone: &zone})
 		require.ErrorContains(t, err, "no count")
 	})

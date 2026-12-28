@@ -60,6 +60,7 @@ type apiDeps struct {
 	eventBusRepo                     *postgres.EventBusMessageRepo
 	activityLogRepo                  *postgres.ActivityLogRepo
 	userRepo                         *postgres.UserRepo
+	userIdentityRepo                 *postgres.UserIdentityRepo
 	refreshTokenRepo                 *postgres.RefreshTokenRepo
 	workspaceMemberRepo              *postgres.WorkspaceMemberRepo
 	projectMemberRepo                *postgres.ProjectMemberRepo
@@ -95,7 +96,10 @@ type apiDeps struct {
 	commentDeliveryRepo              *postgres.CommentDeliveryOutcomeRepo
 	documentCommentMentionRepo       *postgres.DocumentCommentMentionRepo
 	authService                      *auth.Service
+	oidcSSOService                   *auth.OIDCSSOService
 	workspaceService                 service.WorkspaceService
+	quotaService                     service.QuotaService
+	quotaHandler                     *handler.QuotaHandler
 	projectService                   service.ProjectService
 	customFieldService               service.CustomFieldService
 	ruleService                      service.RuleService
@@ -176,6 +180,7 @@ type apiDeps struct {
 	documentCommentService           service.DocumentCommentService
 	eb                               *eventbus.EventBus
 	authHandler                      *handler.AuthHandler
+	oidcSSOHandler                   *handler.OIDCSSOHandler
 	workspaceHandler                 *handler.WorkspaceHandler
 	projectHandler                   *handler.ProjectHandler
 	sessionRepo                      *postgres.SessionRepo

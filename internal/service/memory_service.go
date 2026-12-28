@@ -45,6 +45,12 @@ type memoryService struct {
 	// and so tests can set them without mutating process state.
 	rrfVectorWeight float64
 	rrfTextWeight   float64
+	quotaSvc        QuotaService
+}
+
+// SetQuotaService wires optional quota enforcement into memory creation.
+func (s *memoryService) SetQuotaService(q QuotaService) {
+	s.quotaSvc = q
 }
 
 // MemoryServiceOption configures a MemoryService.
@@ -154,7 +160,7 @@ func NewMemoryService(memRepo repository.MemoryRepository, edgeRepo repository.M
 // Remember upserts a memory entry. It returns "created" if the key did not exist before,
 // or "updated" if an existing entry was overwritten.
 // After a successful upsert, it asynchronously embeds the content when an embedder is configured.
-func (s *memoryService) Remember(ctx context.Context, mem *domain.Memory, intent domain.MemoryWriteIntent) (RememberResult, error) {
+func (s *memoryService) Remember(ctx context.Context, mem *domain.Memory, intent domain.MemoryWriteIntent, checks ...MemoryProjectWriteCheck) (RememberResult, error) {
 	if mem.Key == "" {
 		return RememberResult{}, apierror.ValidationError(map[string]string{
 			"key": "key is required",
@@ -321,6 +327,15 @@ func (s *memoryService) Remember(ctx context.Context, mem *domain.Memory, intent
 		mem.ProjectID = &pid
 	}
 
+	// The destination may have been inferred from a project tag or a source task.
+	if mem.ProjectID != nil {
+		for _, check := range checks {
+			if err := check(*mem.ProjectID); err != nil {
+				return RememberResult{}, err
+			}
+		}
+	}
+
 	// Determine whether this is a create or update by checking for an existing entry.
 	existing, err := s.memRepo.GetByKey(ctx, mem.WorkspaceID, mem.ProjectID, mem.AgentID, mem.Key, mem.Scope)
 	if err != nil {
@@ -399,7 +414,50 @@ func (s *memoryService) Remember(ctx context.Context, mem *domain.Memory, intent
 		mem.ThreadID = sourceTask.ThreadID
 	}
 
-	if err := s.memRepo.Upsert(ctx, mem, intent); err != nil {
+	if s.quotaSvc != nil {
+		if err := s.quotaSvc.WithMemoryWriteQuota(ctx, mem.WorkspaceID, func(txCtx context.Context) (bool, error) {
+			// Re-check inside the workspace lock so concurrent upserts on the
+			// same key update in place instead of hitting a false 402 at cap.
+			cur, lookupErr := s.memRepo.GetByKey(txCtx, mem.WorkspaceID, mem.ProjectID, mem.AgentID, mem.Key, mem.Scope)
+			if lookupErr != nil {
+				return false, fmt.Errorf("memory remember: lookup existing: %w", lookupErr)
+			}
+			curArchived := false
+			if cur == nil {
+				arch, archErr := s.memRepo.GetHandArchivedByKey(txCtx, mem.WorkspaceID, mem.ProjectID, mem.AgentID, mem.Key, mem.Scope)
+				if archErr != nil {
+					return false, fmt.Errorf("memory remember: lookup archived: %w", archErr)
+				}
+				if arch != nil {
+					cur = arch
+					curArchived = true
+				}
+			}
+			if cur != nil {
+				existing = cur
+				archivedTarget = curArchived
+				outcome = "updated"
+				mem.ID = cur.ID
+				mem.Archived = cur.Archived
+				return false, nil
+			}
+			existing = nil
+			archivedTarget = false
+			outcome = "created"
+			mem.ID = uuid.Nil
+			mem.Archived = false
+			return true, nil
+		}, func(txCtx context.Context) error {
+			return s.memRepo.Upsert(txCtx, mem, intent)
+		}); err != nil {
+			var conflict *domain.MemoryVersionConflictError
+			var apiErr *apierror.Error
+			if errors.As(err, &conflict) || errors.As(err, &apiErr) {
+				return RememberResult{}, err
+			}
+			return RememberResult{}, fmt.Errorf("memory remember: upsert: %w", err)
+		}
+	} else if err := s.memRepo.Upsert(ctx, mem, intent); err != nil {
 		// A lost conditional write is the caller's answer, not an internal
 		// failure: it is returned unwrapped so the handler can map it to 409
 		// and hand the caller both version numbers.
@@ -617,7 +675,29 @@ func (s *memoryService) ExtractFromEvent(ctx context.Context, event *domain.Even
 		return nil
 	}
 
-	if err := s.memRepo.Upsert(ctx, mem, domain.MemoryWriteIntent{
+	if s.quotaSvc != nil {
+		if err := s.quotaSvc.WithMemoryWriteQuota(ctx, mem.WorkspaceID, func(txCtx context.Context) (bool, error) {
+			cur, lookupErr := s.memRepo.GetByKey(txCtx, mem.WorkspaceID, mem.ProjectID, mem.AgentID, mem.Key, mem.Scope)
+			if lookupErr != nil {
+				return false, fmt.Errorf("memory extract from event: lookup existing: %w", lookupErr)
+			}
+			if cur != nil {
+				mem.ID = cur.ID
+				return false, nil
+			}
+			return true, nil
+		}, func(txCtx context.Context) error {
+			return s.memRepo.Upsert(txCtx, mem, domain.MemoryWriteIntent{
+				Reason: "extracted from event payload",
+			})
+		}); err != nil {
+			var apiErr *apierror.Error
+			if errors.As(err, &apiErr) {
+				return err
+			}
+			return fmt.Errorf("memory extract from event: upsert: %w", err)
+		}
+	} else if err := s.memRepo.Upsert(ctx, mem, domain.MemoryWriteIntent{
 		Reason: "extracted from event payload",
 	}); err != nil {
 		return fmt.Errorf("memory extract from event: upsert: %w", err)
@@ -673,10 +753,31 @@ func (s *memoryService) autoExtractFromContextUpdate(event *domain.EventBusMessa
 
 // ImportMemories parses a YAML export document and upserts each memory entry.
 // Returns the count of successfully imported memories.
-func (s *memoryService) ImportMemories(ctx context.Context, workspaceID uuid.UUID, data []byte) (int, error) {
+func (s *memoryService) ImportMemories(ctx context.Context, workspaceID uuid.UUID, data []byte, checks ...MemoryProjectWriteCheck) (int, error) {
 	var doc memoryExportDoc
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return 0, apierror.BadRequest("invalid YAML: " + err.Error())
+	}
+
+	// Authorize the project destinations before importing any rows.
+	projects := make(map[string]uuid.UUID)
+	for _, item := range doc.Memories {
+		if item.ProjectID == "" {
+			continue
+		}
+		if _, seen := projects[item.ProjectID]; seen {
+			continue
+		}
+		pid, err := uuid.Parse(item.ProjectID)
+		if err != nil {
+			continue
+		}
+		for _, check := range checks {
+			if err := check(pid); err != nil {
+				return 0, err
+			}
+		}
+		projects[item.ProjectID] = pid
 	}
 
 	count := 0
@@ -694,11 +795,8 @@ func (s *memoryService) ImportMemories(ctx context.Context, workspaceID uuid.UUI
 		}
 
 		var projID *uuid.UUID
-		if item.ProjectID != "" {
-			pid, err := uuid.Parse(item.ProjectID)
-			if err == nil {
-				projID = &pid
-			}
+		if pid, ok := projects[item.ProjectID]; ok {
+			projID = &pid
 		}
 
 		sourceType := domain.MemorySourceType(item.SourceType)
@@ -749,7 +847,30 @@ func (s *memoryService) ImportMemories(ctx context.Context, workspaceID uuid.UUI
 			continue
 		}
 
-		if err := s.memRepo.Upsert(ctx, mem, domain.MemoryWriteIntent{
+		if s.quotaSvc != nil {
+			if err := s.quotaSvc.WithMemoryWriteQuota(ctx, workspaceID, func(txCtx context.Context) (bool, error) {
+				cur, lookupErr := s.memRepo.GetByKey(txCtx, workspaceID, mem.ProjectID, mem.AgentID, mem.Key, mem.Scope)
+				if lookupErr != nil {
+					return false, lookupErr
+				}
+				if cur != nil {
+					mem.ID = cur.ID
+					return false, nil
+				}
+				return true, nil
+			}, func(txCtx context.Context) error {
+				return s.memRepo.Upsert(txCtx, mem, domain.MemoryWriteIntent{
+					Reason: "bulk import",
+				})
+			}); err != nil {
+				var apiErr *apierror.Error
+				if errors.As(err, &apiErr) && apiErr.ErrorCode == apierror.CodeQuotaExceeded {
+					return count, err
+				}
+				slog.Warn("memory import: upsert failed", "key", item.Key, "error", err)
+				continue
+			}
+		} else if err := s.memRepo.Upsert(ctx, mem, domain.MemoryWriteIntent{
 			Reason: "bulk import",
 		}); err != nil {
 			slog.Warn("memory import: upsert failed", "key", item.Key, "error", err)

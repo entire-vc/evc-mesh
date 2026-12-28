@@ -14,15 +14,18 @@ import { Input } from "@/components/ui/input";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { apiErrorMessage } from "@/lib/api-error";
 import type { Workspace } from "@/types";
+import { WorkspaceIconCard } from "./workspace-icon-card";
 
 export interface WorkspaceGeneralTabProps {
   currentWorkspace: Workspace;
   canDeleteWorkspace: boolean;
+  showIconUpload?: boolean;
 }
 
 export function WorkspaceGeneralTab({
   currentWorkspace,
   canDeleteWorkspace,
+  showIconUpload = false,
 }: WorkspaceGeneralTabProps) {
   const { t } = useTranslation("settings");
   const navigate = useNavigate();
@@ -147,6 +150,10 @@ export function WorkspaceGeneralTab({
           </form>
         </CardContent>
       </Card>
+
+      {showIconUpload && (
+        <WorkspaceIconCard currentWorkspace={currentWorkspace} />
+      )}
 
       {canDeleteWorkspace && (
         <Card className="mt-4 border-destructive/50">

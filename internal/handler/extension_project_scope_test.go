@@ -76,10 +76,12 @@ func TestUIContext_ProjectScope(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
 
-func boundHierarchyCall(h *WorkspaceExportHandler, ws uuid.UUID) *httptest.ResponseRecorder {
+func boundHierarchyCall(h *WorkspaceExportHandler, ws uuid.UUID, etag string) *httptest.ResponseRecorder {
 	e := echo.New()
 	rec := httptest.NewRecorder()
-	c := e.NewContext(httptest.NewRequest(http.MethodGet, "/", http.NoBody), rec)
+	req := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+	req.Header.Set("If-None-Match", etag)
+	c := e.NewContext(req, rec)
 	c.SetParamNames("ws_id")
 	c.SetParamValues(ws.String())
 	c.Set(middleware.ContextKeyExtensionPrincipal, &service.ExtensionPrincipal{
@@ -92,33 +94,55 @@ func boundHierarchyCall(h *WorkspaceExportHandler, ws uuid.UUID) *httptest.Respo
 
 func TestWorkspaceExportHandler_ProjectBound(t *testing.T) {
 	ws, bound, other := uuid.New(), uuid.New(), uuid.New()
-	newSnap := func() *domain.HierarchyExport {
-		return &domain.HierarchyExport{Projects: []domain.HierarchyProject{{ID: other, Slug: "o"}, {ID: bound, Slug: "b"}}}
+	visible := domain.HierarchyProjectMember{ProjectID: bound, UserID: uuid.New(), Role: domain.ProjectRoleMember}
+	hidden := domain.HierarchyProjectMember{ProjectID: other, UserID: uuid.New(), Role: domain.ProjectRoleAdmin}
+	snap := &domain.HierarchyExport{
+		Projects:       []domain.HierarchyProject{{ID: other, Slug: "o"}, {ID: bound, Slug: "b"}},
+		ProjectMembers: []domain.HierarchyProjectMember{hidden, visible},
 	}
 
 	// Without a scope checker a bound connection is refused rather than shown everything.
-	h := NewWorkspaceExportHandler(&fakeHierarchyReader{snap: newSnap(), ok: true})
-	assert.Equal(t, http.StatusForbidden, boundHierarchyCall(h, ws).Code)
+	h := NewWorkspaceExportHandler(&fakeHierarchyReader{snap: snap, ok: true})
+	assert.Equal(t, http.StatusForbidden, boundHierarchyCall(h, ws, "").Code)
 
-	h = NewWorkspaceExportHandler(&fakeHierarchyReader{snap: newSnap(), ok: true}).
+	h = NewWorkspaceExportHandler(&fakeHierarchyReader{snap: snap, ok: true}).
 		WithProjectScope(&fakeScope{allowed: map[uuid.UUID]bool{bound: true}})
-	rec := boundHierarchyCall(h, ws)
+	rec := boundHierarchyCall(h, ws, "")
 	require.Equal(t, http.StatusOK, rec.Code)
 	var out struct {
-		Projects []domain.HierarchyProject `json:"projects"`
+		Projects       []domain.HierarchyProject       `json:"projects"`
+		ProjectMembers []domain.HierarchyProjectMember `json:"project_members"`
+		Counts         map[string]int                  `json:"counts"`
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
 	require.Len(t, out.Projects, 1)
 	assert.Equal(t, bound, out.Projects[0].ID)
+	assert.Equal(t, []domain.HierarchyProjectMember{visible}, out.ProjectMembers)
+	assert.Equal(t, 1, out.Counts["project_members"])
+	etag := rec.Header().Get("ETag")
+	snap.ProjectMembers[0].Role = domain.ProjectRoleViewer
+	assert.Equal(t, http.StatusNotModified, boundHierarchyCall(h, ws, etag).Code)
+	snap.ProjectMembers[1].Role = domain.ProjectRoleAdmin
+	assert.Equal(t, http.StatusOK, boundHierarchyCall(h, ws, etag).Code)
+
+	h.WithProjectScope(&fakeScope{})
+	rec = boundHierarchyCall(h, ws, "")
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+	assert.Equal(t, []domain.HierarchyProjectMember{}, out.ProjectMembers)
+	assert.Empty(t, out.Projects)
+	assert.Zero(t, out.Counts["project_members"])
 
 	// all=true (scope switched back to workspace in the meantime): unfiltered.
-	h = NewWorkspaceExportHandler(&fakeHierarchyReader{snap: newSnap(), ok: true}).WithProjectScope(&fakeScope{all: true})
-	rec = boundHierarchyCall(h, ws)
+	h = NewWorkspaceExportHandler(&fakeHierarchyReader{snap: snap, ok: true}).WithProjectScope(&fakeScope{all: true})
+	rec = boundHierarchyCall(h, ws, "")
 	require.Equal(t, http.StatusOK, rec.Code)
-	assert.Contains(t, rec.Body.String(), other.String())
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+	assert.Equal(t, snap.ProjectMembers, out.ProjectMembers)
+	assert.Equal(t, snap.Projects, out.Projects)
 
-	h = NewWorkspaceExportHandler(&fakeHierarchyReader{snap: newSnap(), ok: true}).WithProjectScope(&fakeScope{err: errors.New("db down")})
-	assert.Equal(t, http.StatusInternalServerError, boundHierarchyCall(h, ws).Code)
+	h = NewWorkspaceExportHandler(&fakeHierarchyReader{snap: snap, ok: true}).WithProjectScope(&fakeScope{err: errors.New("db down")})
+	assert.Equal(t, http.StatusInternalServerError, boundHierarchyCall(h, ws, "").Code)
 }
 
 func TestProjectHandler_List_ExtensionScope(t *testing.T) {

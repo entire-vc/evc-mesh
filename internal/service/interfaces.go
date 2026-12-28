@@ -82,8 +82,10 @@ type MoveTaskInput struct {
 
 // AssignTaskInput holds parameters for assigning a task.
 type AssignTaskInput struct {
-	AssigneeID   *uuid.UUID          `json:"assignee_id"`
-	AssigneeType domain.AssigneeType `json:"assignee_type"`
+	// AssignmentDeadline opts a rule into transactional dependency, wait and clock checks.
+	AssignmentDeadline *time.Time
+	AssigneeID         *uuid.UUID          `json:"assignee_id"`
+	AssigneeType       domain.AssigneeType `json:"assignee_type"`
 	// Source indicates who or what is making the assignment.
 	// When Source == AssignmentSourceHuman the pin is set (or updated by another human).
 	// When Source == AssignmentSourceRule or AssignmentSourceSystem and the task is
@@ -420,6 +422,7 @@ type CommentService interface {
 // UploadArtifactInput holds parameters for uploading an artifact.
 type UploadArtifactInput struct {
 	TaskID         uuid.UUID           `json:"task_id"`
+	WorkspaceID    uuid.UUID           `json:"-"`
 	Name           string              `json:"name"`
 	ArtifactType   domain.ArtifactType `json:"artifact_type"`
 	MimeType       string              `json:"mime_type"`
@@ -1336,11 +1339,13 @@ type CreateInviteInput struct {
 	InvitedBy   uuid.UUID
 }
 
-// AcceptInviteInput holds parameters for accepting an invite and registering.
+// AcceptInviteInput holds parameters for accepting an invite and registering
+// (or joining with an already-authenticated session when AuthenticatedUserID is set).
 type AcceptInviteInput struct {
-	Token    string
-	Name     string
-	Password string
+	Token               string
+	Name                string
+	Password            string
+	AuthenticatedUserID uuid.UUID
 }
 
 // Invite delivery statuses reported by CreateInvite and ResendInvite.
@@ -1939,11 +1944,14 @@ type RememberResult struct {
 }
 
 // MemoryService provides business logic for agent persistent memory.
+// MemoryProjectWriteCheck authorizes a resolved destination before a memory write.
+type MemoryProjectWriteCheck func(projectID uuid.UUID) error
+
 type MemoryService interface {
 	// Remember writes a memory. intent carries the reason for the write and,
 	// optionally, the version the caller expects to be overwriting — a mismatch
 	// returns *domain.MemoryVersionConflictError instead of overwriting.
-	Remember(ctx context.Context, mem *domain.Memory, intent domain.MemoryWriteIntent) (RememberResult, error)
+	Remember(ctx context.Context, mem *domain.Memory, intent domain.MemoryWriteIntent, checks ...MemoryProjectWriteCheck) (RememberResult, error)
 	// ListRevisions returns one memory's recorded history, newest version first.
 	ListRevisions(ctx context.Context, memoryID uuid.UUID, limit int) ([]domain.MemoryRevision, error)
 	// Recall runs a hybrid (BM25 + vector) search. It FAILS OPEN when the embedder
@@ -1973,7 +1981,7 @@ type MemoryService interface {
 	// ExportMemories returns YAML-encoded memories for the given workspace (optionally filtered by project).
 	ExportMemories(ctx context.Context, workspaceID uuid.UUID, projectID *uuid.UUID) ([]byte, error)
 	// ImportMemories parses a YAML export and upserts each memory. Returns the count imported.
-	ImportMemories(ctx context.Context, workspaceID uuid.UUID, data []byte) (int, error)
+	ImportMemories(ctx context.Context, workspaceID uuid.UUID, data []byte, checks ...MemoryProjectWriteCheck) (int, error)
 	// BatchEmbed finds all memories without an embedding and embeds them using the configured embedder.
 	// Returns the count of memories that were successfully embedded.
 	BatchEmbed(ctx context.Context, workspaceID uuid.UUID) (int, error)

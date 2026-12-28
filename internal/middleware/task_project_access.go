@@ -59,12 +59,10 @@ var projectRecordParams = map[string]string{
 	"event_id": `SELECT project_id FROM event_bus_messages WHERE id = $1`,
 }
 
-// EnvProjectRecordAccess selects how RequireTaskProjectMember treats a refusal on
-// a projectRecordParams route: "enforce" answers it, anything else (the default,
-// "report") lets the request through and logs project_record_access_would_deny.
-// These routes were open to the whole workspace for a long time and reads carry
-// no actor in the access log, so the refusals are observed before they are
-// switched on. Read on every request; rolling back is setting it to report.
+// EnvProjectRecordAccess selects how RequireTaskProjectMember treats membership
+// refusals on projectRecordParams routes. "enforce" answers them and "report"
+// (the default) logs project_record_access_would_deny. Agent project viewers
+// are denied writes in either mode.
 const EnvProjectRecordAccess = "MESH_PROJECT_RECORD_ACCESS"
 
 func projectRecordAccessEnforced() bool {
@@ -72,24 +70,26 @@ func projectRecordAccessEnforced() bool {
 }
 
 // resolveRecordProject runs a projectRecordParams query. found is false when no
-// such record exists (or the lookup failed); a found record with a NULL project
-// returns found and a nil project.
-func resolveRecordProject(c echo.Context, db *sqlx.DB, query, raw string) (projID *uuid.UUID, found bool) {
+// such record exists. A found record with a NULL project returns a nil project.
+func resolveRecordProject(c echo.Context, db *sqlx.DB, query, raw string) (*uuid.UUID, bool, error) {
 	id, err := uuid.Parse(raw)
-	if err != nil || db == nil {
-		return nil, false
+	if err != nil {
+		return nil, false, nil
+	}
+	if db == nil {
+		return nil, false, errors.New("project record database unavailable")
 	}
 	var p uuid.NullUUID
 	if err := db.QueryRowContext(c.Request().Context(), query, id).Scan(&p); err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
-			slog.Error("project record lookup failed", "error", err, "path", c.Path())
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, false, nil
 		}
-		return nil, false
+		return nil, false, err
 	}
 	if !p.Valid {
-		return nil, true
+		return nil, true, nil
 	}
-	return &p.UUID, true
+	return &p.UUID, true, nil
 }
 
 // reportWouldDeny logs a refusal that report mode did not apply.
@@ -120,54 +120,93 @@ type ProjectAccessCheck struct {
 	Project func(projectID uuid.UUID) bool
 }
 
-// SetProjectAccess puts check on the request. RequireTaskProjectMember does it
-// for every API request; tests use it to stand in for the database.
+// requestProjectAccess distinguishes reading a reference from writing its project.
+type requestProjectAccess struct {
+	task    func(uuid.UUID, bool) string
+	project func(uuid.UUID, bool) string
+}
+
+// SetProjectAccess supplies a membership check for handler tests.
 func SetProjectAccess(c echo.Context, check ProjectAccessCheck) {
-	c.Set(contextKeyProjectAccess, check)
+	denial := func(allowed func(uuid.UUID) bool) func(uuid.UUID, bool) string {
+		return func(id uuid.UUID, _ bool) string {
+			if allowed != nil && allowed(id) {
+				return ""
+			}
+			return "project access denied"
+		}
+	}
+	c.Set(contextKeyProjectAccess, requestProjectAccess{task: denial(check.Task), project: denial(check.Project)})
 }
 
-// MayAccessTask applies the project access rule to a task named in a request
-// body. Without the check on the request it refuses: a handler mounted outside
-// the guarded group must not read as open.
+// MayAccessTask checks visibility, including when a write references another task.
 func MayAccessTask(c echo.Context, taskID uuid.UUID) bool {
-	check, ok := c.Get(contextKeyProjectAccess).(ProjectAccessCheck)
-	return ok && check.Task != nil && check.Task(taskID)
+	check, ok := c.Get(contextKeyProjectAccess).(requestProjectAccess)
+	return ok && check.task(taskID, false) == ""
 }
 
-// MayAccessProject is MayAccessTask for a project named in a request body.
+// MayAccessProject checks visibility of a project named outside the route.
 func MayAccessProject(c echo.Context, projectID uuid.UUID) bool {
-	check, ok := c.Get(contextKeyProjectAccess).(ProjectAccessCheck)
-	return ok && check.Project != nil && check.Project(projectID)
+	check, ok := c.Get(contextKeyProjectAccess).(requestProjectAccess)
+	return ok && check.project(projectID, false) == ""
 }
 
-// dbProjectAccess is the rule for ids that arrive in a body. The workspace guard
-// never saw them, and projectAccessDenial assumes it did: the owner/admin bypass
-// and the extension actor pass any project without a membership lookup. So the
-// project is first held to the workspace the request was admitted to (read when
-// the handler asks, after any route-level workspace guard has set it); no
-// workspace on the request refuses.
-func dbProjectAccess(c echo.Context, db *sqlx.DB, members ProjectMembership) ProjectAccessCheck {
-	allowed := func(projID uuid.UUID) bool {
+// CheckTaskWrite authorizes a mutation scoped to a task found by the handler.
+// inaccessible preserves the caller's response for a missing or invisible task.
+func CheckTaskWrite(c echo.Context, taskID uuid.UUID, inaccessible *apierror.Error) *apierror.Error {
+	if check, ok := c.Get(contextKeyProjectAccess).(requestProjectAccess); ok {
+		return writeAccessError(check.task(taskID, true), inaccessible)
+	}
+	return inaccessible
+}
+
+// CheckProjectWrite is CheckTaskWrite for a project found by the handler.
+func CheckProjectWrite(c echo.Context, projectID uuid.UUID, inaccessible *apierror.Error) *apierror.Error {
+	if check, ok := c.Get(contextKeyProjectAccess).(requestProjectAccess); ok {
+		return writeAccessError(check.project(projectID, true), inaccessible)
+	}
+	return inaccessible
+}
+
+func writeAccessError(denial string, inaccessible *apierror.Error) *apierror.Error {
+	switch denial {
+	case "":
+		return nil
+	case projectViewerWriteDenied, projectRoleLookupFailed:
+		return apierror.Forbidden(denial)
+	default:
+		return inaccessible
+	}
+}
+
+// dbProjectAccess checks projects found by a handler against the admitted
+// workspace before applying the project rule, which includes bypasses for some
+// actors. The handler may set the workspace after the route middleware starts.
+func dbProjectAccess(c echo.Context, db *sqlx.DB, members ProjectRoleMembership) requestProjectAccess {
+	denial := func(projID uuid.UUID, write bool) string {
 		if db == nil {
-			return false
+			return "project access denied"
 		}
 		wsID, err := GetWorkspaceID(c)
 		if err != nil {
-			return false
+			return "project access denied"
 		}
 		var projWS uuid.UUID
 		if err := db.QueryRowContext(c.Request().Context(),
-			`SELECT workspace_id FROM projects WHERE id = $1 AND deleted_at IS NULL`, projID).Scan(&projWS); err != nil {
-			return false
+			`SELECT workspace_id FROM projects WHERE id = $1 AND deleted_at IS NULL`, projID).Scan(&projWS); err != nil || projWS != wsID {
+			return "project access denied"
 		}
-		return projWS == wsID && projectAccessDenial(c, members, projID) == ""
+		return projectAccessDenial(c, members, projID, write)
 	}
-	return ProjectAccessCheck{
-		Task: func(taskID uuid.UUID) bool {
+	return requestProjectAccess{
+		task: func(taskID uuid.UUID, write bool) string {
 			projID, ok := resolveTaskProject(c.Request().Context(), db, taskID.String())
-			return ok && allowed(projID)
+			if !ok {
+				return "project access denied"
+			}
+			return denial(projID, write)
 		},
-		Project: allowed,
+		project: denial,
 	}
 }
 
@@ -208,11 +247,12 @@ func RequireTaskProjectMember(db *sqlx.DB) echo.MiddlewareFunc {
 	members := dbProjectMembership{db}
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
-			SetProjectAccess(c, dbProjectAccess(c, db, members))
+			c.Set(contextKeyProjectAccess, dbProjectAccess(c, db, members))
 			if taskProjectExemptRoutes[c.Path()] {
 				return next(c)
 			}
 			ctx := c.Request().Context()
+			write := !isReadMethod(c.Request().Method)
 			for _, name := range c.ParamNames() {
 				raw := c.Param(name)
 				if raw == "" {
@@ -224,12 +264,12 @@ func RequireTaskProjectMember(db *sqlx.DB) echo.MiddlewareFunc {
 					if !ok {
 						return c.JSON(http.StatusNotFound, apierror.NotFound("Task"))
 					}
-					if msg := projectAccessDenial(c, members, projID); msg != "" {
+					if msg := projectAccessDenial(c, members, projID, write); msg != "" {
 						return c.JSON(http.StatusForbidden, apierror.Forbidden(msg))
 					}
 				default:
 					if query, isRecord := projectRecordParams[name]; isRecord {
-						if refused, err := checkProjectRecord(c, db, members, name, query, raw); refused {
+						if refused, err := checkProjectRecord(c, db, members, name, query, raw, write); refused {
 							return err
 						}
 						continue
@@ -242,7 +282,7 @@ func RequireTaskProjectMember(db *sqlx.DB) echo.MiddlewareFunc {
 					if !ok {
 						return c.JSON(http.StatusNotFound, apierror.NotFound("resource"))
 					}
-					if msg := projectAccessDenial(c, members, projID); msg != "" {
+					if msg := projectAccessDenial(c, members, projID, write); msg != "" {
 						if name == "decision_request_id" && mayAnswerDecisionRequest(c, db) {
 							continue
 						}
@@ -288,12 +328,17 @@ func mayAnswerDecisionRequest(c echo.Context, db *sqlx.DB) bool {
 }
 
 // checkProjectRecord applies the project rule to one projectRecordParams value.
-// refused is true when the request was answered here (enforce mode); in report
-// mode a refusal is only logged. A record of the workspace (NULL project) is not
-// checked.
-func checkProjectRecord(c echo.Context, db *sqlx.DB, members ProjectMembership, name, query, raw string) (refused bool, err error) {
+// Report mode affects membership refusals. Project viewer writes are always
+// refused. Workspace records (NULL project) stay under the workspace guard.
+func checkProjectRecord(c echo.Context, db *sqlx.DB, members ProjectRoleMembership, name, query, raw string, write bool) (bool, error) {
 	enforce := projectRecordAccessEnforced()
-	projID, found := resolveRecordProject(c, db, query, raw)
+	projID, found, err := resolveRecordProject(c, db, query, raw)
+	if err != nil {
+		slog.Error("project record lookup failed", "error", err, "path", c.Path())
+		if write && IsAgent(c) {
+			return true, c.JSON(http.StatusForbidden, apierror.Forbidden(projectRoleLookupFailed))
+		}
+	}
 	if !found {
 		// The workspace guard has already answered 404 for a record that does
 		// not exist; see RequireTaskProjectMember on why that is not a pass.
@@ -305,11 +350,11 @@ func checkProjectRecord(c echo.Context, db *sqlx.DB, members ProjectMembership, 
 	if projID == nil {
 		return false, nil
 	}
-	msg := projectAccessDenial(c, members, *projID)
+	msg := projectAccessDenial(c, members, *projID, write)
 	if msg == "" {
 		return false, nil
 	}
-	if enforce {
+	if enforce || msg == projectViewerWriteDenied || msg == projectRoleLookupFailed {
 		return true, c.JSON(http.StatusForbidden, apierror.Forbidden(msg))
 	}
 	reportWouldDeny(c, name, projID, msg)

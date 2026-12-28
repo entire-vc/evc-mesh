@@ -110,6 +110,8 @@ func registerProtectedGroup(deps *apiDeps) {
 		RedisClient: sharedRedis,
 		Name:        "api",
 	}))
+	// Read-only workspace guard + throttled best-effort last_activity_at touch.
+	api.Use(mw.WorkspaceReadOnlyGuard(deps.quotaService))
 
 	// Auth - protected.
 	api.GET("/auth/me", authHandler.Me)

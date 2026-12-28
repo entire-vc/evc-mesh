@@ -259,10 +259,9 @@ func UserWorkspaceMembership(ctx context.Context, db *sqlx.DB, wsID, userID uuid
 	var member bool
 	err := db.QueryRowContext(ctx, `
 		SELECT EXISTS (
-			SELECT 1 FROM workspace_members wm
-			JOIN workspaces w ON w.id = wm.workspace_id
-			WHERE wm.workspace_id = $1 AND wm.user_id = $2 AND w.deleted_at IS NULL
-			  AND wm.role IS NOT NULL
+			SELECT 1 FROM workspaces w
+			WHERE w.id = $1 AND w.deleted_at IS NULL
+			  AND mesh_workspace_member_role(w.id, $2) IS NOT NULL
 		) OR EXISTS (
 			SELECT 1 FROM workspaces WHERE id = $1 AND owner_id = $2 AND deleted_at IS NULL
 		)`, wsID, userID).Scan(&member)

@@ -405,3 +405,57 @@ func TestTaskRepo_QueryTasks_GatesOnly(t *testing.T) {
 	assert.ElementsMatch(t, []uuid.UUID{hardGate, softGate, triageGate, plainTriage}, queryIDs(legacy))
 	assert.Equal(t, 4, legacy.TotalCount)
 }
+
+func TestTaskRepo_QueryTasks_UngatedUserAssignments(t *testing.T) {
+	db := testDB(t)
+	ws, project, todo := createTestProject(t, db)
+	repo := NewTaskRepo(db)
+	ctx := context.Background()
+
+	addUserTask := func(statusID uuid.UUID, title string) uuid.UUID {
+		t.Helper()
+		id := addTestTask(t, repo, project.ID, statusID, title)
+		_, err := db.Exec(`UPDATE tasks SET assignee_id=$2, assignee_type='user' WHERE id=$1`, id, uuid.New())
+		require.NoError(t, err)
+		return id
+	}
+	todoUser := addUserTask(todo.ID, "active todo on user")
+	wip := addTestStatus(t, db, project.ID, "working", domain.StatusCategoryInProgress)
+	wipUser := addUserTask(wip, "active in progress on user")
+	gated := addUserTask(wip, "active hard gate on user")
+	require.NoError(t, repo.SetHumanGate(ctx, gated, true))
+	for _, category := range []domain.StatusCategory{
+		domain.StatusCategoryBacklog, domain.StatusCategoryReview, domain.StatusCategoryDone, domain.StatusCategoryCancelled,
+	} {
+		addUserTask(addTestStatus(t, db, project.ID, string(category), category), string(category))
+	}
+	addTestTask(t, repo, project.ID, todo.ID, "active unassigned")
+
+	q := repository.TaskQuery{WorkspaceID: ws.ID, Viewer: repository.TaskViewer{AllProjects: true}, Gated: true}
+	check := func(want ...uuid.UUID) {
+		t.Helper()
+		page, err := repo.QueryTasks(ctx, q, pagination.Params{})
+		require.NoError(t, err)
+		ids := make([]uuid.UUID, 0, len(page.Items))
+		for _, task := range page.Items {
+			ids = append(ids, task.ID)
+			assert.Equal(t, task.ID == gated, task.HumanGate)
+		}
+		assert.ElementsMatch(t, want, ids)
+		assert.Equal(t, len(want), page.TotalCount)
+	}
+
+	check(todoUser, wipUser, gated)
+	q.GatesOnly = true
+	check(gated)
+	q.GatesOnly, q.HardGatesOnly = false, true
+	check(gated)
+	q.HardGatesOnly = false
+
+	_, err := db.Exec(`UPDATE projects SET settings='{"allow_ungated_user_assignee":true}' WHERE id=$1`, project.ID)
+	require.NoError(t, err)
+	check(gated)
+	_, err = db.Exec(`UPDATE projects SET slug='crm', settings='{}' WHERE id=$1`, project.ID)
+	require.NoError(t, err)
+	check(gated)
+}

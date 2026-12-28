@@ -41,6 +41,7 @@ const dummyUUID = "00000000-0000-0000-0000-0000000000ff"
 // added to cmd/api/main.go and not listed here, so the table cannot silently rot.
 var wsScopedRoutes = []wsRoute{
 	{http.MethodGet, "", nil},
+	{http.MethodGet, "/limits", nil},
 	{http.MethodPatch, "", map[string]string{"name": "PWNED"}},
 	{http.MethodDelete, "", nil},
 	// GET/HEAD /icon are registered exceptions — see wsPublicRoutes below and
@@ -383,7 +384,7 @@ func TestCrossTenant_WorkspaceStillWorksForItsOwner(t *testing.T) {
 	wsID := firstWorkspaceID(t, owner)
 
 	// Read-only routes only: this asserts access, not side effects.
-	readable := []string{"", "/members", "/members/me", "/projects", "/agents", "/team", "/analytics", "/analytics/quota", "/analytics/quota/current", "/events", "/config/export", "/mentionables"}
+	readable := []string{"", "/limits", "/members", "/members/me", "/projects", "/agents", "/team", "/analytics", "/analytics/quota", "/analytics/quota/current", "/events", "/config/export", "/mentionables"}
 	for _, suffix := range readable {
 		t.Run("GET /workspaces/:ws_id"+suffix, func(t *testing.T) {
 			resp := owner.Get(t, fmt.Sprintf("/api/v1/workspaces/%s%s", wsID, suffix))

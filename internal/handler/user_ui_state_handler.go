@@ -184,8 +184,7 @@ func (h *UserUIStateHandler) authorizeScope(ctx context.Context, userID uuid.UUI
 	err = h.db.QueryRowContext(ctx,
 		`SELECT EXISTS(SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2)
 		     OR EXISTS(SELECT 1 FROM projects p
-		               JOIN workspace_members wm ON wm.workspace_id = p.workspace_id
-		               WHERE p.id = $1 AND wm.user_id = $2 AND wm.role IN ($3, $4))`,
+		               WHERE p.id = $1 AND mesh_workspace_member_role(p.workspace_id, $2) IN ($3, $4))`,
 		projectID, userID, domain.RoleOwner, domain.RoleAdmin,
 	).Scan(&allowed)
 	if err != nil {

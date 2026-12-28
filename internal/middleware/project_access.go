@@ -29,10 +29,15 @@ import (
 //   - Agents never get that bypass, even with an owner/admin-role connection: always
 //     checks project_members. See the human-only guard in the implementation.
 //   - For members/viewers/agents: checks project_members table.
-//   - Returns 403 if the actor is not a project member.
+//   - Returns 403 for nonmembers and for agents with a project viewer role attempting a write.
 //
 // Must run after DualAuth and WorkspaceRLS/AgentKeyAuth (which set ContextKeyWorkspaceRole).
 func RequireProjectMember(db *sqlx.DB) echo.MiddlewareFunc {
+	return RequireProjectMemberWithRepo(NewDBProjectMembership(db))
+}
+
+// RequireProjectMemberWithRepo checks membership through the scoped repository.
+func RequireProjectMemberWithRepo(members ProjectRoleMembership) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
 			// Extract project_id from route.
@@ -67,7 +72,7 @@ func RequireProjectMember(db *sqlx.DB) echo.MiddlewareFunc {
 				return c.JSON(http.StatusBadRequest, apierror.BadRequest("invalid project_id"))
 			}
 
-			if msg := projectAccessDenial(c, dbProjectMembership{db}, projID); msg != "" {
+			if msg := projectAccessDenial(c, members, projID, !isReadMethod(c.Request().Method)); msg != "" {
 				return c.JSON(http.StatusForbidden, apierror.Forbidden(msg))
 			}
 			return next(c)
@@ -81,14 +86,26 @@ type ProjectMembership interface {
 	ExistsMember(ctx context.Context, projectID uuid.UUID, userID, agentID *uuid.UUID) (bool, error)
 }
 
-// dbProjectMembership is ProjectMembership over a bare *sqlx.DB, for the guards
+// ProjectRoleMembership also resolves an agent's current role. An empty role
+// means the agent has no membership.
+type ProjectRoleMembership interface {
+	ProjectMembership
+	AgentProjectRole(ctx context.Context, projectID, agentID uuid.UUID) (string, error)
+}
+
+const (
+	projectViewerWriteDenied = "agent project viewer is read-only in this project"
+	projectRoleLookupFailed  = "could not verify the agent's project role"
+)
+
+// dbProjectMembership is ProjectRoleMembership over a bare *sqlx.DB, for the guards
 // that are built before any repository exists.
 type dbProjectMembership struct{ db *sqlx.DB }
 
 // NewDBProjectMembership returns ProjectMembership over a bare *sqlx.DB, for
 // callers outside the middleware chain that apply the same project access rule
 // (the WebSocket hub).
-func NewDBProjectMembership(db *sqlx.DB) ProjectMembership { return dbProjectMembership{db} }
+func NewDBProjectMembership(db *sqlx.DB) ProjectRoleMembership { return dbProjectMembership{db} }
 
 func (m dbProjectMembership) ExistsMember(ctx context.Context, projectID uuid.UUID, userID, agentID *uuid.UUID) (bool, error) {
 	var exists bool
@@ -107,6 +124,16 @@ func (m dbProjectMembership) ExistsMember(ctx context.Context, projectID uuid.UU
 		return exists, err
 	}
 	return false, nil
+}
+
+func (m dbProjectMembership) AgentProjectRole(ctx context.Context, projectID, agentID uuid.UUID) (string, error) {
+	var role string
+	err := m.db.GetContext(ctx, &role,
+		"SELECT role FROM project_members WHERE project_id = $1 AND agent_id = $2", projectID, agentID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return role, err
 }
 
 // UserMayAccessProject is the human half of the project access rule: a
@@ -128,7 +155,7 @@ func UserMayAccessProject(ctx context.Context, members ProjectMembership, projec
 // returns why it is refused, or "" when it may proceed. RequireProjectMember and
 // RequireTaskProjectMember both answer from it, so a project reached by :proj_id
 // and the same project reached through one of its tasks are gated alike.
-func projectAccessDenial(c echo.Context, members ProjectMembership, projID uuid.UUID) string {
+func projectAccessDenial(c echo.Context, members ProjectRoleMembership, projID uuid.UUID, write bool) string {
 	// An extension actor is not a project member; its reach is the
 	// workspace it was connected to, already enforced by WorkspaceRLS +
 	// RequireWorkspaceMemberScoped, and the capability guard decided whether
@@ -151,6 +178,10 @@ func projectAccessDenial(c echo.Context, members ProjectMembership, projID uuid.
 		if err != nil {
 			return "agent context required"
 		}
+		if write {
+			role, err := members.AgentProjectRole(ctx, projID, agentID)
+			return agentProjectWriteDenial(role, err)
+		}
 		if ok, err := members.ExistsMember(ctx, projID, nil, &agentID); err != nil || !ok {
 			return "agent is not a member of this project"
 		}
@@ -166,6 +197,19 @@ func projectAccessDenial(c echo.Context, members ProjectMembership, projID uuid.
 		return "not a member of this project"
 	}
 	return ""
+}
+
+func agentProjectWriteDenial(role string, err error) string {
+	switch {
+	case err != nil:
+		return projectRoleLookupFailed
+	case role == "":
+		return "agent is not a member of this project"
+	case role == domain.ProjectRoleViewer:
+		return projectViewerWriteDenied
+	default:
+		return ""
+	}
 }
 
 // UserProjectRole returns the project role of a user from project_members, read

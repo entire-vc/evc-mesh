@@ -337,7 +337,7 @@ export function ExtensionConnectPage() {
       </div>
     );
   }
-    if (entry.blocked || !entry.installed || !entry.allowed) {
+  if (entry.blocked || !entry.installed || !entry.allowed || entry.manifest.levels?.workspace === false) {
     return (
       <div>
         {back}

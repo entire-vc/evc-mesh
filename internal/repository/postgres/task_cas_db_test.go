@@ -180,7 +180,7 @@ func TestTaskCAS_ExpiredCandidateLegacyHeartbeat(t *testing.T) {
 }
 
 func TestTaskCAS_UnleasedCandidateInvalidated(t *testing.T) {
-	for _, activity := range []string{"checkout", "comment", "artifact", "human_gate", "shipped", "quiet_refresh"} {
+	for _, activity := range []string{"checkout", "comment", "artifact", "vcs_link", "human_gate", "shipped", "quiet_refresh"} {
 		t.Run(activity, func(t *testing.T) {
 			r, snapshot, todo := reaperFixture(t, false)
 			ctx := context.Background()
@@ -196,6 +196,9 @@ func TestTaskCAS_UnleasedCandidateInvalidated(t *testing.T) {
 				_, err = r.db.Exec(`INSERT INTO comments(id,task_id,author_id,author_type,body,created_at) VALUES($1,$2,$3,'system','activity',now()-interval '4 hours')`, uuid.New(), snapshot.ID, uuid.Nil)
 			case "artifact":
 				_, err = r.db.Exec(`INSERT INTO artifacts(id,task_id,name,storage_key,uploaded_by,uploaded_by_type,created_at) VALUES($1,$2,'activity','fixture',$3,'agent',now()-interval '4 hours')`, uuid.New(), snapshot.ID, uuid.New())
+			case "vcs_link":
+				_, err = r.db.Exec(`INSERT INTO vcs_links(task_id,provider,link_type,external_id,url,created_at)
+					VALUES($1,'gitlab','pr','1','https://git.example/mr/1',now()-interval '4 hours')`, snapshot.ID)
 			case "human_gate":
 				_, err = r.db.Exec(`UPDATE tasks SET human_gate=true WHERE id=$1`, snapshot.ID)
 			case "shipped":

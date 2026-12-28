@@ -90,7 +90,7 @@ func (r *WorkspaceRepo) Create(ctx context.Context, workspace *domain.Workspace)
 	if workspace.BillingCustomerID != "" {
 		billingCustomerID = &workspace.BillingCustomerID
 	}
-	_, err := r.db.ExecContext(ctx, q,
+	_, err := dbOrAmbientTx(ctx, r.db).ExecContext(ctx, q,
 		workspace.ID, workspace.Name, workspace.Slug, workspace.OwnerID,
 		settings, billingPlanID, billingCustomerID,
 		workspace.CreatedAt, workspace.UpdatedAt,
@@ -253,7 +253,7 @@ func (r *WorkspaceRepo) ListByOwner(ctx context.Context, ownerID uuid.UUID) ([]d
 // row alone. The owner is normally auto-inserted as a member on workspace
 // creation, but that insert is best-effort (see workspaceService.Create and
 // auth.Service.Register) and legacy rows may be missing it — such an owner must
-// still see their own workspace. EXISTS (rather than a JOIN) keeps the result
+// still see their own workspace. The scalar membership lookup keeps the result
 // de-duplicated when the user is both owner and member.
 func (r *WorkspaceRepo) ListForUser(ctx context.Context, userID uuid.UUID) ([]domain.Workspace, error) {
 	const q = `
@@ -261,10 +261,7 @@ func (r *WorkspaceRepo) ListForUser(ctx context.Context, userID uuid.UUID) ([]do
 		WHERE w.deleted_at IS NULL
 		  AND (
 		      w.owner_id = $1
-		      OR EXISTS (
-		          SELECT 1 FROM workspace_members m
-		          WHERE m.workspace_id = w.id AND m.user_id = $1
-		      )
+		      OR mesh_workspace_member_role(w.id, $1) IS NOT NULL
 		  )
 		ORDER BY w.created_at ASC, w.id ASC`
 	var rows []workspaceRow

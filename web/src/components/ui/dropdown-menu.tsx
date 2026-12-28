@@ -29,7 +29,7 @@ const DropdownMenuContext = createContext<DropdownMenuContextValue>({
   triggerRef: { current: null },
 });
 
-export function DropdownMenu({ children }: { children: ReactNode }) {
+export function DropdownMenu({ children, className }: { children: ReactNode; className?: string }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
@@ -59,7 +59,7 @@ export function DropdownMenu({ children }: { children: ReactNode }) {
 
   return (
     <DropdownMenuContext.Provider value={{ open, setOpen, triggerRef }}>
-      <div ref={ref} className="relative inline-block text-left">
+      <div ref={ref} className={cn("relative inline-block text-left", className)}>
         {children}
       </div>
     </DropdownMenuContext.Provider>

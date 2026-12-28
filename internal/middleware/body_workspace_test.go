@@ -48,7 +48,7 @@ func TestRequireBodyWorkspace_NonMemberIsRefused(t *testing.T) {
 	stranger := uuid.New()
 
 	// No membership row, and the owner fallback finds somebody else.
-	mock.ExpectQuery(`SELECT wm\.role FROM workspace_members wm\s+JOIN workspaces w ON w\.id = wm\.workspace_id\s+WHERE wm\.workspace_id = \$1 AND wm\.user_id = \$2 AND w\.deleted_at IS NULL`).
+	mock.ExpectQuery(`SELECT m.role FROM workspaces w\s+CROSS JOIN LATERAL mesh_workspace_member_role\(w.id, \$2\) AS m\(role\)\s+WHERE w.id = \$1 AND w.deleted_at IS NULL AND m.role IS NOT NULL`).
 		WithArgs(victimWS, stranger).
 		WillReturnRows(sqlmock.NewRows([]string{"role"}))
 	mock.ExpectQuery("SELECT owner_id FROM workspaces").
@@ -104,7 +104,7 @@ func TestRequireBodyWorkspace_MemberPassesAndBodyIsIntact(t *testing.T) {
 	const body = `{"action":"task.move","workspace_id":"` + `%s` + `"}`
 	raw := strings.Replace(body, "%s", ownWS.String(), 1)
 
-	mock.ExpectQuery(`SELECT wm\.role FROM workspace_members wm\s+JOIN workspaces w ON w\.id = wm\.workspace_id\s+WHERE wm\.workspace_id = \$1 AND wm\.user_id = \$2 AND w\.deleted_at IS NULL`).
+	mock.ExpectQuery(`SELECT m.role FROM workspaces w\s+CROSS JOIN LATERAL mesh_workspace_member_role\(w.id, \$2\) AS m\(role\)\s+WHERE w.id = \$1 AND w.deleted_at IS NULL AND m.role IS NOT NULL`).
 		WithArgs(ownWS, member).
 		WillReturnRows(sqlmock.NewRows([]string{"role"}).AddRow("member"))
 
@@ -140,7 +140,7 @@ func TestRequireBodyWorkspace_ProjectIDResolvesItsWorkspace(t *testing.T) {
 	mock.ExpectQuery("SELECT workspace_id FROM projects").
 		WithArgs(projID).
 		WillReturnRows(sqlmock.NewRows([]string{"workspace_id"}).AddRow(projWS))
-	mock.ExpectQuery(`SELECT wm\.role FROM workspace_members wm\s+JOIN workspaces w ON w\.id = wm\.workspace_id\s+WHERE wm\.workspace_id = \$1 AND wm\.user_id = \$2 AND w\.deleted_at IS NULL`).
+	mock.ExpectQuery(`SELECT m.role FROM workspaces w\s+CROSS JOIN LATERAL mesh_workspace_member_role\(w.id, \$2\) AS m\(role\)\s+WHERE w.id = \$1 AND w.deleted_at IS NULL AND m.role IS NOT NULL`).
 		WithArgs(projWS, member).
 		WillReturnRows(sqlmock.NewRows([]string{"role"}).AddRow("member"))
 
@@ -287,7 +287,7 @@ func TestActorMayAccessWorkspace(t *testing.T) {
 		defer func() { _ = db.Close() }()
 
 		wsID, userID := uuid.New(), uuid.New()
-		mock.ExpectQuery(`SELECT wm\.role FROM workspace_members wm\s+JOIN workspaces w ON w\.id = wm\.workspace_id\s+WHERE wm\.workspace_id = \$1 AND wm\.user_id = \$2 AND w\.deleted_at IS NULL`).
+		mock.ExpectQuery(`SELECT m.role FROM workspaces w\s+CROSS JOIN LATERAL mesh_workspace_member_role\(w.id, \$2\) AS m\(role\)\s+WHERE w.id = \$1 AND w.deleted_at IS NULL AND m.role IS NOT NULL`).
 			WithArgs(wsID, userID).
 			WillReturnRows(sqlmock.NewRows([]string{"role"}))
 		mock.ExpectQuery("SELECT owner_id FROM workspaces").
@@ -323,7 +323,7 @@ func TestRequireScopedPairParams(t *testing.T) {
 		defer func() { _ = db.Close() }()
 
 		wsID, userID := uuid.New(), uuid.New()
-		mock.ExpectQuery("FROM workspace_members").
+		mock.ExpectQuery("mesh_workspace_member_role").
 			WithArgs(wsID, userID).
 			WillReturnRows(sqlmock.NewRows([]string{"?column?"}).AddRow(1))
 
@@ -344,7 +344,7 @@ func TestRequireScopedPairParams(t *testing.T) {
 		defer func() { _ = db.Close() }()
 
 		wsID, foreignUser := uuid.New(), uuid.New()
-		mock.ExpectQuery("FROM workspace_members").
+		mock.ExpectQuery("mesh_workspace_member_role").
 			WithArgs(wsID, foreignUser).
 			WillReturnRows(sqlmock.NewRows([]string{"?column?"}))
 
